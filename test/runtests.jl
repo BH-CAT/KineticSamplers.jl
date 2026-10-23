@@ -1,6 +1,9 @@
 using Walnuts
+using Walnuts: ScriptedDraws, AdamStepSize
 using Test
+using Random: Xoshiro, randn, rand
 
 @testset "Walnuts.jl" begin
-    # Write your tests here.
+    include("test_draws.jl")
+    include("test_adam.jl")
 end
