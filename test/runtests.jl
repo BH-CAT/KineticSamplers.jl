@@ -15,4 +15,5 @@ include("reference_walnuts.jl")
     include("test_reference.jl")
     include("test_kernel.jl")
     include("test_adaptation.jl")
+    include("compare_walnutpie.jl")
 end
