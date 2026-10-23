@@ -1,0 +1,13 @@
+name = "Walnuts"
+uuid = "ab6d2c97-0a04-45c4-9483-771ee0f4d127"
+authors = ["Paul Tiede <ptiede91@gmail.com> and contributors"]
+version = "0.1.0"
+
+[compat]
+julia = "1.10.10"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

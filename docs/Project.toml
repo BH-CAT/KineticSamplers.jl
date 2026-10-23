@@ -1,0 +1,6 @@
+[deps]
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+Walnuts = "ab6d2c97-0a04-45c4-9483-771ee0f4d127"
+
+[sources]
+Walnuts = {path = ".."}
