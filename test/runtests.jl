@@ -1,5 +1,5 @@
 using Walnuts
-using Walnuts: ScriptedDraws, AdamStepSize
+using Walnuts: ScriptedDraws, AdamStepSize, WALNUTS, WalnutsParameters, WalnutsState
 using Test
 using Random: Xoshiro, randn, rand
 
@@ -10,4 +10,5 @@ include("reference_walnuts.jl")
     include("test_draws.jl")
     include("test_adam.jl")
     include("test_reference.jl")
+    include("test_kernel.jl")
 end

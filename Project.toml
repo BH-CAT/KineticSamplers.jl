@@ -5,6 +5,8 @@ authors = ["Paul Tiede <ptiede91@gmail.com> and contributors"]
 
 [deps]
 GPUArraysCore = "46192b85-c4d5-4398-a991-12ede77f4527"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
 Optimisers = "3bd65402-5787-11e9-1adc-39752487f4e2"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 ReactantCore = "a3311ec8-5e00-46d5-b541-4f83e724a433"
@@ -12,7 +14,9 @@ ReactantCore = "a3311ec8-5e00-46d5-b541-4f83e724a433"
 [compat]
 GPUArraysCore = "0.2"
 LinearAlgebra = "1"
+LogDensityProblems = "2"
 MCMCDiagnosticTools = "0.3"
+OffsetArrays = "1"
 Optimisers = "0.4"
 Random = "1"
 ReactantCore = "0.1.26"
@@ -21,10 +25,10 @@ Test = "1"
 julia = "1.10.10"
 
 [extras]
-LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 MCMCDiagnosticTools = "be115224-59cd-429b-ad48-344e309966f0"
+OffsetArrays = "6fe1bfb0-de20-5000-8ca7-80f57d26f881"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["LinearAlgebra", "MCMCDiagnosticTools", "Statistics", "Test"]
+test = ["MCMCDiagnosticTools", "OffsetArrays", "Statistics", "Test"]

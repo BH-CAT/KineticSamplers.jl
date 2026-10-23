@@ -1,0 +1,396 @@
+"""
+    WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10)
+
+The WALNUTS sampler (within-orbit adaptive leapfrog no-U-turn sampler) with these settings,
+which are fixed in a compiled sampling loop:
+
+- `max_error`: largest allowed absolute change in the joint log density across a macro step;
+- `max_step_halvings`: number of attempts per macro step, each halving the micro step size and
+  doubling the number of micro steps;
+- `max_depth`: largest number of trajectory doublings.
+
+The step size, inverse mass and micro steps per macro step are [`WalnutsParameters`](@ref),
+which [`WalnutsAdaptation`](@ref) tunes. Sample with [`Walnuts.init`](@ref),
+[`Walnuts.step`](@ref) and [`Walnuts.run`](@ref).
+"""
+struct WALNUTS{T}
+    max_error::T
+    max_step_halvings::Int
+    max_depth::Int
+    function WALNUTS{T}(max_error, max_step_halvings, max_depth) where {T}
+        isfinite(max_error) && max_error > 0 ||
+            throw(ArgumentError("max_error must be finite and positive, got $max_error"))
+        max_step_halvings >= 1 ||
+            throw(ArgumentError("max_step_halvings must be at least 1, got $max_step_halvings"))
+        max_depth >= 1 || throw(ArgumentError("max_depth must be at least 1, got $max_depth"))
+        return new{T}(max_error, max_step_halvings, max_depth)
+    end
+end
+
+WALNUTS(max_error, max_step_halvings, max_depth) =
+    WALNUTS{typeof(max_error)}(max_error, max_step_halvings, max_depth)
+
+WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10) =
+    WALNUTS(max_error, max_step_halvings, max_depth)
+
+"""
+    WalnutsParameters(step_size, inverse_mass; min_micro_steps=1)
+
+The tuned parameters of a WALNUTS transition: the macro step size, the diagonal inverse mass,
+and the number of micro steps in the first attempt of each macro step.
+"""
+struct WalnutsParameters{T,V,I}
+    step_size::T
+    inverse_mass::V
+    min_micro_steps::I
+end
+
+function WalnutsParameters(step_size, inverse_mass; min_micro_steps=1)
+    step_size isa Real && !(isfinite(step_size) && step_size > 0) &&
+        throw(ArgumentError("step_size must be finite and positive, got $step_size"))
+    min_micro_steps isa Integer && min_micro_steps < 1 &&
+        throw(ArgumentError("min_micro_steps must be at least 1, got $min_micro_steps"))
+    return WalnutsParameters(step_size, inverse_mass, min_micro_steps)
+end
+
+"""
+    WalnutsState(θ, logp, grad)
+
+A position `θ` with its log density `logp` and the gradient `grad` of the log density.
+"""
+struct WalnutsState{V,T}
+    θ::V
+    logp::T
+    grad::V
+end
+
+"""
+    Walnuts.init(::WALNUTS, ℓ, θ)
+
+The [`WalnutsState`](@ref) at `θ` of the log density `ℓ`, which must implement
+LogDensityProblems' `logdensity_and_gradient`.
+"""
+init(::WALNUTS, ℓ, θ) = log_density_state(ℓ, θ)
+
+function log_density_state(ℓ, θ)
+    order = capabilities(ℓ)
+    order isa LogDensityOrder && order >= LogDensityOrder(1) || throw(ArgumentError(
+        "the log density must implement LogDensityProblems with gradients, but its " *
+        "capabilities are $order"))
+    dimension(ℓ) == length(θ) || throw(DimensionMismatch(
+        "the log density has dimension $(dimension(ℓ)) but θ has length $(length(θ))"))
+    logp, grad = logdensity_and_gradient(ℓ, θ)
+    return WalnutsState(θ, logp, grad)
+end
+
+"""
+    NoAdaptation()
+
+Step-size adapter that ignores the acceptance statistics it receives.
+"""
+struct NoAdaptation end
+
+update(adapter::NoAdaptation, α) = adapter
+Base.copy(adapter::NoAdaptation) = adapter
+
+# Traced loops use `track_numbers = false`, so every number a loop updates starts from this.
+traced(x) = within_compile() ? promote_to_traced(x) : x
+
+logp_momentum(ρ, inv_mass) = -0.5 * sum(inv_mass .* ρ .^ 2)
+
+function log_sum_exp(x1, x2)
+    m = max(x1, x2)
+    regular = m + log(exp(x1 - m) + exp(x2 - m))
+    nonfinite = isinf(m) | isnan(x1 + x2)
+    return ifelse(isnan(x1) | isnan(x2), oftype(m, NaN), ifelse(nonfinite, m, regular))
+end
+
+select(condition, a, b) = ifelse.(condition, a, b)
+
+"""
+Whether the trajectory from `(θ_old, ρ_old)` to `(θ_new, ρ_new)`, built in direction
+`forward`, makes a U-turn: the momentum at either end points against the end-to-end
+displacement (in the metric of `inv_mass`).
+"""
+function uturn(forward, inv_mass, θ_old, ρ_old, θ_new, ρ_new)
+    scaled_diff = select(forward, inv_mass .* (θ_new .- θ_old), inv_mass .* (θ_old .- θ_new))
+    ρ_fw = select(forward, ρ_new, ρ_old)
+    ρ_bk = select(forward, ρ_old, ρ_new)
+    return (dot(ρ_fw, scaled_diff) < 0) | (dot(ρ_bk, scaled_diff) < 0)
+end
+
+function leapfrog(ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos)
+    half_step = 0.5 * step
+    # A traced loop writes its final values into the objects it starts from, so start from
+    # copies. num_steps ≥ 1, so the incoming logp_pos is always replaced.
+    θ, ρ, grad, logp_pos = copy(θ), copy(ρ), copy(grad), copy(logp_pos)
+    n = traced(0)
+    @trace track_numbers = false while n < num_steps
+        ρ = ρ .+ half_step .* grad
+        θ = θ .+ step .* inv_mass .* ρ
+        logp_pos, grad = logdensity_and_gradient(ℓ, θ)
+        ρ = ρ .+ half_step .* grad
+        n += 1
+    end
+    return θ, ρ, grad, logp_pos
+end
+
+const SEARCHING, REVERSING, SUCCEEDED, FAILED = 0, 1, 2, 3
+
+"""
+    macro_step(ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ, ρ,
+               grad, logp_pos, logp)
+
+One macro step of size `h` from `(θ, ρ)` in direction `forward`, where `logp_pos` and `logp`
+are the log density and the joint log density at the start. Tries
+`min_micro_steps * 2^k` micro steps of size `h / 2^k` for `k = 0, 1, …, max_step_halvings - 1`
+until the joint log density changes by at most `max_error`, then checks from the end state with
+negated momentum that no coarser count would also pass.
+
+Returns `(ok, θ, ρ, grad, logp_pos, logp, α, num_grads)` where `ok` is false if no count
+passed or the passing count was not reversible (the returned state is then meaningless), and
+`α` is the acceptance statistic of the first attempt.
+"""
+function macro_step(ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ,
+                    ρ, grad, logp_pos, logp)
+    signed_h = ifelse(forward, h, -h)
+    max_num_steps = min_micro_steps * 2^(max_step_halvings - 1)
+    num_steps = traced(copy(min_micro_steps))
+    phase = traced(SEARCHING)
+    α = traced(zero(logp))
+    num_grads = traced(0)
+    # The start of each attempt; once a count passes, its end state with negated momentum.
+    θ_start, ρ_start, grad_start = copy(θ), copy(ρ), copy(grad)
+    logp_pos_start, logp_start = copy(logp_pos), copy(logp)
+    @trace track_numbers = false while phase < SUCCEEDED
+        step = signed_h * (min_micro_steps / num_steps)
+        θ_try, ρ_try, grad_try, logp_pos_try =
+            leapfrog(ℓ, inv_mass, step, num_steps, θ_start, ρ_start, grad_start, logp_pos_start)
+        num_grads += num_steps
+        logp_try = logp_pos_try + logp_momentum(ρ_try, inv_mass)
+        energy_error = abs(logp_start - logp_try)
+        within = energy_error <= max_error
+        searching = phase == SEARCHING
+        coarser_exists = num_steps > min_micro_steps
+
+        first_attempt = searching & (num_steps == min_micro_steps)
+        α_try = exp(-energy_error)
+        α = ifelse(first_attempt, ifelse(isfinite(α_try), α_try, zero(α_try)), α)
+
+        found = searching & within
+        θ_start = select(found, θ_try, θ_start)
+        ρ_start = select(found, -ρ_try, ρ_start)
+        grad_start = select(found, grad_try, grad_start)
+        logp_pos_start = ifelse(found, logp_pos_try, logp_pos_start)
+        logp_start = ifelse(found, logp_try, logp_start)
+
+        # While reversing, a coarser count passing from the end state means the search would
+        # not have chosen this count, so the step is not reversible.
+        succeeded = !coarser_exists & ifelse(searching, within, !within)
+        failed = ifelse(searching, !within & (num_steps == max_num_steps), within)
+        phase = ifelse(succeeded, SUCCEEDED,
+                       ifelse(failed, FAILED, ifelse(found, REVERSING, phase)))
+        num_steps = ifelse(phase == REVERSING, num_steps ÷ 2,
+                           ifelse(phase == SEARCHING, 2 * num_steps, num_steps))
+    end
+    return (phase == SUCCEEDED, θ_start, -ρ_start, grad_start, logp_pos_start, logp_start, α,
+            num_grads)
+end
+
+"""
+    transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state, adapter)
+
+One WALNUTS transition from `state` with macro step size `h`, diagonal inverse mass
+`inv_mass` and `min_micro_steps` micro steps in the first attempt of each macro step. Random
+values come from `draws` (an `AbstractRNG` or a [`ScriptedDraws`](@ref)) in the order
+momentum, then per doubling a direction and the point-selection uniforms. The acceptance
+statistic of every macro step is passed to `update(adapter, α)`.
+
+Returns `(state′, adapter′, info)` with `info` fields `depth` (doublings kept),
+`trajectory_size` (`2^depth`), `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance
+statistic over macro steps) and `leaf_failed` (whether a macro step failed).
+"""
+function transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state::WalnutsState,
+                    adapter)
+    θ0, grad0, logp_pos0 = state.θ, state.grad, state.logp
+    axes(θ0) == axes(grad0) == axes(inv_mass) || throw(DimensionMismatch(
+        "θ, grad and inv_mass must have the same axes: " *
+        "$(axes(θ0)), $(axes(grad0)), $(axes(inv_mass))"))
+    chol_mass = inv.(sqrt.(inv_mass))
+    ρ0 = chol_mass .* draw_momentum(draws, θ0)
+    logp0 = logp_pos0 + logp_momentum(ρ0, inv_mass)
+    T = typeof(logp0)
+    (; max_error, max_step_halvings, max_depth) = alg
+
+    # The trajectory's backward and forward ends. The end being extended moves with each leaf.
+    θ_bk, ρ_bk, grad_bk = copy(θ0), copy(ρ0), copy(grad0)
+    logp_pos_bk, logp_bk = copy(logp_pos0), copy(logp0)
+    θ_fw, ρ_fw, grad_fw = copy(θ0), copy(ρ0), copy(grad0)
+    logp_pos_fw, logp_fw = copy(logp_pos0), copy(logp0)
+    θ_select, grad_select = copy(θ0), copy(grad0)
+    logp_pos_select, logp_total = copy(logp_pos0), copy(logp0)
+    adapter = copy(adapter)
+
+    # Per level ℓ, the completed left half (2^(ℓ-1) leaves) of a subtree still being built.
+    levels = Base.OneTo(max_depth)
+    stack_θ_old = similar(θ0, T, (axes(θ0, 1), levels))
+    stack_ρ_old = similar(stack_θ_old)
+    stack_θ_select = similar(stack_θ_old)
+    stack_grad_select = similar(stack_θ_old)
+    stack_logp_pos_select = similar(θ0, T, levels)
+    stack_logp = similar(θ0, T, levels)
+
+    forward = traced(true)
+    depth = traced(0)
+    subtree_size = traced(1)
+    leaf = traced(0)
+    done = traced(false)
+    leaf_failed = traced(false)
+    num_macro_steps = traced(0)
+    num_grads = traced(0)
+    sum_accept = traced(zero(T))
+    @trace track_numbers = false while !done
+        @trace track_numbers = false if leaf == 0
+            forward = draw_direction(draws)
+        end
+        ok, θ_new, ρ_new, grad_new, logp_pos_new, logp_new, α, n =
+            macro_step(ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
+                       select(forward, θ_fw, θ_bk),
+                       select(forward, ρ_fw, ρ_bk), select(forward, grad_fw, grad_bk),
+                       ifelse(forward, logp_pos_fw, logp_pos_bk),
+                       ifelse(forward, logp_fw, logp_bk))
+        adapter = update(adapter, α)
+        num_macro_steps += 1
+        num_grads += n
+        sum_accept += α
+        leaf_failed = !ok
+
+        # Merge completed subtrees ending at this leaf, smallest first.
+        θ_old, ρ_old = copy(θ_new), copy(ρ_new)
+        θ_sub_select, grad_sub_select = copy(θ_new), copy(grad_new)
+        logp_pos_sub_select, logp_sub = copy(logp_pos_new), copy(logp_new)
+        turned = traced(false)
+        level = traced(0)
+        width = traced(2)
+        @trace track_numbers = false while ok & !turned & (level < depth) &
+                                           (rem(leaf + 1, width) == 0)
+            k = level + 1
+            θ_left_old = stack_θ_old[:, k]
+            ρ_left_old = stack_ρ_old[:, k]
+            turned = uturn(forward, inv_mass, θ_left_old, ρ_left_old, θ_new, ρ_new)
+            u = one(logp_sub)
+            @trace track_numbers = false if !turned
+                u = draw_uniform(draws, T)
+            end
+            merging = !turned
+            logp_merged = log_sum_exp(@allowscalar(stack_logp[k]), logp_sub)
+            take_left = merging & !(log(u) < logp_sub - logp_merged)
+            θ_sub_select = select(take_left, stack_θ_select[:, k], θ_sub_select)
+            grad_sub_select = select(take_left, stack_grad_select[:, k], grad_sub_select)
+            logp_pos_sub_select = ifelse(take_left, @allowscalar(stack_logp_pos_select[k]),
+                                         logp_pos_sub_select)
+            logp_sub = ifelse(merging, logp_merged, logp_sub)
+            θ_old = select(merging, θ_left_old, θ_old)
+            ρ_old = select(merging, ρ_left_old, ρ_old)
+            level = ifelse(merging, k, level)
+            width = ifelse(merging, 2 * width, width)
+        end
+
+        # Level `level + 1` is only read after a later push to it, so it can always be written.
+        complete = ok & !turned & (leaf + 1 == subtree_size)
+        push_left = ok & !turned & !complete
+        k = level + 1
+        stack_θ_old[:, k] = θ_old
+        stack_ρ_old[:, k] = ρ_old
+        stack_θ_select[:, k] = θ_sub_select
+        stack_grad_select[:, k] = grad_sub_select
+        @allowscalar stack_logp_pos_select[k] = logp_pos_sub_select
+        @allowscalar stack_logp[k] = logp_sub
+        leaf = ifelse(push_left, leaf + 1, leaf)
+
+        span_turned = uturn(forward, inv_mass, select(forward, θ_bk, θ_fw),
+                            select(forward, ρ_bk, ρ_fw), θ_new, ρ_new)
+        u = one(logp_total)
+        @trace track_numbers = false if complete
+            u = draw_uniform(draws, T)
+        end
+        logp_merged = log_sum_exp(logp_total, logp_sub)
+        take_new = complete & (log(u) < logp_sub - logp_total)
+        θ_select = select(take_new, θ_sub_select, θ_select)
+        grad_select = select(take_new, grad_sub_select, grad_select)
+        logp_pos_select = ifelse(take_new, logp_pos_sub_select, logp_pos_select)
+        logp_total = ifelse(complete, logp_merged, logp_total)
+        θ_fw = select(forward, θ_new, θ_fw)
+        ρ_fw = select(forward, ρ_new, ρ_fw)
+        grad_fw = select(forward, grad_new, grad_fw)
+        logp_pos_fw = ifelse(forward, logp_pos_new, logp_pos_fw)
+        logp_fw = ifelse(forward, logp_new, logp_fw)
+        θ_bk = select(forward, θ_bk, θ_new)
+        ρ_bk = select(forward, ρ_bk, ρ_new)
+        grad_bk = select(forward, grad_bk, grad_new)
+        logp_pos_bk = ifelse(forward, logp_pos_bk, logp_pos_new)
+        logp_bk = ifelse(forward, logp_bk, logp_new)
+        depth = ifelse(complete, depth + 1, depth)
+        subtree_size = ifelse(complete, 2 * subtree_size, subtree_size)
+        leaf = ifelse(complete, 0, leaf)
+        done = !ok | turned | (complete & (span_turned | (depth == max_depth)))
+    end
+
+    info = (; depth, trajectory_size=subtree_size, num_macro_steps, num_grads,
+            accept_stat=sum_accept / num_macro_steps, leaf_failed)
+    return WalnutsState(θ_select, logp_pos_select, grad_select), adapter, info
+end
+
+"""
+    Walnuts.step(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState)
+
+One WALNUTS transition from `state` for the log density `ℓ` (a LogDensityProblems object with
+gradients). `rng` is an `AbstractRNG`, a `Reactant.ReactantRNG` or a
+[`ScriptedDraws`](@ref).
+
+Returns `(state′, info)`; `info` has fields `depth` (doublings kept), `trajectory_size`
+(`2^depth`), `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance statistic over
+macro steps) and `leaf_failed` (whether a macro step failed).
+"""
+function step(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState)
+    state, _, info = transition(rng, alg, ℓ, params.inverse_mass, params.step_size,
+                                params.min_micro_steps, state, NoAdaptation())
+    return state, info
+end
+
+"""
+    Walnuts.run(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState, n)
+
+`n` calls of [`Walnuts.step`](@ref) in one loop, which is one compiled program under Reactant.
+
+Returns `(state′, trace)`: `trace.positions` has one column per transition, and the other
+fields of `trace` are vectors of the `info` fields of [`Walnuts.step`](@ref).
+"""
+function run(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState,
+             n::Integer)
+    θ = state.θ
+    transitions = Base.OneTo(n)
+    positions = similar(θ, (axes(θ, 1), transitions))
+    trace = (; positions, info_vectors(θ, transitions)...)
+    state = WalnutsState(copy(state.θ), copy(state.logp), copy(state.grad))
+    i = traced(0)
+    @trace track_numbers = false while i < n
+        i += 1
+        state, info = step(rng, alg, ℓ, params, state)
+        record!(trace, i, state.θ, info)
+    end
+    return state, trace
+end
+
+info_vectors(θ, indices) =
+    (; depth=similar(θ, Int, indices), trajectory_size=similar(θ, Int, indices),
+     num_macro_steps=similar(θ, Int, indices), num_grads=similar(θ, Int, indices),
+     accept_stat=similar(θ, indices), leaf_failed=similar(θ, Bool, indices))
+
+function record!(trace, i, θ, info)
+    trace.positions[:, i] = θ
+    for name in keys(info)
+        @allowscalar getfield(trace, name)[i] = getfield(info, name)
+    end
+    return trace
+end

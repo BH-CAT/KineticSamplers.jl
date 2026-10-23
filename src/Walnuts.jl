@@ -1,11 +1,14 @@
 module Walnuts
 
 using GPUArraysCore: @allowscalar
+using LinearAlgebra: dot
+using LogDensityProblems: LogDensityOrder, capabilities, dimension, logdensity_and_gradient
 using Optimisers: Optimisers
 using Random: AbstractRNG, randn!
-using ReactantCore: within_compile
+using ReactantCore: @trace, promote_to_traced, within_compile
 
 include("draws.jl")
 include("adam.jl")
+include("kernel.jl")
 
 end
