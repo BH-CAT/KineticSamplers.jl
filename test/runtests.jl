@@ -1,5 +1,8 @@
 using Walnuts
-using Walnuts: ScriptedDraws, AdamStepSize, WALNUTS, WalnutsParameters, WalnutsState
+using Walnuts: ScriptedDraws, AdamStepSize, WALNUTS, WalnutsParameters, WalnutsState,
+               WalnutsAdaptation
+using MCMCDiagnosticTools: mcse
+using Statistics: mean
 using Test
 using Random: Xoshiro, randn, rand
 
@@ -11,4 +14,5 @@ include("reference_walnuts.jl")
     include("test_adam.jl")
     include("test_reference.jl")
     include("test_kernel.jl")
+    include("test_adaptation.jl")
 end
