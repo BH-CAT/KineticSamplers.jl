@@ -11,7 +11,14 @@ Optimisers = "3bd65402-5787-11e9-1adc-39752487f4e2"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 ReactantCore = "a3311ec8-5e00-46d5-b541-4f83e724a433"
 
+[weakdeps]
+Reactant = "3c362404-f566-11ee-1572-e11a4b42c853"
+
+[extensions]
+WalnutsReactantExt = "Reactant"
+
 [compat]
+Enzyme = "0.13"
 GPUArraysCore = "0.2"
 LinearAlgebra = "1"
 LogDensityProblems = "2"
@@ -19,16 +26,19 @@ MCMCDiagnosticTools = "0.3"
 OffsetArrays = "1"
 Optimisers = "0.4"
 Random = "1"
+Reactant = "0.2.299"
 ReactantCore = "0.1.26"
 Statistics = "1"
 Test = "1"
 julia = "1.10.10"
 
 [extras]
+Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
 MCMCDiagnosticTools = "be115224-59cd-429b-ad48-344e309966f0"
 OffsetArrays = "6fe1bfb0-de20-5000-8ca7-80f57d26f881"
+Reactant = "3c362404-f566-11ee-1572-e11a4b42c853"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["MCMCDiagnosticTools", "OffsetArrays", "Statistics", "Test"]
+test = ["Enzyme", "MCMCDiagnosticTools", "OffsetArrays", "Reactant", "Statistics", "Test"]

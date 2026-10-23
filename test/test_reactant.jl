@@ -1,0 +1,151 @@
+using Enzyme: Enzyme
+using Reactant: Reactant, @code_hlo, @compile, ConcreteRNumber, ReactantRNG
+
+Reactant.set_default_backend("cpu")
+
+"""
+    EnzymeTarget(logp, dim)
+
+The log density `logp` on `dim` dimensions as a LogDensityProblems object whose gradient comes
+from Enzyme, so that it can be traced by Reactant.
+"""
+struct EnzymeTarget{F}
+    logp::F
+    dim::Int
+end
+
+LogDensityProblems.capabilities(::Type{<:EnzymeTarget}) = LogDensityProblems.LogDensityOrder{1}()
+LogDensityProblems.dimension(target::EnzymeTarget) = target.dim
+LogDensityProblems.logdensity(target::EnzymeTarget, θ) = target.logp(θ)
+LogDensityProblems.logdensity_and_gradient(target::EnzymeTarget, θ) =
+    (target.logp(θ), Enzyme.gradient(Enzyme.Reverse, Enzyme.Const(target.logp), θ)[1])
+
+gaussian_logp(scales) = θ -> -0.5 * sum(abs2, θ ./ scales)
+
+function funnel_logp(θ)
+    v = θ[1:1]
+    x = θ[2:end]
+    return -sum(abs2, v) / 18 - (length(x) / 2) * sum(v) - 0.5 * sum(abs2.(x) .* exp.(-v))
+end
+
+# The sin term tags the gradient: each copy of it in the compiled program contains one cosine.
+tagged_logp(θ) = -0.5 * sum(abs2, θ) + 1e-3 * sum(sin, θ)
+
+chunk_draws(d, n) = ScriptedDraws(randn(Xoshiro(1), d, n), rand(Xoshiro(2), Bool, 12n),
+                                  rand(Xoshiro(3), 1200n))
+
+traced(x) = Reactant.to_rarray(x; track_numbers=Number)
+
+@testset "Walnuts under Reactant" begin
+    targets = [
+        ("Gaussian", EnzymeTarget(gaussian_logp(collect(range(1.0, 5.0; length=5))), 5),
+         fill(0.5, 5), 0.8),
+        ("funnel", EnzymeTarget(funnel_logp, 10), vcat(-1.0, fill(0.2, 9)), 1.0),
+    ]
+    configs = [
+        ("defaults", WALNUTS(), 1),
+        ("max_depth = 3", WALNUTS(; max_depth=3), 1),
+        ("min_micro_steps = 2", WALNUTS(), 2),
+        ("max_error = 0.05, max_step_halvings = 2",
+         WALNUTS(; max_error=0.05, max_step_halvings=2), 1),
+    ]
+    @testset "compiled run matches the CPU: $tname, $cname" for (tname, ℓ, θ0, h) in targets,
+                                                                (cname, alg, m0) in configs
+        n = 30
+        d = length(θ0)
+        params = WalnutsParameters(h, ones(d); min_micro_steps=m0)
+        state = Walnuts.init(alg, ℓ, θ0)
+        draws_cpu = chunk_draws(d, n)
+        expected_state, expected = Walnuts.run(draws_cpu, alg, ℓ, params, state, n)
+
+        sample(draws, params, state) = Walnuts.run(draws, alg, ℓ, params, state, n)
+        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(params), traced(state))
+        θ_in = Array(args[3].θ)
+        new_state, trace = (@compile sample(args...))(args...)
+
+        for name in (:depth, :trajectory_size, :num_macro_steps, :num_grads, :leaf_failed)
+            @test Array(getfield(trace, name)) == getfield(expected, name)
+        end
+        @test Array(trace.accept_stat) ≈ expected.accept_stat rtol = 1e-9
+        @test Array(trace.positions) ≈ expected.positions rtol = 1e-12 atol = 1e-12
+        @test Array(new_state.θ) ≈ expected_state.θ rtol = 1e-12 atol = 1e-12
+        @test Array(args[1].used) == draws_cpu.used
+        @test Walnuts.check_draws(args[1]) === args[1]
+        @test Array(args[3].θ) == θ_in
+    end
+
+    @testset "compiled adaptation matches the CPU: $tname" for (tname, ℓ, θ0, h) in targets
+        n = 60
+        d = length(θ0)
+        alg = WALNUTS()
+        # A small target so that min_micro_steps changes during the run.
+        adapt = WalnutsAdaptation(; max_macro_steps_target=4.0)
+        astate = Walnuts.init(adapt, ℓ, θ0; step_size=h)
+        expected_astate, expected = Walnuts.run(chunk_draws(d, n), adapt, alg, ℓ, astate, n)
+        tune(draws, astate) = Walnuts.run(draws, adapt, alg, ℓ, astate, n)
+        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(astate))
+        new_astate, trace = (@compile tune(args...))(args...)
+        for name in (:depth, :num_grads, :leaf_failed, :min_micro_steps)
+            @test Array(getfield(trace, name)) == getfield(expected, name)
+        end
+        @test Array(trace.step_size) ≈ expected.step_size rtol = 1e-10
+        @test Array(trace.positions) ≈ expected.positions rtol = 1e-10 atol = 1e-10
+        params = Walnuts.parameters(adapt, new_astate)
+        expected_params = Walnuts.parameters(adapt, expected_astate)
+        @test Array(params.inverse_mass) ≈ expected_params.inverse_mass rtol = 1e-10
+        @test params.step_size ≈ expected_params.step_size rtol = 1e-10
+    end
+
+    @testset "compiled adaptation then sampling with ReactantRNG" begin
+        scales = collect(range(0.1, 10.0; length=10))
+        ℓ = EnzymeTarget(gaussian_logp(scales), 10)
+        alg = WALNUTS()
+        adapt = WalnutsAdaptation()
+        rng = ReactantRNG(Reactant.to_rarray(UInt64[3, 5]))
+        tune(rng, astate) = Walnuts.run(rng, adapt, alg, ℓ, astate, 500)
+        tune_args = (rng, traced(Walnuts.init(adapt, ℓ, ones(10))))
+        astate, _ = (@compile tune(tune_args...))(tune_args...)
+        params = Walnuts.parameters(adapt, astate)
+        @test Array(params.inverse_mass) ≈ scales .^ 2 rtol = 0.1
+
+        sample(rng, params, state) = Walnuts.run(rng, alg, ℓ, params, state, 4000)
+        sample_args = (rng, params, astate.state)
+        _, trace = (@compile sample(sample_args...))(sample_args...)
+        draws = permutedims(Array(trace.positions))
+        for j in axes(draws, 2)
+            x = draws[:, j]
+            @test abs(mean(x) / mcse(x)) < 5
+            @test abs((mean(abs2, x) - scales[j]^2) / mcse(abs2.(x))) < 5
+        end
+    end
+
+    @testset "one loop per level and one copy of the gradient" begin
+        d = 10
+        ℓ = EnzymeTarget(tagged_logp, d)
+        alg = WALNUTS()
+        sample(draws, params, state) = Walnuts.run(draws, alg, ℓ, params, state, 5)
+        args = (Reactant.to_rarray(chunk_draws(d, 5)), traced(WalnutsParameters(0.8, ones(d))),
+                traced(Walnuts.init(alg, ℓ, fill(0.3, d))))
+        hlo = string(@code_hlo sample(args...))
+        @test count("stablehlo.while", hlo) == 5
+        @test count("stablehlo.cosine", hlo) == 1
+    end
+
+    @testset "ReactantRNG run samples a standard normal" begin
+        d = 10
+        ℓ = EnzymeTarget(gaussian_logp(ones(d)), d)
+        alg = WALNUTS()
+        rng = ReactantRNG(Reactant.to_rarray(UInt64[7, 11]))
+        sample(rng, params, state) = Walnuts.run(rng, alg, ℓ, params, state, 2000)
+        args = (rng, traced(WalnutsParameters(0.6, ones(d))),
+                traced(Walnuts.init(alg, ℓ, zeros(d))))
+        _, trace = (@compile sample(args...))(args...)
+        @test Array(rng.seed) != UInt64[7, 11]
+        draws = permutedims(Array(trace.positions))
+        for j in axes(draws, 2)
+            x = draws[:, j]
+            @test abs(mean(x) / mcse(x)) < 5
+            @test abs((mean(abs2, x) - 1) / mcse(abs2.(x))) < 5
+        end
+    end
+end
