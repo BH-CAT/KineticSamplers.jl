@@ -19,8 +19,8 @@ transitions: all loops are written with `ReactantCore.@trace`, with fixed-size b
 
 The target is a [LogDensityProblems](https://github.com/tpapp/LogDensityProblems.jl) object
 with gradients. `WALNUTS` holds the settings that are fixed in a compiled loop;
-`WalnutsAdaptation` tunes the step size, the diagonal inverse mass and the micro steps per
-macro step, which `Walnuts.parameters` returns as `WalnutsParameters`.
+`WalnutsAdaptation` tunes the step size, the inverse mass and the micro steps per macro step,
+which `Walnuts.parameters` returns as `WalnutsParameters`.
 
 ```julia
 using Walnuts
@@ -51,6 +51,39 @@ state, trace = Walnuts.run(rng, alg, ℓ, params, astate.state, 1000)
 trajectory size, number of macro steps and gradients, mean acceptance statistic and leaf
 failure of each transition. `Walnuts.step` takes a single transition or adaptation iteration.
 
+## Options
+
+The defaults follow walnutpie. Other choices:
+
+- `WALNUTS(; uturn = :generalized)` uses Stan's U-turn criterion (summed momenta, also
+  checked across each merge) instead of walnutpie's end-to-end displacement;
+  `min_depth` skips the U-turn criterion for subtrees up to that depth; and
+  `step_selection = :randomized` is the paper's WALNUTS-R2P, which picks the micro-step count
+  at random between the smallest that passes and twice that, weights the orbit points
+  accordingly, and so ends fewer orbits than walnutpie's reversibility check.
+- `WalnutsAdaptation(; step_size_adaptation = :dual_averaging)` adapts the step size by
+  Stan's dual averaging once per transition (a transition with a failed macro step counts as
+  acceptance 0) instead of Adam once per macro step.
+- `WalnutsAdaptation(; low_rank = Walnuts.LowRankMassAdaptation(n))` adapts a
+  `LowRankInverseMass` (a diagonal scaling with a low-rank correction) over `n` iterations
+  with nutpie's windowed estimator; `max_rank`, `max_window` and `update_every` bound its
+  cost in high dimensions.
+- `WalnutsAdaptation(; divergence_threshold = 1000.0)` relaxes every macro step during
+  adaptation (no energy tolerance or reversibility check, only a bound on the drop in the
+  joint log density). A short phase like this moves chains started far from the posterior,
+  where a fixed energy tolerance cannot be met; continue with `Walnuts.restart`:
+
+```julia
+alg = WALNUTS(; uturn = :generalized)
+opening = WalnutsAdaptation(; step_size_adaptation = :dual_averaging, divergence_threshold = 1000.0)
+adapt = WalnutsAdaptation(;
+    step_size_adaptation = :dual_averaging, low_rank = Walnuts.LowRankMassAdaptation(925)
+)
+astate, _ = Walnuts.run(rng, opening, alg, ℓ, Walnuts.init(opening, ℓ, ones(3)), 75)
+astate, _ = Walnuts.run(rng, adapt, alg, ℓ, Walnuts.restart(adapt, astate), 925)
+params = Walnuts.parameters(adapt, astate)
+```
+
 Under Reactant, pass a `Reactant.ReactantRNG`, convert the parameters and states with
 `Reactant.to_rarray(x; track_numbers=Number)`, and compile `Walnuts.run` with `@compile`.
 The target's `logdensity_and_gradient` must be traceable, for example with the gradient from
@@ -59,8 +92,10 @@ The target's `logdensity_and_gradient` must be traceable, for example with the g
 ## Tests
 
 - `Pkg.test()` runs the plain-Julia tests (the iterative kernel against a recursive
-  reference implementation, bitwise; statistical checks; warmup) and compares compiled
-  Reactant chunks and warmup with the plain-Julia kernel on Reactant's CPU backend.
+  reference implementation, bitwise; a check that every orbit of the reference is rebuilt
+  from each of its points; nutpie's low-rank estimator and windows; statistical checks;
+  warmup) and compares compiled Reactant chunks and warmup with the plain-Julia kernel on
+  Reactant's CPU backend.
   Reactant reserves GPU memory when a GPU is visible, even with the CPU backend; set
   `CUDA_VISIBLE_DEVICES=` to avoid that.
 - With `WALNUTPIE_INCLUDE` set to the `include` directory of a walnutpie checkout (and Eigen
