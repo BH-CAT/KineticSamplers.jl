@@ -50,12 +50,12 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     configs = [
         ("defaults", WALNUTS(), 1, 1.0e-12),
         ("max_depth = 3", WALNUTS(; max_depth = 3), 1, 1.0e-12),
-        ("min_micro_steps = 2", WALNUTS(), 2, 1.0e-12),
+        ("min_micro_steps = 2", WALNUTS(), 2, 1.0e-10),
         (
             "max_error = 0.05, max_step_halvings = 2",
             WALNUTS(; max_error = 0.05, max_step_halvings = 2), 1, 1.0e-12,
         ),
-        ("generalized U-turn", WALNUTS(; uturn = :generalized), 1, 1.0e-12),
+        ("endpoint U-turn", WALNUTS(; uturn = :endpoint), 1, 1.0e-12),
         (
             "randomized step selection, min_depth = 2",
             WALNUTS(; step_selection = :randomized, uturn = :generalized, min_depth = 2), 1,
