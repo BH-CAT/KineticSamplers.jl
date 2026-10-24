@@ -145,22 +145,27 @@ const SEARCHING, REVERSING, SUCCEEDED, FAILED = 0, 1, 2, 3
 
 """
     macro_step(ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ, ρ,
-               grad, logp_pos, logp)
+               grad, logp_pos, logp, divergence_threshold)
 
 One macro step of size `h` from `(θ, ρ)` in direction `forward`, where `logp_pos` and `logp`
 are the log density and the joint log density at the start. Tries
 `min_micro_steps * 2^k` micro steps of size `h / 2^k` for `k = 0, 1, …, max_step_halvings - 1`
 until the joint log density changes by at most `max_error`, then checks from the end state with
-negated momentum that no coarser count would also pass.
+negated momentum that no coarser count would also pass. With a numeric
+`divergence_threshold` (instead of `nothing`) the macro step is relaxed: a count passes unless
+the joint log density drops by more than `divergence_threshold`, and reversibility is not
+checked.
 
 Returns `(ok, θ, ρ, grad, logp_pos, logp, α, num_grads)` where `ok` is false if no count
 passed or the passing count was not reversible (the returned state is then meaningless), and
-`α` is the acceptance statistic of the first attempt.
+`α` is the acceptance statistic of the first attempt (`exp(-|ΔH|)`, or `min(1, exp(-ΔH))` when
+relaxed).
 """
 function macro_step(
         ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ,
-        ρ, grad, logp_pos, logp
+        ρ, grad, logp_pos, logp, divergence_threshold
     )
+    relaxed = !isnothing(divergence_threshold)
     signed_h = ifelse(forward, h, -h)
     max_num_steps = min_micro_steps * 2^(max_step_halvings - 1)
     num_steps = traced(copy(min_micro_steps))
@@ -177,12 +182,13 @@ function macro_step(
         num_grads += num_steps
         logp_try = logp_pos_try + logp_momentum(ρ_try, inv_mass)
         energy_error = abs(logp_start - logp_try)
-        within = energy_error <= max_error
+        within = relaxed ? logp_start - logp_try <= divergence_threshold :
+            energy_error <= max_error
         searching = phase == SEARCHING
         coarser_exists = num_steps > min_micro_steps
 
         first_attempt = searching & (num_steps == min_micro_steps)
-        α_try = exp(-energy_error)
+        α_try = relaxed ? min(one(logp_try), exp(logp_try - logp_start)) : exp(-energy_error)
         α = ifelse(first_attempt, ifelse(isfinite(α_try), α_try, zero(α_try)), α)
 
         found = searching & within
@@ -194,7 +200,8 @@ function macro_step(
 
         # While reversing, a coarser count passing from the end state means the search would
         # not have chosen this count, so the step is not reversible.
-        succeeded = !coarser_exists & ifelse(searching, within, !within)
+        reversal_needed = coarser_exists & !relaxed
+        succeeded = ifelse(searching, within & !reversal_needed, !within & !coarser_exists)
         failed = ifelse(searching, !within & (num_steps == max_num_steps), within)
         phase = ifelse(
             succeeded, SUCCEEDED,
@@ -212,13 +219,15 @@ function macro_step(
 end
 
 """
-    transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state, adapter)
+    transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state, adapter;
+               divergence_threshold=nothing)
 
 One WALNUTS transition from `state` with macro step size `h`, diagonal inverse mass
 `inv_mass` and `min_micro_steps` micro steps in the first attempt of each macro step. Random
 values come from `draws` (an `AbstractRNG` or a [`ScriptedDraws`](@ref)) in the order
 momentum, then per doubling a direction and the point-selection uniforms. The acceptance
-statistic of every macro step is passed to `update(adapter, α)`.
+statistic of every macro step is passed to `update(adapter, α)`. A numeric
+`divergence_threshold` relaxes every macro step (see [`macro_step`](@ref)).
 
 Returns `(state′, adapter′, info)` with `info` fields `depth` (doublings kept),
 `trajectory_size` (`2^depth`), `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance
@@ -226,7 +235,7 @@ statistic over macro steps) and `leaf_failed` (whether a macro step failed).
 """
 function transition(
         draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state::WalnutsState,
-        adapter
+        adapter; divergence_threshold = nothing
     )
     θ0, grad0, logp_pos0 = state.θ, state.grad, state.logp
     axes(θ0) == axes(grad0) == axes(inv_mass) || throw(
@@ -278,7 +287,7 @@ function transition(
             select(forward, θ_fw, θ_bk),
             select(forward, ρ_fw, ρ_bk), select(forward, grad_fw, grad_bk),
             ifelse(forward, logp_pos_fw, logp_pos_bk),
-            ifelse(forward, logp_fw, logp_bk)
+            ifelse(forward, logp_fw, logp_bk), divergence_threshold
         )
         adapter = update(adapter, α)
         num_macro_steps += 1

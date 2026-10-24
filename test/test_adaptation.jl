@@ -19,6 +19,35 @@
             max_macro_steps_target = Inf
         )
         @test_throws "min_micro_steps must be at least 1" WalnutsAdaptation(; min_micro_steps = 0)
+        @test isnothing(adapt.divergence_threshold)
+        @test WalnutsAdaptation(; divergence_threshold = 1000).divergence_threshold === 1000.0
+        @test_throws "divergence_threshold must be positive or nothing" WalnutsAdaptation(;
+            divergence_threshold = 0.0
+        )
+    end
+
+    @testset "a relaxed opening phase moves a chain started far away" begin
+        target = DiagonalGaussian(fill(1.0e-3, 4))
+        θ0 = fill(2.0, 4)
+        strict, _ = Walnuts.run(
+            Xoshiro(5), adapt, alg, target, Walnuts.init(adapt, target, θ0),
+            75
+        )
+        @test strict.state.θ == θ0
+        opening = WalnutsAdaptation(; divergence_threshold = 1000.0)
+        relaxed, trace = Walnuts.run(
+            Xoshiro(5), opening, alg, target,
+            Walnuts.init(opening, target, θ0), 75
+        )
+        @test maximum(abs, relaxed.state.θ) < 0.01
+        @test !any(trace.leaf_failed[(end - 9):end])
+
+        restarted = Walnuts.restart(adapt, relaxed)
+        @test restarted.state === relaxed.state
+        @test restarted.iteration == 0 && restarted.adam.t == 0
+        params = Walnuts.parameters(adapt, restarted)
+        @test params.step_size ≈ Walnuts.parameters(opening, relaxed).step_size
+        @test params.inverse_mass ≈ Walnuts.parameters(opening, relaxed).inverse_mass
     end
 
     @testset "Walnuts.run equals repeated Walnuts.step" begin

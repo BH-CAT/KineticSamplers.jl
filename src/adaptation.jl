@@ -39,7 +39,8 @@ Base.copy(moments::DiscountedMoments) =
     WalnutsAdaptation(; target_accept=0.8, learning_rate=0.05, beta=(0.8, 0.9), epsilon=1e-4,
                       learning_rate_decay=0.5, mass_init_count=4.0,
                       max_macro_steps_target=15.0, adapt_mass=true,
-                      adapt_min_micro_steps=true, min_micro_steps=1)
+                      adapt_min_micro_steps=true, min_micro_steps=1,
+                      divergence_threshold=nothing)
 
 Adaptation of [`WalnutsParameters`](@ref) as in walnutpie:
 
@@ -52,6 +53,12 @@ Adaptation of [`WalnutsParameters`](@ref) as in walnutpie:
   `1 - 1 / (mass_init_count + t)`;
 - when `adapt_min_micro_steps`, the micro steps per macro step: the mean trajectory size
   divided by `max_macro_steps_target`, rounded, and at least `min_micro_steps`.
+
+With a numeric `divergence_threshold`, every macro step during adaptation is relaxed: it
+passes unless the joint log density drops by more than `divergence_threshold`, without a
+reversibility check, and the step-size statistic is `min(1, exp(-ΔH))`. Such an opening phase
+moves a chain started far from the posterior quickly; follow it with
+[`Walnuts.restart`](@ref) and an adaptation without `divergence_threshold`.
 
 Run it with [`Walnuts.init`](@ref), [`Walnuts.step`](@ref) or [`Walnuts.run`](@ref), and read
 the result with [`Walnuts.parameters`](@ref).
@@ -67,10 +74,12 @@ struct WalnutsAdaptation{T}
     adapt_mass::Bool
     adapt_min_micro_steps::Bool
     min_micro_steps::Int
+    divergence_threshold::Union{Nothing, T}
     function WalnutsAdaptation{T}(
             target_accept, learning_rate, beta, epsilon,
             learning_rate_decay, mass_init_count, max_macro_steps_target,
-            adapt_mass, adapt_min_micro_steps, min_micro_steps
+            adapt_mass, adapt_min_micro_steps, min_micro_steps,
+            divergence_threshold
         ) where {T}
         0 < target_accept < 1 ||
             throw(ArgumentError("target_accept must be in (0, 1), got $target_accept"))
@@ -86,10 +95,15 @@ struct WalnutsAdaptation{T}
         )
         min_micro_steps >= 1 ||
             throw(ArgumentError("min_micro_steps must be at least 1, got $min_micro_steps"))
+        isnothing(divergence_threshold) || divergence_threshold > 0 || throw(
+            ArgumentError(
+                "divergence_threshold must be positive or nothing, got $divergence_threshold"
+            )
+        )
         return new{T}(
             target_accept, learning_rate, beta, epsilon, learning_rate_decay,
             mass_init_count, max_macro_steps_target, adapt_mass,
-            adapt_min_micro_steps, min_micro_steps
+            adapt_min_micro_steps, min_micro_steps, divergence_threshold
         )
     end
 end
@@ -97,31 +111,34 @@ end
 function WalnutsAdaptation(
         target_accept, learning_rate, beta, epsilon, learning_rate_decay,
         mass_init_count, max_macro_steps_target, adapt_mass,
-        adapt_min_micro_steps, min_micro_steps
+        adapt_min_micro_steps, min_micro_steps, divergence_threshold
     )
     T = float(
         promote_type(
             typeof(target_accept), typeof(learning_rate), eltype(beta),
             typeof(epsilon), typeof(learning_rate_decay),
-            typeof(mass_init_count), typeof(max_macro_steps_target)
+            typeof(mass_init_count), typeof(max_macro_steps_target),
+            typeof(something(divergence_threshold, target_accept))
         )
     )
     return WalnutsAdaptation{T}(
         target_accept, learning_rate, beta, epsilon,
         learning_rate_decay, mass_init_count, max_macro_steps_target,
-        adapt_mass, adapt_min_micro_steps, min_micro_steps
+        adapt_mass, adapt_min_micro_steps, min_micro_steps,
+        divergence_threshold
     )
 end
 
 WalnutsAdaptation(;
     target_accept = 0.8, learning_rate = 0.05, beta = (0.8, 0.9), epsilon = 1.0e-4,
     learning_rate_decay = 0.5, mass_init_count = 4.0, max_macro_steps_target = 15.0,
-    adapt_mass = true, adapt_min_micro_steps = true, min_micro_steps = 1
+    adapt_mass = true, adapt_min_micro_steps = true, min_micro_steps = 1,
+    divergence_threshold = nothing
 ) =
     WalnutsAdaptation(
     target_accept, learning_rate, beta, epsilon, learning_rate_decay,
     mass_init_count, max_macro_steps_target, adapt_mass,
-    adapt_min_micro_steps, min_micro_steps
+    adapt_min_micro_steps, min_micro_steps, divergence_threshold
 )
 
 """
@@ -164,11 +181,25 @@ function init(
             "inverse_mass and θ must have the same axes: $(axes(inverse_mass)), $(axes(θ))"
         )
     )
+    return fresh_adaptation(adapt, state, fill(log(float(step_size)), 1), inverse_mass)
+end
+
+"""
+    Walnuts.restart(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState)
+
+A new adaptation state for `adapt` at `astate`'s position, step size and inverse mass, with
+Adam, the mass moments and the trajectory-size statistics started afresh.
+"""
+restart(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState) =
+    fresh_adaptation(adapt, astate.state, copy(astate.adam.log_step_size), inverse_mass(astate))
+
+function fresh_adaptation(adapt::WalnutsAdaptation, state, log_step_size, inverse_mass)
+    T = typeof(adapt.target_accept)
+    rule = Optimisers.Adam(one(T), adapt.beta, adapt.epsilon)
     adam = AdamStepSize(
-        step_size; adapt.target_accept, adapt.learning_rate, adapt.beta,
-        adapt.epsilon, adapt.learning_rate_decay
+        log_step_size, Optimisers.init(rule, log_step_size), rule, zero(T),
+        adapt.target_accept, adapt.learning_rate, adapt.learning_rate_decay
     )
-    T = typeof(adapt.mass_init_count)
     zero_mean = zero(inverse_mass)
     return WalnutsAdaptationState(
         state, adam,
@@ -234,7 +265,8 @@ function step(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate::WalnutsA
     params = parameters(adapt, astate)
     state, adam, info = transition(
         rng, alg, ℓ, params.inverse_mass, params.step_size,
-        params.min_micro_steps, astate.state, astate.adam
+        params.min_micro_steps, astate.state, astate.adam;
+        adapt.divergence_threshold
     )
     discount = 1 - 1 / (adapt.mass_init_count + astate.iteration)
     draw_moments, score_moments = astate.draw_moments, astate.score_moments
