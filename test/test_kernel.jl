@@ -17,7 +17,7 @@ function reference_chain(
             draws, target, inv_mass, step, cfg, θ, grad, logp, adapt; momentum_factor
         )
         θ, grad, logp = result.θ, result.grad, result.logp
-        (; θ, grad, logp, result.depth, num_macro_steps, adapter)
+        (; θ, grad, logp, result.depth, result.selected_index, num_macro_steps, adapter)
     end
 end
 
@@ -135,6 +135,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test all(a.grad == e.grad for (a, e) in zip(actual, expected))
         @test all(a.logp == e.logp for (a, e) in zip(actual, expected))
         @test all(a.stats.depth == e.depth for (a, e) in zip(actual, expected))
+        @test all(a.stats.selected_index == e.selected_index for (a, e) in zip(actual, expected))
         @test all(a.stats.num_macro_steps == e.num_macro_steps for (a, e) in zip(actual, expected))
         @test all(a.stats.num_grads == a.counted_grads for a in actual)
         if adapt

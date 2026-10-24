@@ -28,6 +28,7 @@ struct Span{V, T, P}
     θ_select::V
     grad_select::V
     logp_pos_select::T
+    t_select::Int
     logp::T
     ρ_sum::V
     points::P
@@ -47,7 +48,7 @@ function initial_span(
     points = [(; t, θ, ρ, logw, interval, count)]
     return Span(
         θ, ρ, grad, logp_joint, t, log_ratio, θ, ρ, grad, logp_joint, t, log_ratio,
-        θ, grad, logp_pos, logw, ρ, points
+        θ, grad, logp_pos, t, logw, ρ, points
     )
 end
 
@@ -250,7 +251,7 @@ function combine(draws, metropolis::Bool, forward::Bool, span_old, span_new)
         span_bk.θ_bk, span_bk.ρ_bk, span_bk.grad_bk, span_bk.logp_bk, span_bk.t_bk,
         span_bk.log_ratio_bk, span_fw.θ_fw, span_fw.ρ_fw, span_fw.grad_fw, span_fw.logp_fw,
         span_fw.t_fw, span_fw.log_ratio_fw, selected.θ_select, selected.grad_select,
-        selected.logp_pos_select, logp_total, span_old.ρ_sum .+ span_new.ρ_sum,
+        selected.logp_pos_select, selected.t_select, logp_total, span_old.ρ_sum .+ span_new.ρ_sum,
         vcat(span_bk.points, span_fw.points)
     )
 end
@@ -310,9 +311,9 @@ and `step_selection` (`:deterministic` or `:randomized`). The momentum is
 `momentum_factor` is `nothing`; `choose_count` overrides the randomized count choice and
 `count_log` records the counts chosen (see [`randomized_macro_step`](@ref)).
 
-Returns the selected position, its gradient and log density, the number of doublings kept,
-the orbit's points in time order, and the directions drawn (one more than the depth when an
-extension was discarded).
+Returns the selected position, its gradient and log density and its time index, the number
+of doublings kept, the orbit's points in time order, and the directions drawn (one more than
+the depth when an extension was discarded).
 """
 function transition(
         draws, logp_grad, inv_mass, step, cfg, θ, grad, logp_pos, adapt;
@@ -339,8 +340,8 @@ function transition(
         combined_uturn && break
     end
     return (;
-        θ = span.θ_select, grad = span.grad_select, logp = span.logp_pos_select, depth,
-        span.points, directions,
+        θ = span.θ_select, grad = span.grad_select, logp = span.logp_pos_select,
+        selected_index = span.t_select, depth, span.points, directions,
     )
 end
 

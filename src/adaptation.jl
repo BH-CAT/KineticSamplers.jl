@@ -157,25 +157,39 @@ WalnutsAdaptation(;
 )
 
 """
-    DiagonalMassAdaptation(; init_count=4.0)
+    DiagonalMassAdaptation(; init_count=4.0, skip_unmoved=true)
 
 walnutpie's adaptation of a diagonal inverse mass: `sqrt(var(θ) / var(∇log p))` from
 discounted moments of the draws and their gradients, where the initial inverse mass counts as
 `init_count` observations and the discount at iteration `t` (from 0) is
-`1 - 1 / (init_count + t)`.
+`1 - 1 / (init_count + t)`. With `skip_unmoved`, as in nutpie, the moments skip a draw that
+is the starting point of its transition, or within four macro steps of it when a macro step
+failed; walnutpie uses every draw.
 """
 struct DiagonalMassAdaptation{T}
     init_count::T
-    function DiagonalMassAdaptation{T}(init_count) where {T}
+    skip_unmoved::Bool
+    function DiagonalMassAdaptation{T}(init_count, skip_unmoved) where {T}
         isfinite(init_count) && init_count > 0 ||
             throw(ArgumentError("init_count must be finite and positive, got $init_count"))
-        return new{T}(init_count)
+        return new{T}(init_count, skip_unmoved)
     end
 end
 
-DiagonalMassAdaptation(init_count) =
-    DiagonalMassAdaptation{float(typeof(init_count))}(init_count)
-DiagonalMassAdaptation(; init_count = 4.0) = DiagonalMassAdaptation(init_count)
+DiagonalMassAdaptation(init_count, skip_unmoved = true) =
+    DiagonalMassAdaptation{float(typeof(init_count))}(init_count, skip_unmoved)
+DiagonalMassAdaptation(; init_count = 4.0, skip_unmoved = true) =
+    DiagonalMassAdaptation(init_count, skip_unmoved)
+
+"""
+    moved(info)
+
+Whether a transition's draw moved away from its start, as nutpie judges it: the selected point
+is not the start, and is more than four macro steps from it when a macro step failed.
+"""
+moved(info) = ifelse(
+    info.leaf_failed, abs(info.selected_index) > 4, info.selected_index != 0
+)
 
 """
     DiagonalMassState(draw_moments, score_moments)
@@ -301,12 +315,21 @@ function fresh_mass(fixed::InverseMass, θ, inverse_mass)
     return copy(fixed)
 end
 
-function observe_mass(adapt::DiagonalMassAdaptation, ms::DiagonalMassState, iteration, θ, grad)
+function observe_mass(
+        adapt::DiagonalMassAdaptation, ms::DiagonalMassState, iteration, θ, grad, kept
+    )
     discount = 1 - 1 / (adapt.init_count + iteration)
+    keep = kept | !adapt.skip_unmoved
     return DiagonalMassState(
-        observe(ms.draw_moments, discount, θ), observe(ms.score_moments, discount, grad)
+        select_moments(keep, observe(ms.draw_moments, discount, θ), ms.draw_moments),
+        select_moments(keep, observe(ms.score_moments, discount, grad), ms.score_moments)
     )
 end
+
+select_moments(condition, a::DiscountedMoments, b::DiscountedMoments) = DiscountedMoments(
+    ifelse(condition, a.weight, b.weight), select(condition, a.mean, b.mean),
+    select(condition, a.sum_sq_dev, b.sum_sq_dev)
+)
 
 current_inverse_mass(astate::WalnutsAdaptationState{<:Any, <:Any, <:DiagonalMassState}) =
     sqrt.(variance(astate.mass.draw_moments) ./ variance(astate.mass.score_moments))
@@ -315,7 +338,7 @@ current_inverse_mass(astate::WalnutsAdaptationState{<:Any, <:Any, <:LowRankMassS
 current_inverse_mass(astate::WalnutsAdaptationState{<:Any, <:Any, <:InverseMass}) =
     astate.mass
 
-observe_mass(::InverseMass, inverse_mass, iteration, θ, grad) = inverse_mass
+observe_mass(::InverseMass, inverse_mass, iteration, θ, grad, kept) = inverse_mass
 
 step_size(astate::WalnutsAdaptationState) = step_size(astate.step_size)
 
@@ -388,7 +411,9 @@ function adaptation_step(rng, adapt, alg, ℓ, astate, divergence_threshold)
         α = ifelse(info.leaf_failed, zero(info.accept_stat), info.accept_stat)
         step_size_state = update(astate.step_size, α)
     end
-    mass = observe_mass(adapt.mass, astate.mass, astate.iteration, state.θ, state.grad)
+    mass = observe_mass(
+        adapt.mass, astate.mass, astate.iteration, state.θ, state.grad, moved(info)
+    )
     trajectory_size_total = astate.trajectory_size_total + info.trajectory_size
     astate = WalnutsAdaptationState(
         state, step_size_state, mass, trajectory_size_total, astate.trajectory_count + 1,

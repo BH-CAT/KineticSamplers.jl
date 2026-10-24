@@ -38,9 +38,20 @@ function write_vector(io, v)
     return println(io)
 end
 
+"""
+    walnutpie_adaptation(; kwargs...)
+
+`WalnutsAdaptation` with walnutpie's settings: its decayed Adam per macro step, its diagonal
+mass from every draw, and no opening.
+"""
+walnutpie_adaptation(; kwargs...) = WalnutsAdaptation(;
+    step_size = Walnuts.walnutpie_step_size_rule(), step_size_update = :macro_step,
+    mass = Walnuts.DiagonalMassAdaptation(; skip_unmoved = false), opening = 0, kwargs...
+)
+
 function write_problem(
         io, mode, problem; initial_mass = problem.inv_mass,
-        adapt = WalnutsAdaptation()
+        adapt = walnutpie_adaptation()
     )
     rule = adapt.step_size
     println(io, mode, ' ', problem.target isa Funnel ? "funnel" : "gaussian")
@@ -101,8 +112,10 @@ end
 
 function run_reference_warmup(problem, initial_mass)
     draws = ScriptedDraws(problem.normals, problem.directions, problem.uniforms)
-    alg = WALNUTS(problem.cfg.max_error, problem.cfg.max_step_halvings, problem.cfg.max_depth)
-    adapt = WalnutsAdaptation(; problem.cfg.min_micro_steps)
+    alg = WALNUTS(
+        problem.cfg.max_error, problem.cfg.max_step_halvings, problem.cfg.max_depth, :endpoint
+    )
+    adapt = walnutpie_adaptation(; problem.cfg.min_micro_steps)
     astate = Walnuts.init(
         adapt, problem.target, problem.θ0; step_size = problem.step,
         inverse_mass = inv.(initial_mass)

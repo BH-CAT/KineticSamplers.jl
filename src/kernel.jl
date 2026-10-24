@@ -371,15 +371,15 @@ end
 
 One WALNUTS transition from `state` with macro step size `h`, inverse mass `inv_mass` (see
 [`WalnutsParameters`](@ref)) and `min_micro_steps` micro steps in the first attempt of each
-macro step. Random
-values come from `draws` (an `AbstractRNG` or a [`ScriptedDraws`](@ref)) in the order
+macro step. Random values come from `draws` (an `AbstractRNG` or a [`ScriptedDraws`](@ref)) in the order
 momentum, then per doubling a direction and the point-selection uniforms. The acceptance
 statistic of every macro step is passed to `update(adapter, α)`. A numeric
 `divergence_threshold` relaxes every macro step (see [`macro_step`](@ref)).
 
 Returns `(state′, adapter′, info)` with `info` fields `depth` (doublings kept),
 `trajectory_size` (`2^depth`), `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance
-statistic over macro steps) and `leaf_failed` (whether a macro step failed).
+statistic over macro steps), `leaf_failed` (whether a macro step failed) and `selected_index`
+(the position of the selected point in the orbit, in macro steps from the start).
 """
 function transition(
         draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state::WalnutsState,
@@ -405,6 +405,8 @@ function transition(
     θ_fw, ρ_fw, grad_fw = copy(θ0), copy(ρ0), copy(grad0)
     logp_pos_fw, logp_fw = copy(logp_pos0), copy(logp0)
     θ_select, grad_select = copy(θ0), copy(grad0)
+    # Positions in the orbit in macro steps from the start: of the ends and of the selection.
+    index_bk, index_fw, index_select = traced(0), traced(0), traced(0)
     logp_pos_select, logp_total = copy(logp_pos0), copy(logp0)
     ρ_sum_total = copy(ρ0)
     # Log of the product of backward-to-forward count probabilities from the start to each end.
@@ -420,6 +422,7 @@ function transition(
     stack_ρ_end = similar(stack_θ_old)
     stack_ρ_sum = similar(stack_θ_old)
     stack_θ_select = similar(stack_θ_old)
+    stack_index_select = similar(θ0, Int, levels)
     stack_grad_select = similar(stack_θ_old)
     stack_logp_pos_select = similar(θ0, T, levels)
     stack_logp = similar(θ0, T, levels)
@@ -469,6 +472,8 @@ function transition(
         θ_old, ρ_old = copy(θ_new), copy(ρ_new)
         ρ_sum_sub = copy(ρ_new)
         θ_sub_select, grad_sub_select = copy(θ_new), copy(grad_new)
+        index_sub_select = ifelse(forward, index_fw + 1, index_bk - 1)
+        index_new = copy(index_sub_select)
         logp_pos_sub_select, logp_sub = copy(logp_pos_new), copy(weight_new)
         turned = traced(false)
         level = traced(0)
@@ -496,6 +501,9 @@ function transition(
             take_left = merging & !(log(u) < logp_sub - logp_merged)
             θ_sub_select = select(take_left, stack_θ_select[:, k], θ_sub_select)
             grad_sub_select = select(take_left, stack_grad_select[:, k], grad_sub_select)
+            index_sub_select = ifelse(
+                take_left, @allowscalar(stack_index_select[k]), index_sub_select
+            )
             logp_pos_sub_select = ifelse(
                 take_left, @allowscalar(stack_logp_pos_select[k]),
                 logp_pos_sub_select
@@ -518,6 +526,7 @@ function transition(
         stack_ρ_sum[:, k] = ρ_sum_sub
         stack_θ_select[:, k] = θ_sub_select
         stack_grad_select[:, k] = grad_sub_select
+        @allowscalar stack_index_select[k] = index_sub_select
         @allowscalar stack_logp_pos_select[k] = logp_pos_sub_select
         @allowscalar stack_logp[k] = logp_sub
         leaf = ifelse(push_left, leaf + 1, leaf)
@@ -541,6 +550,7 @@ function transition(
         take_new = complete & (log(u) < logp_sub - logp_total)
         θ_select = select(take_new, θ_sub_select, θ_select)
         grad_select = select(take_new, grad_sub_select, grad_select)
+        index_select = ifelse(take_new, index_sub_select, index_select)
         logp_pos_select = ifelse(take_new, logp_pos_sub_select, logp_pos_select)
         logp_total = ifelse(complete, logp_merged, logp_total)
         ρ_sum_total = select(complete, ρ_sum_total .+ ρ_sum_sub, ρ_sum_total)
@@ -550,12 +560,14 @@ function transition(
         logp_pos_fw = ifelse(forward, logp_pos_new, logp_pos_fw)
         logp_fw = ifelse(forward, logp_new, logp_fw)
         log_ratio_fw = ifelse(forward, log_ratio_new, log_ratio_fw)
+        index_fw = ifelse(forward, index_new, index_fw)
         θ_bk = select(forward, θ_bk, θ_new)
         ρ_bk = select(forward, ρ_bk, ρ_new)
         grad_bk = select(forward, grad_bk, grad_new)
         logp_pos_bk = ifelse(forward, logp_pos_bk, logp_pos_new)
         logp_bk = ifelse(forward, logp_bk, logp_new)
         log_ratio_bk = ifelse(forward, log_ratio_bk, log_ratio_new)
+        index_bk = ifelse(forward, index_bk, index_new)
         depth = ifelse(complete, depth + 1, depth)
         subtree_size = ifelse(complete, 2 * subtree_size, subtree_size)
         leaf = ifelse(complete, 0, leaf)
@@ -565,6 +577,7 @@ function transition(
     info = (;
         depth, trajectory_size = subtree_size, num_macro_steps, num_grads,
         accept_stat = sum_accept / num_macro_steps, leaf_failed,
+        selected_index = index_select,
     )
     return WalnutsState(θ_select, logp_pos_select, grad_select), adapter, info
 end
@@ -578,7 +591,8 @@ gradients). `rng` is an `AbstractRNG`, a `Reactant.ReactantRNG` or a
 
 Returns `(state′, info)`; `info` has fields `depth` (doublings kept), `trajectory_size`
 (`2^depth`), `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance statistic over
-macro steps) and `leaf_failed` (whether a macro step failed).
+macro steps), `leaf_failed` (whether a macro step failed) and `selected_index` (the position
+of the selected point in the orbit, in macro steps from the start).
 """
 function step(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState)
     state, _, info = transition(
@@ -619,6 +633,7 @@ info_vectors(θ, indices) =
     depth = similar(θ, Int, indices), trajectory_size = similar(θ, Int, indices),
     num_macro_steps = similar(θ, Int, indices), num_grads = similar(θ, Int, indices),
     accept_stat = similar(θ, indices), leaf_failed = similar(θ, Bool, indices),
+    selected_index = similar(θ, Int, indices),
 )
 
 function record!(trace, i, θ, info)

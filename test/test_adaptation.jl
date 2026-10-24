@@ -46,7 +46,8 @@
         )
         @test strict.state.θ == θ0
 
-        with_opening = WalnutsAdaptation(; opening = 75)
+        # Adam's small steps shrink the step size too slowly to leave the start.
+        with_opening = WalnutsAdaptation(; opening = 75, step_size = Walnuts.DualAveraging())
         ostate = Walnuts.init(with_opening, target, θ0)
         @test ostate isa Walnuts.OpeningState && ostate.remaining == 75
         astate, trace = Walnuts.run(Xoshiro(5), with_opening, alg, target, ostate, 100)
@@ -267,7 +268,9 @@
                 for draw in 0:(n - 1)
                     (; adapting, switching, count, split, window) =
                         Walnuts.window_update(la, draw, count, split, window)
-                    ms = Walnuts.observe_mass(la, ms, draw, draws[:, draw + 1], grads[:, draw + 1])
+                    ms = Walnuts.observe_mass(
+                        la, ms, draw, draws[:, draw + 1], grads[:, draw + 1], true
+                    )
                     due = switching || draw - last >= something(update_every, typemax(Int))
                     expected = adapting && count >= 3 && due
                     @test (ms.last_update == draw) == (expected || (draw == 0 && last == 0))
@@ -276,21 +279,26 @@
             end
         end
 
-        @testset "kept draws are the windows' draws" begin
+        @testset "kept draws are the windows' draws, skip_unmoved = $skip" for skip in
+            (true, false)
             d, n = 4, 120
-            la = Walnuts.LowRankMassAdaptation(n)
+            la = Walnuts.LowRankMassAdaptation(n; skip_unmoved = skip)
             rng = Xoshiro(7)
             draws, grads = randn(rng, d, n), randn(rng, d, n)
+            moved = rand(rng, n) .< 0.7
             ms = Walnuts.fresh_mass(la, zeros(d), ones(d))
-            expected = nutpie_window_counts(n)
+            joined = skip ? moved : trues(n)
+            expected = nutpie_window_counts(n; good = joined)
             for draw in 0:(n - 1)
-                ms = Walnuts.observe_mass(la, ms, draw, draws[:, draw + 1], grads[:, draw + 1])
+                ms = Walnuts.observe_mass(
+                    la, ms, draw, draws[:, draw + 1], grads[:, draw + 1], moved[draw + 1]
+                )
                 @test ms.count == expected[draw + 1]
             end
-            final = la.final_start
-            kept = (final - ms.count + 1):final
+            candidates = findall(joined[1:la.final_start])
+            held = candidates[(end - ms.count + 1):end]
             @test dense_inverse_mass(ms.inverse_mass) ≈
-                nutpie_low_rank(draws[:, kept], grads[:, kept], la.gamma, 2.0) rtol = 1.0e-4
+                nutpie_low_rank(draws[:, held], grads[:, held], la.gamma, 2.0) rtol = 1.0e-4
         end
 
         @testset "adapts to a correlated Gaussian and then samples it" begin
@@ -319,6 +327,23 @@
                 @test abs(std(x) - sqrt(cov[k, k])) < 5 * mcse(x; kind = std)
             end
         end
+    end
+
+    @testset "draws that did not move" begin
+        @test Walnuts.moved((; leaf_failed = false, selected_index = 1))
+        @test !Walnuts.moved((; leaf_failed = false, selected_index = 0))
+        @test !Walnuts.moved((; leaf_failed = true, selected_index = -4))
+        @test Walnuts.moved((; leaf_failed = true, selected_index = 5))
+
+        target = DiagonalGaussian([1.0, 2.0])
+        diagonal = Walnuts.DiagonalMassAdaptation()
+        ms = Walnuts.fresh_mass(diagonal, zeros(2), ones(2))
+        skipped = Walnuts.observe_mass(diagonal, ms, 0, [1.0, 2.0], [-1.0, -0.5], false)
+        @test skipped.draw_moments.mean == ms.draw_moments.mean
+        @test skipped.draw_moments.weight == ms.draw_moments.weight
+        every = Walnuts.DiagonalMassAdaptation(; skip_unmoved = false)
+        used = Walnuts.observe_mass(every, ms, 0, [1.0, 2.0], [-1.0, -0.5], false)
+        @test used.draw_moments.mean != ms.draw_moments.mean
     end
 
     @testset "Walnuts.converged" begin

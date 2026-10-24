@@ -89,12 +89,13 @@ LogDensityProblems.logdensity(target::CallableTarget, θ) = first(target(θ))
 LogDensityProblems.logdensity_and_gradient(target::CallableTarget, θ) = target(θ)
 
 """
-    nutpie_window_counts(num_tune)
+    nutpie_window_counts(num_tune; good=trues(num_tune))
 
 The number of draws nutpie's low-rank mass adaptation holds after each of `num_tune` tuning
-draws with its default windows, following `GlobalStrategy::adapt` in nuts-rs.
+draws with its default windows, following `GlobalStrategy::adapt` in nuts-rs, where only the
+draws flagged in `good` join the windows.
 """
-function nutpie_window_counts(num_tune)
+function nutpie_window_counts(num_tune; good = trues(num_tune))
     early_end = floor(Int, 0.3 * num_tune)
     final_window = num_tune - floor(Int, 0.15 * num_tune)
     held, split, window = 0, 0, 80
@@ -105,7 +106,7 @@ function nutpie_window_counts(num_tune)
                 window = max(window, held - split)
             end
             switch_freq = is_early ? 10 : window
-            held += 1
+            held += good[draw + 1]
             next_window = is_early ? 10 : max(window + 1, round(Int, window * 1.5, RoundNearestTiesAway))
             if held - split >= switch_freq && next_window + draw <= final_window
                 held -= split
