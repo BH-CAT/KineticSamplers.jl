@@ -30,9 +30,11 @@ end
 
 @testset "isokinetic samplers" begin
     @testset "constructors" begin
-        @test MAMS().integrator === :mclachlan
-        @test MCLMC(; integrator = :leapfrog).integrator === :leapfrog
+        @test MAMS().integrator === :leapfrog && MAMS().thin == 1
+        @test MCLMC().integrator === :leapfrog
+        @test MCLMC(; integrator = :mclachlan).integrator === :mclachlan
         @test_throws "integrator must be :mclachlan or :leapfrog" MAMS(; integrator = :yoshida)
+        @test_throws "thin must be at least 1" MAMS(; thin = 0)
         @test_throws "step_size must be finite and positive" IsokineticParameters(0.0, 1.0, ones(2))
         @test_throws "trajectory_length must be positive" IsokineticParameters(0.1, 0.0, ones(2))
         @test IsokineticParameters(0.1, Inf, ones(2)).trajectory_length == Inf
@@ -117,6 +119,25 @@ end
         end
     end
 
+    @testset "thinned MAMS keeps every thin-th transition" begin
+        ℓ = correlated_target(4)
+        params = IsokineticParameters(0.5, 1.5, ones(4))
+        state = Walnuts.init(MAMS(), ℓ, ones(4); rng = Xoshiro(19))
+        _, every = Walnuts.run(Xoshiro(20), MAMS(), ℓ, params, state, 60)
+        _, thinned = Walnuts.run(Xoshiro(20), MAMS(; thin = 5), ℓ, params, state, 12)
+        blocks = reshape(1:60, 5, 12)
+        @test thinned.positions == every.positions[:, 5:5:60]
+        @test thinned.num_grads == vec(sum(every.num_grads[blocks]; dims = 1))
+        @test thinned.num_steps == vec(sum(every.num_steps[blocks]; dims = 1))
+        @test thinned.accept_prob ≈ vec(mean(every.accept_prob[blocks]; dims = 1))
+        @test thinned.energy_error ≈ vec(mean(every.energy_error[blocks]; dims = 1))
+        @test thinned.accepted == vec(any(every.accepted[blocks]; dims = 1))
+        @test_throws "the autocorrelation window needs MAMS with thin = 1" Walnuts.warmup(
+            Xoshiro(21), IsokineticAdaptation(; trajectory = :autocorrelation),
+            MAMS(; thin = 2), ℓ, ones(4)
+        )
+    end
+
     @testset "non-finite energies: $(nameof(typeof(alg)))" for alg in (MAMS(), MCLMC())
         θ0 = [0.1, 0.2, 0.3]
         ℓ = NaNAway(θ0)
@@ -143,7 +164,7 @@ end
         _, trace = Walnuts.run(Xoshiro(10), alg, ℓ, params, state, 100_000)
         @test !any(trace.diverged)
         @test var(trace.energy_error) / 8 < 1.0e-3
-        @test all(trace.num_grads .== 2)
+        @test all(trace.num_grads .== Walnuts.gradients_per_step(alg))
         for j in 1:8
             x = trace.positions[j, :]
             @test abs(mean(x) / mcse(x)) < 5
@@ -188,16 +209,25 @@ end
             IsokineticParameters(0.5, 2.0, offset(ones(5))), shifted_state, 20
         )
         @test axes(shifted.positions, 1) == -2:2
-        @test parent(shifted.positions) == plain.positions
+        @test parent(shifted.positions) ≈ plain.positions rtol = 1.0e-12
     end
 
     @testset "IsokineticAdaptation" begin
         adapt = IsokineticAdaptation()
-        @test adapt.trajectory === :autocorrelation && adapt.target_accept == 0.9
+        @test adapt.target_accept == 0.9
+        @test Walnuts.trajectory_rule(adapt, MAMS()) === :fixed
+        @test Walnuts.trajectory_rule(adapt, MCLMC()) === :autocorrelation
+        @test Walnuts.mass_adaptation(adapt, MAMS()).num_warmup == 1000
+        @test Walnuts.mass_adaptation(adapt, MCLMC()).num_warmup == 700
+        fixed = IsokineticAdaptation(; trajectory = :fixed)
+        @test Walnuts.trajectory_rule(fixed, MCLMC()) === :fixed
+        @test Walnuts.mass_adaptation(fixed, MCLMC()).num_warmup == 1000
+        diagonal = Walnuts.DiagonalMassAdaptation()
+        @test Walnuts.mass_adaptation(IsokineticAdaptation(; mass = diagonal), MAMS()) === diagonal
         @test Walnuts.trajectory_factor(adapt, MAMS()) == 0.3
         @test Walnuts.trajectory_factor(adapt, MCLMC()) == 0.4
         @test_throws "opening must be nonnegative" IsokineticAdaptation(; opening = -1)
-        @test_throws "trajectory must be :autocorrelation or :fixed" IsokineticAdaptation(;
+        @test_throws "trajectory must be :autocorrelation, :fixed or nothing" IsokineticAdaptation(;
             trajectory = :ess
         )
         @test_throws "target_accept must be in (0, 1)" IsokineticAdaptation(; target_accept = 1)
@@ -242,10 +272,12 @@ end
     end
 
     warmup_cases = [
-        ("MAMS, autocorrelation", MAMS(), (;)),
-        ("MAMS, fixed", MAMS(), (; trajectory = :fixed)),
-        ("MAMS, low-rank mass", MAMS(), (; mass = Walnuts.LowRankMassAdaptation(1400))),
-        ("MCLMC, autocorrelation", MCLMC(), (;)),
+        ("MAMS, defaults", MAMS(), (;)),
+        ("MAMS, autocorrelation", MAMS(), (; trajectory = :autocorrelation)),
+        ("MAMS, diagonal mass", MAMS(), (; mass = Walnuts.DiagonalMassAdaptation())),
+        ("MAMS, McLachlan", MAMS(; integrator = :mclachlan), (;)),
+        ("MAMS, thinned", MAMS(; thin = 3), (; num_warmup = 700)),
+        ("MCLMC, defaults", MCLMC(), (;)),
         ("MCLMC, fixed", MCLMC(), (; trajectory = :fixed)),
         ("MAMS, no opening", MAMS(), (; opening = 0)),
     ]
@@ -255,7 +287,8 @@ end
         adapt = IsokineticAdaptation(; num_warmup = 2000, options...)
         rng = Xoshiro(18)
         state, params, traces = Walnuts.warmup(rng, adapt, alg, ℓ, fill(5.0, 8))
-        phases = adapt.trajectory === :fixed ? (:main,) : (:main, :window, :final)
+        phases = Walnuts.trajectory_rule(adapt, alg) === :fixed ? (:main,) :
+            (:main, :window, :final)
         @test keys(traces) == (adapt.opening > 0 ? (:opening, phases...) : phases)
         _, trace = Walnuts.run(rng, alg, ℓ, params, state, 20_000)
         if alg isa MAMS

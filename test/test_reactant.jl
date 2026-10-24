@@ -89,11 +89,12 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test Array(args[3].θ) == θ_in
     end
 
-    @testset "compiled isokinetic run matches the CPU: $tname, $(nameof(typeof(alg))), $mass" for
-        (tname, ℓ, θ0, h) in targets, alg in (Walnuts.MAMS(), Walnuts.MCLMC()),
-            mass in (:diagonal, :low_rank)
+    isokinetic_algs = (Walnuts.MAMS(), Walnuts.MAMS(; thin = 3), Walnuts.MCLMC())
+    @testset "compiled isokinetic run matches the CPU: $tname, $alg, $mass" for
+        (tname, ℓ, θ0, h) in targets, alg in isokinetic_algs, mass in (:diagonal, :low_rank)
         n = 30
         d = length(θ0)
+        m = alg isa Walnuts.MAMS ? alg.thin : 1
         rng = Xoshiro(9)
         inv_mass = mass === :diagonal ? exp.(0.2 .* randn(rng, d)) :
             LowRankInverseMass(
@@ -102,7 +103,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         params = Walnuts.IsokineticParameters(h / 2, 1.5, inv_mass)
         state = Walnuts.init(alg, ℓ, θ0; rng = Xoshiro(10))
         draws() = ScriptedDraws(
-            randn(Xoshiro(1), d, 2n), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 2n)
+            randn(Xoshiro(1), d, 2n * m), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 2n * m)
         )
         expected_state, expected = Walnuts.run(draws(), alg, ℓ, params, state, n)
 
@@ -117,19 +118,24 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-10 atol = 1.0e-10
         @test Array(new_state.θ) ≈ expected_state.θ rtol = 1.0e-10 atol = 1.0e-10
         # MAMS draws one velocity and two uniforms per transition; MCLMC two velocities per step.
-        @test Array(args[1].used) == (alg isa Walnuts.MAMS ? [n, 0, 2n] : [2n, 0, 0])
+        @test Array(args[1].used) == (alg isa Walnuts.MAMS ? [n * m, 0, 2n * m] : [2n, 0, 0])
     end
 
-    @testset "compiled isokinetic adaptation matches the CPU: $tname, $(nameof(typeof(alg)))" for
-        (tname, ℓ, θ0, h) in targets, alg in (Walnuts.MAMS(), Walnuts.MCLMC())
-        n = 40
+    @testset "compiled isokinetic adaptation matches the CPU: $tname, $alg, $mass" for
+        (tname, ℓ, θ0, h) in targets, alg in isokinetic_algs, mass in (:diagonal, :low_rank)
+        low_rank = mass === :low_rank
+        n = low_rank ? 8 : 40
         d = length(θ0)
+        m = alg isa Walnuts.MAMS ? alg.thin : 1
         # Dual averaging amplifies the rounding differences, as in the WALNUTS adaptation.
-        rtol = alg isa Walnuts.MAMS ? 1.0e-6 : 1.0e-8
-        adapt = Walnuts.IsokineticAdaptation(; num_warmup = 100)
+        rtol = low_rank ? 1.0e-4 : alg isa Walnuts.MAMS ? 1.0e-6 : 1.0e-8
+        adapt = Walnuts.IsokineticAdaptation(;
+            num_warmup = 100,
+            mass = low_rank ? Walnuts.LowRankMassAdaptation(10) : Walnuts.DiagonalMassAdaptation()
+        )
         astate = Walnuts.init(adapt, alg, ℓ, θ0; step_size = h, rng = Xoshiro(11))
         draws() = ScriptedDraws(
-            randn(Xoshiro(1), d, 2n), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 2n)
+            randn(Xoshiro(1), d, 2n * m), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 2n * m)
         )
         expected_astate, expected = Walnuts.run(draws(), adapt, alg, ℓ, astate, n)
 
@@ -142,7 +148,16 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         expected_params = Walnuts.parameters(adapt, expected_astate)
         @test params.step_size ≈ expected_params.step_size rtol = rtol
         @test params.trajectory_length ≈ expected_params.trajectory_length rtol = rtol
-        @test Array(params.inverse_mass) ≈ expected_params.inverse_mass rtol = rtol
+        inv_mass = params.inverse_mass
+        if low_rank
+            concrete = LowRankInverseMass(
+                Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals)
+            )
+            @test dense_inverse_mass(concrete) ≈
+                dense_inverse_mass(expected_params.inverse_mass) rtol = rtol
+        else
+            @test Array(inv_mass) ≈ expected_params.inverse_mass rtol = rtol
+        end
     end
 
     @testset "compiled run records failures as on the CPU" begin

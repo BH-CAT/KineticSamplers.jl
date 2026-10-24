@@ -1,5 +1,5 @@
 """
-    MAMS(; integrator=:mclachlan)
+    MAMS(; integrator=:leapfrog, thin=1)
 
 The Metropolis-adjusted microcanonical sampler (Robnik, Cohn-Gordon and Seljak 2025). Each
 transition draws a velocity uniformly on the unit sphere, takes `n` steps of isokinetic
@@ -11,19 +11,25 @@ kinetic term of the isokinetic dynamics.
 `integrator` is `:mclachlan` (McLachlan's minimal-norm scheme, two gradients per step) or
 `:leapfrog` (one gradient per step). Sample with [`Walnuts.init`](@ref),
 [`Walnuts.step`](@ref) and [`Walnuts.run`](@ref).
+
+With `thin = K`, each [`Walnuts.step`](@ref) is a block of `K` transitions, so
+[`Walnuts.run`](@ref) keeps every `K`-th state and an [`IsokineticAdaptation`](@ref) updates
+once per block.
 """
 struct MAMS
     integrator::Symbol
-    function MAMS(integrator)
+    thin::Int
+    function MAMS(integrator, thin)
         check_integrator(integrator)
-        return new(integrator)
+        thin >= 1 || throw(ArgumentError("thin must be at least 1, got $thin"))
+        return new(integrator, thin)
     end
 end
 
-MAMS(; integrator = :mclachlan) = MAMS(integrator)
+MAMS(; integrator = :leapfrog, thin = 1) = MAMS(integrator, thin)
 
 """
-    MCLMC(; integrator=:mclachlan)
+    MCLMC(; integrator=:leapfrog)
 
 Microcanonical Langevin Monte Carlo (Robnik, De Luca, Silverstein and Seljak 2023) without a
 Metropolis correction: each step refreshes the velocity partially, by noise that decorrelates
@@ -41,7 +47,7 @@ struct MCLMC
     end
 end
 
-MCLMC(; integrator = :mclachlan) = MCLMC(integrator)
+MCLMC(; integrator = :leapfrog) = MCLMC(integrator)
 
 const Isokinetic = Union{MAMS, MCLMC}
 
@@ -226,11 +232,35 @@ end
 """
     Walnuts.step(rng, alg::MAMS, ℓ, params::IsokineticParameters, state::IsokineticState)
 
-One MAMS transition from `state`. Returns `(state′, info)`; `info` has fields `num_steps`,
-`num_grads`, `energy_error` (`ΔE` of the proposal), `accept_prob` and `accepted`. A proposal
-with a non-finite `ΔE` is rejected.
+`alg.thin` MAMS transitions from `state`. Returns `(state′, info)`; `info` has fields
+`num_steps`, `num_grads`, `energy_error` (`ΔE` of the proposal), `accept_prob` and `accepted`.
+A proposal with a non-finite `ΔE` is rejected. For `alg.thin > 1`, `num_steps` and
+`num_grads` are summed over the transitions, `energy_error` and `accept_prob` are averaged,
+and `accepted` is whether any proposal was accepted.
 """
 function step(rng, alg::MAMS, ℓ, params::IsokineticParameters, state::IsokineticState)
+    alg.thin == 1 && return transition(rng, alg, ℓ, params, state)
+    state, info = transition(rng, alg, ℓ, params, state)
+    num_steps, num_grads, accepted = info.num_steps, info.num_grads, info.accepted
+    energy_total, accept_total = info.energy_error, info.accept_prob
+    i = traced(1)
+    @trace track_numbers = false while i < alg.thin
+        state, next = transition(rng, alg, ℓ, params, state)
+        num_steps += next.num_steps
+        num_grads += next.num_grads
+        energy_total += next.energy_error
+        accept_total += next.accept_prob
+        accepted |= next.accepted
+        i += 1
+    end
+    block = (;
+        num_steps, num_grads, energy_error = energy_total / alg.thin,
+        accept_prob = accept_total / alg.thin, accepted,
+    )
+    return state, block
+end
+
+function transition(rng, alg::MAMS, ℓ, params::IsokineticParameters, state::IsokineticState)
     h, inv_mass = params.step_size, params.inverse_mass
     check_axes(state, inv_mass)
     T = typeof(state.logp)
