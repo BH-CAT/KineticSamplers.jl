@@ -1,0 +1,193 @@
+using Walnuts: MAMS, MCLMC, IsokineticParameters, IsokineticState
+
+function correlated_target(d)
+    A = randn(Xoshiro(1), d, d)
+    return CorrelatedGaussian(zeros(d), A * A' / d + 0.1I)
+end
+
+"""
+    NaNAway(θ0)
+
+A standard Gaussian whose log density is NaN everywhere except at `θ0`.
+"""
+struct NaNAway{V}
+    θ0::V
+end
+
+(target::NaNAway)(θ) = (θ == target.θ0 ? -0.5 * sum(abs2, θ) : NaN, -θ)
+LogDensityProblems.dimension(target::NaNAway) = length(target.θ0)
+LogDensityProblems.capabilities(::Type{<:NaNAway}) = LogDensityProblems.LogDensityOrder{1}()
+LogDensityProblems.logdensity_and_gradient(target::NaNAway, θ) = target(θ)
+
+function integrate(alg, ℓ, inv_mass, state, h, n)
+    kinetic_change = 0.0
+    for _ in 1:n
+        state, k = Walnuts.isokinetic_step(alg, ℓ, inv_mass, state, h)
+        kinetic_change += k
+    end
+    return state, kinetic_change
+end
+
+@testset "isokinetic samplers" begin
+    @testset "constructors" begin
+        @test MAMS().integrator === :mclachlan
+        @test MCLMC(; integrator = :leapfrog).integrator === :leapfrog
+        @test_throws "integrator must be :mclachlan or :leapfrog" MAMS(; integrator = :yoshida)
+        @test_throws "step_size must be finite and positive" IsokineticParameters(0.0, 1.0, ones(2))
+        @test_throws "trajectory_length must be positive" IsokineticParameters(0.1, 0.0, ones(2))
+        @test IsokineticParameters(0.1, Inf, ones(2)).trajectory_length == Inf
+        @test_throws "isokinetic dynamics need at least 2 dimensions" Walnuts.init(
+            MAMS(), DiagonalGaussian([1.0]), [0.0]
+        )
+        state = Walnuts.init(MAMS(), DiagonalGaussian(ones(3)), zeros(3); rng = Xoshiro(1))
+        @test sum(abs2, state.u) ≈ 1
+        @test_throws DimensionMismatch Walnuts.step(
+            Xoshiro(1), MAMS(), DiagonalGaussian(ones(3)),
+            IsokineticParameters(0.1, 1.0, ones(2)), state
+        )
+    end
+
+    @testset "whitening factors the inverse mass" begin
+        d = 6
+        vecs = Matrix(qr(randn(Xoshiro(2), d, 2)).Q)[:, 1:2]
+        inv_mass = LowRankInverseMass(collect(range(0.5, 2.0; length = d)), vecs, [4.0, 0.25])
+        Σ = Diagonal(inv_mass.stds) * (I + vecs * Diagonal(inv_mass.vals .- 1) * vecs') *
+            Diagonal(inv_mass.stds)
+        L = reduce(hcat, Walnuts.unwhitened(inv_mass, e) for e in eachcol(Matrix(1.0I, d, d)))
+        Lt = reduce(hcat, Walnuts.whitened(inv_mass, e) for e in eachcol(Matrix(1.0I, d, d)))
+        @test L * L' ≈ Σ
+        @test Lt ≈ L'
+        @test Walnuts.whitened([4.0, 9.0], [1.0, 1.0]) == [2.0, 3.0]
+    end
+
+    targets = [
+        ("diagonal mass", correlated_target(8), ones(8)),
+        (
+            "low-rank mass", correlated_target(8),
+            LowRankInverseMass(
+                fill(0.8, 8), Matrix(qr(randn(Xoshiro(3), 8, 2)).Q)[:, 1:2], [2.0, 0.5]
+            ),
+        ),
+    ]
+    @testset "integrator is second order and reversible: $integrator, $name" for
+        integrator in (:mclachlan, :leapfrog), (name, ℓ, inv_mass) in targets
+        alg = MCLMC(; integrator)
+        start = Walnuts.init(alg, ℓ, randn(Xoshiro(4), 8); rng = Xoshiro(5))
+        errors = map((0.2, 0.1)) do h
+            state, k = integrate(alg, ℓ, inv_mass, start, h, round(Int, 2 / h))
+            abs(k - (state.logp - start.logp))
+        end
+        @test 3.5 < errors[1] / errors[2] < 4.5
+        there, k_there = integrate(alg, ℓ, inv_mass, start, 0.1, 30)
+        flipped = IsokineticState(there.θ, -there.u, there.logp, there.grad)
+        back, k_back = integrate(alg, ℓ, inv_mass, flipped, 0.1, 30)
+        @test back.θ ≈ start.θ atol = 1.0e-12
+        @test back.u ≈ -start.u atol = 1.0e-12
+        @test k_there + k_back ≈ 0 atol = 1.0e-10
+    end
+
+    @testset "a zero gradient leaves the velocity unchanged" begin
+        u = [0.6, 0.8]
+        new_u, k = Walnuts.isokinetic_velocity(ones(2), u, zeros(2), 0.5)
+        @test new_u == u
+        @test k == 0
+    end
+
+    @testset "the number of steps has the requested mean" begin
+        for μ in (1.0, 1.7, 5.0, 12.3)
+            s = Walnuts.num_steps_scale(μ)
+            n = ceil.(Int, rand(Xoshiro(6), 200_000) .* s)
+            @test mean(n) ≈ μ rtol = 0.01
+        end
+    end
+
+    @testset "MAMS samples a correlated Gaussian: $integrator" for integrator in (:mclachlan, :leapfrog)
+        ℓ = correlated_target(8)
+        Σ = inv(ℓ.precision)
+        alg = MAMS(; integrator)
+        params = IsokineticParameters(0.5, 3.0, ones(8))
+        _, trace = Walnuts.run(Xoshiro(7), alg, ℓ, params, Walnuts.init(alg, ℓ, zeros(8)), 20_000)
+        @test 0.5 < mean(trace.accept_prob) < 1
+        @test mean(trace.num_steps) ≈ 6 rtol = 0.05
+        @test all(trace.num_grads .== Walnuts.gradients_per_step(alg) .* trace.num_steps)
+        for j in 1:8
+            x = trace.positions[j, :]
+            @test abs(mean(x) / mcse(x)) < 5
+            @test abs((mean(abs2, x) - Σ[j, j]) / mcse(abs2.(x))) < 5
+        end
+    end
+
+    @testset "non-finite energies: $(nameof(typeof(alg)))" for alg in (MAMS(), MCLMC())
+        θ0 = [0.1, 0.2, 0.3]
+        ℓ = NaNAway(θ0)
+        state = Walnuts.init(alg, ℓ, θ0; rng = Xoshiro(8))
+        new_state, info = Walnuts.step(
+            Xoshiro(8), alg, ℓ, IsokineticParameters(0.1, 1.0, ones(3)), state
+        )
+        @test new_state.θ == θ0
+        @test !isfinite(info.energy_error)
+        if alg isa MAMS
+            @test !info.accepted && info.accept_prob == 0
+        else
+            @test info.diverged
+            @test new_state.u == state.u
+        end
+    end
+
+    @testset "MCLMC with a small step samples a correlated Gaussian" begin
+        ℓ = correlated_target(8)
+        Σ = inv(ℓ.precision)
+        alg = MCLMC()
+        params = IsokineticParameters(0.5, 3.0, ones(8))
+        state = Walnuts.init(alg, ℓ, zeros(8); rng = Xoshiro(9))
+        _, trace = Walnuts.run(Xoshiro(10), alg, ℓ, params, state, 100_000)
+        @test !any(trace.diverged)
+        @test var(trace.energy_error) / 8 < 1.0e-3
+        @test all(trace.num_grads .== 2)
+        for j in 1:8
+            x = trace.positions[j, :]
+            @test abs(mean(x) / mcse(x)) < 5
+            @test abs((mean(abs2, x) - Σ[j, j]) / mcse(abs2.(x))) < 5
+        end
+    end
+
+    @testset "Walnuts.run equals repeated Walnuts.step: $(nameof(typeof(alg)))" for alg in
+        (MAMS(), MCLMC())
+        ℓ = correlated_target(4)
+        params = IsokineticParameters(0.4, 2.0, ones(4))
+        start = Walnuts.init(alg, ℓ, zeros(4); rng = Xoshiro(11))
+        stepped = start
+        rng = Xoshiro(12)
+        infos = map(1:30) do _
+            stepped, info = Walnuts.step(rng, alg, ℓ, params, stepped)
+            (; stepped.θ, info)
+        end
+        state, trace = Walnuts.run(Xoshiro(12), alg, ℓ, params, start, 30)
+        @test trace.positions == reduce(hcat, [s.θ for s in infos])
+        for name in keys(infos[1].info)
+            @test getfield(trace, name) == [getfield(s.info, name) for s in infos]
+        end
+        @test state.θ == stepped.θ
+        @test start.θ == zeros(4)
+    end
+
+    @testset "arbitrary axes: $(nameof(typeof(alg)))" for alg in (MAMS(), MCLMC())
+        scales = collect(range(1.0, 3.0; length = 5))
+        offset(v) = OffsetArray(v, -2:2)
+        plain_state = Walnuts.init(alg, DiagonalGaussian(scales), zeros(5); rng = Xoshiro(13))
+        shifted_state = Walnuts.init(
+            alg, DiagonalGaussian(offset(scales)), offset(zeros(5)); rng = Xoshiro(13)
+        )
+        @test axes(shifted_state.u) == (-2:2,)
+        _, plain = Walnuts.run(
+            Xoshiro(14), alg, DiagonalGaussian(scales), IsokineticParameters(0.5, 2.0, ones(5)),
+            plain_state, 20
+        )
+        _, shifted = Walnuts.run(
+            Xoshiro(14), alg, DiagonalGaussian(offset(scales)),
+            IsokineticParameters(0.5, 2.0, offset(ones(5))), shifted_state, 20
+        )
+        @test axes(shifted.positions, 1) == -2:2
+        @test parent(shifted.positions) == plain.positions
+    end
+end

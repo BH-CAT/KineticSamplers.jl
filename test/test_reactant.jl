@@ -89,6 +89,37 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test Array(args[3].θ) == θ_in
     end
 
+    @testset "compiled isokinetic run matches the CPU: $tname, $(nameof(typeof(alg))), $mass" for
+        (tname, ℓ, θ0, h) in targets, alg in (Walnuts.MAMS(), Walnuts.MCLMC()),
+            mass in (:diagonal, :low_rank)
+        n = 30
+        d = length(θ0)
+        rng = Xoshiro(9)
+        inv_mass = mass === :diagonal ? exp.(0.2 .* randn(rng, d)) :
+            LowRankInverseMass(
+                exp.(0.2 .* randn(rng, d)), Matrix(qr(randn(rng, d, 2)).Q), [4.0, 0.3]
+            )
+        params = Walnuts.IsokineticParameters(h / 2, 1.5, inv_mass)
+        state = Walnuts.init(alg, ℓ, θ0; rng = Xoshiro(10))
+        draws() = ScriptedDraws(
+            randn(Xoshiro(1), d, 2n), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 2n)
+        )
+        expected_state, expected = Walnuts.run(draws(), alg, ℓ, params, state, n)
+
+        sample(draws, params, state) = Walnuts.run(draws, alg, ℓ, params, state, n)
+        args = (Reactant.to_rarray(draws()), traced(params), traced(state))
+        new_state, trace = (@compile sample(args...))(args...)
+        discrete = alg isa Walnuts.MAMS ? (:num_steps, :num_grads, :accepted) : (:diverged,)
+        for name in discrete
+            @test Array(getfield(trace, name)) == getfield(expected, name)
+        end
+        @test Array(trace.energy_error) ≈ expected.energy_error rtol = 1.0e-8 atol = 1.0e-10
+        @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-10 atol = 1.0e-10
+        @test Array(new_state.θ) ≈ expected_state.θ rtol = 1.0e-10 atol = 1.0e-10
+        # MAMS draws one velocity and two uniforms per transition; MCLMC two velocities per step.
+        @test Array(args[1].used) == (alg isa Walnuts.MAMS ? [n, 0, 2n] : [2n, 0, 0])
+    end
+
     @testset "compiled run records failures as on the CPU" begin
         ℓ = EnzymeTarget(stepped_logp, 3)
         alg = WALNUTS(; record_failures = true)

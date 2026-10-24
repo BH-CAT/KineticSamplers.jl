@@ -3,7 +3,7 @@ using Walnuts: ScriptedDraws, StepSizeAdapter, WALNUTS, WalnutsParameters, Walnu
     WalnutsAdaptation, LowRankInverseMass
 using LinearAlgebra: Diagonal, I, Symmetric, dot, eigen, eigvals, qr, svd
 using MCMCDiagnosticTools: mcse
-using Statistics: mean, std
+using Statistics: mean, std, var
 using Test
 using Random: Xoshiro, randn, rand
 
@@ -15,6 +15,7 @@ include("reference_walnuts.jl")
     include("test_step_size.jl")
     include("test_reference.jl")
     include("test_kernel.jl")
+    include("test_isokinetic.jl")
     include("test_involution.jl")
     include("test_adaptation.jl")
     include("compare_walnutpie.jl")
