@@ -17,7 +17,7 @@ function reference_chain(draws, target, inv_mass, h, cfg, θ, num_transitions, a
 end
 
 function kernel_chain(draws, target, inv_mass, h, cfg, θ, num_transitions, adapter)
-    alg = WALNUTS(cfg.max_error, cfg.max_step_halvings, cfg.max_depth)
+    alg = WALNUTS(cfg.max_error, cfg.max_step_halvings, cfg.max_depth, cfg.uturn)
     counting = CountingTarget(target)
     state = Walnuts.init(alg, counting, θ)
     return map(1:num_transitions) do _
@@ -31,8 +31,10 @@ function kernel_chain(draws, target, inv_mass, h, cfg, θ, num_transitions, adap
     end
 end
 
-config(; max_error = 0.5, max_step_halvings = 5, max_depth = 10, min_micro_steps = 1) =
-    (; max_error, max_step_halvings, max_depth, min_micro_steps)
+config(;
+    max_error = 0.5, max_step_halvings = 5, max_depth = 10, min_micro_steps = 1,
+    uturn = :endpoint
+) = (; max_error, max_step_halvings, max_depth, min_micro_steps, uturn)
 
 scripted_draws(seed, d, num_transitions, cfg) =
     ScriptedDraws(
@@ -50,6 +52,9 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test_throws "max_error must be finite and positive" WALNUTS(; max_error = Inf)
         @test_throws "max_step_halvings must be at least 1" WALNUTS(; max_step_halvings = 0)
         @test_throws "max_depth must be at least 1" WALNUTS(; max_depth = 0)
+        @test alg.uturn === :endpoint
+        @test WALNUTS(; uturn = :generalized).uturn === :generalized
+        @test_throws "uturn must be :endpoint or :generalized" WALNUTS(; uturn = :stan)
         params = WalnutsParameters(0.3, ones(2))
         @test (params.step_size, params.inverse_mass, params.min_micro_steps) == (0.3, ones(2), 1)
         @test_throws "step_size must be finite and positive" WalnutsParameters(0.0, ones(2))
@@ -74,6 +79,9 @@ scripted_draws(seed, d, num_transitions, cfg) =
         ("min_micro_steps = 2", config(; min_micro_steps = 2)),
         ("max_error = 0.05", config(; max_error = 0.05)),
         ("max_step_halvings = 2", config(; max_step_halvings = 2)),
+        ("generalized U-turn", config(; uturn = :generalized)),
+        ("generalized U-turn, max_depth = 3", config(; uturn = :generalized, max_depth = 3)),
+        ("generalized U-turn, max_error = 0.05", config(; uturn = :generalized, max_error = 0.05)),
     ]
     targets = [
         ("Gaussian", DiagonalGaussian(collect(range(1.0, 10.0; length = 5))), fill(0.5, 5), 0.8),

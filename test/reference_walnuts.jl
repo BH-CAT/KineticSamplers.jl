@@ -22,10 +22,11 @@ struct Span{V, T}
     grad_select::V
     logp_pos_select::T
     logp::T
+    ρ_sum::V
 end
 
 initial_span(θ, ρ, grad, logp_pos, logp_joint) =
-    Span(θ, ρ, grad, logp_joint, θ, ρ, grad, logp_joint, θ, grad, logp_pos, logp_joint)
+    Span(θ, ρ, grad, logp_joint, θ, ρ, grad, logp_joint, θ, grad, logp_pos, logp_joint, ρ)
 
 logp_momentum(ρ, inv_mass) = -0.5 * sum(inv_mass .* ρ .^ 2)
 
@@ -36,10 +37,24 @@ function log_sum_exp(x1, x2)
     return m + log(exp(x1 - m) + exp(x2 - m))
 end
 
-function uturn(forward::Bool, span1, span2, inv_mass)
+function uturn(forward::Bool, span1, span2, inv_mass, criterion)
     span_bk, span_fw = forward ? (span1, span2) : (span2, span1)
+    criterion === :generalized && return generalized_uturn(span_bk, span_fw, inv_mass)
     scaled_diff = inv_mass .* (span_fw.θ_fw .- span_bk.θ_bk)
     return dot(span_fw.ρ_fw, scaled_diff) < 0 || dot(span_bk.ρ_bk, scaled_diff) < 0
+end
+
+# Stan's criterion, with spans in time order: `persist` fails for the whole trajectory, for
+# the backward span plus the first point of the forward span, or for the forward span plus the
+# last point of the backward span.
+function generalized_uturn(span_bk, span_fw, inv_mass)
+    persist(ρ_minus, ρ_plus, ρ_sum) =
+        dot(inv_mass .* ρ_minus, ρ_sum) > 0 && dot(inv_mass .* ρ_plus, ρ_sum) > 0
+    return !(
+        persist(span_bk.ρ_bk, span_fw.ρ_fw, span_bk.ρ_sum .+ span_fw.ρ_sum) &&
+            persist(span_bk.ρ_bk, span_fw.ρ_bk, span_bk.ρ_sum .+ span_fw.ρ_bk) &&
+            persist(span_bk.ρ_fw, span_fw.ρ_fw, span_fw.ρ_sum .+ span_bk.ρ_fw)
+    )
 end
 
 function leapfrog(logp_grad, inv_mass, step, num_steps, θ, ρ, grad)
@@ -120,7 +135,8 @@ function combine(draws, metropolis::Bool, forward::Bool, span_old, span_new)
     return Span(
         span_bk.θ_bk, span_bk.ρ_bk, span_bk.grad_bk, span_bk.logp_bk,
         span_fw.θ_fw, span_fw.ρ_fw, span_fw.grad_fw, span_fw.logp_fw,
-        selected.θ_select, selected.grad_select, selected.logp_pos_select, logp_total
+        selected.θ_select, selected.grad_select, selected.logp_pos_select, logp_total,
+        span_old.ρ_sum .+ span_new.ρ_sum
     )
 end
 
@@ -142,7 +158,7 @@ function build_span(draws, logp_grad, inv_mass, step, depth, forward, cfg, last_
         subspan1, adapt
     )
     subspan2 === nothing && return nothing
-    uturn(forward, subspan1, subspan2, inv_mass) && return nothing
+    uturn(forward, subspan1, subspan2, inv_mass, cfg.uturn) && return nothing
     return combine(draws, false, forward, subspan1, subspan2)
 end
 
@@ -150,7 +166,8 @@ end
     transition(draws, logp_grad, inv_mass, step, cfg, θ, grad, logp_pos, adapt)
 
 One WALNUTS transition from `θ` (with gradient `grad` and log density `logp_pos`). `cfg` has
-fields `max_depth`, `max_step_halvings`, `min_micro_steps` and `max_error`. Returns the
+fields `max_depth`, `max_step_halvings`, `min_micro_steps`, `max_error` and `uturn`
+(`:endpoint` or `:generalized`). Returns the
 selected position, its gradient and log density, and the number of doublings kept.
 """
 function transition(draws, logp_grad, inv_mass, step, cfg, θ, grad, logp_pos, adapt)
@@ -164,7 +181,7 @@ function transition(draws, logp_grad, inv_mass, step, cfg, θ, grad, logp_pos, a
         forward = draw_direction(draws)
         next = build_span(draws, logp_grad, inv_mass, step, depth, forward, cfg, span, adapt)
         next === nothing && break
-        combined_uturn = uturn(forward, span, next, inv_mass)
+        combined_uturn = uturn(forward, span, next, inv_mass, cfg.uturn)
         span = combine(draws, true, forward, span, next)
         depth += 1
         combined_uturn && break

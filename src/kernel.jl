@@ -1,5 +1,5 @@
 """
-    WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10)
+    WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10, uturn=:endpoint)
 
 The WALNUTS sampler (within-orbit adaptive leapfrog no-U-turn sampler) with these settings,
 which are fixed in a compiled sampling loop:
@@ -7,7 +7,10 @@ which are fixed in a compiled sampling loop:
 - `max_error`: largest allowed absolute change in the joint log density across a macro step;
 - `max_step_halvings`: number of attempts per macro step, each halving the micro step size and
   doubling the number of micro steps;
-- `max_depth`: largest number of trajectory doublings.
+- `max_depth`: largest number of trajectory doublings;
+- `uturn`: the no-U-turn criterion, `:endpoint` (walnutpie's: the momentum at either end points
+  against the end-to-end displacement) or `:generalized` (Stan's: the momentum at either end
+  points against the summed momenta, checked also across the boundary of each merge).
 
 The step size, inverse mass and micro steps per macro step are [`WalnutsParameters`](@ref),
 which [`WalnutsAdaptation`](@ref) tunes. Sample with [`Walnuts.init`](@ref),
@@ -17,21 +20,24 @@ struct WALNUTS{T}
     max_error::T
     max_step_halvings::Int
     max_depth::Int
-    function WALNUTS{T}(max_error, max_step_halvings, max_depth) where {T}
+    uturn::Symbol
+    function WALNUTS{T}(max_error, max_step_halvings, max_depth, uturn) where {T}
         isfinite(max_error) && max_error > 0 ||
             throw(ArgumentError("max_error must be finite and positive, got $max_error"))
         max_step_halvings >= 1 ||
             throw(ArgumentError("max_step_halvings must be at least 1, got $max_step_halvings"))
         max_depth >= 1 || throw(ArgumentError("max_depth must be at least 1, got $max_depth"))
-        return new{T}(max_error, max_step_halvings, max_depth)
+        uturn in (:endpoint, :generalized) ||
+            throw(ArgumentError("uturn must be :endpoint or :generalized, got $(repr(uturn))"))
+        return new{T}(max_error, max_step_halvings, max_depth, uturn)
     end
 end
 
-WALNUTS(max_error, max_step_halvings, max_depth) =
-    WALNUTS{typeof(max_error)}(max_error, max_step_halvings, max_depth)
+WALNUTS(max_error, max_step_halvings, max_depth, uturn = :endpoint) =
+    WALNUTS{typeof(max_error)}(max_error, max_step_halvings, max_depth, uturn)
 
-WALNUTS(; max_error = 0.5, max_step_halvings = 5, max_depth = 10) =
-    WALNUTS(max_error, max_step_halvings, max_depth)
+WALNUTS(; max_error = 0.5, max_step_halvings = 5, max_depth = 10, uturn = :endpoint) =
+    WALNUTS(max_error, max_step_halvings, max_depth, uturn)
 
 """
     WalnutsParameters(step_size, inverse_mass; min_micro_steps=1)
@@ -123,6 +129,22 @@ function uturn(forward, inv_mass, θ_old, ρ_old, θ_new, ρ_new)
     ρ_fw = select(forward, ρ_new, ρ_old)
     ρ_bk = select(forward, ρ_old, ρ_new)
     return (dot(ρ_fw, scaled_diff) < 0) | (dot(ρ_bk, scaled_diff) < 0)
+end
+
+points_against(inv_mass, ρ_a, ρ_b, ρ_sum) =
+    (dot(inv_mass .* ρ_a, ρ_sum) <= 0) | (dot(inv_mass .* ρ_b, ρ_sum) <= 0)
+
+"""
+Whether the trajectory made of subtree 1 followed (in build order) by subtree 2 makes a
+generalized U-turn, where `ρ_beg`, `ρ_end` and `ρ_sum` are a subtree's first and last momenta
+(in build order) and its summed momenta: either end of the whole trajectory, of subtree 1
+extended by the first point of subtree 2, or of subtree 2 extended by the last point of
+subtree 1, points against that trajectory's summed momenta.
+"""
+function generalized_uturn(inv_mass, ρ_beg1, ρ_end1, ρ_sum1, ρ_beg2, ρ_end2, ρ_sum2)
+    return points_against(inv_mass, ρ_beg1, ρ_end2, ρ_sum1 .+ ρ_sum2) |
+        points_against(inv_mass, ρ_beg1, ρ_beg2, ρ_sum1 .+ ρ_beg2) |
+        points_against(inv_mass, ρ_end1, ρ_end2, ρ_sum2 .+ ρ_end1)
 end
 
 function leapfrog(ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos)
@@ -249,6 +271,7 @@ function transition(
     logp0 = logp_pos0 + logp_momentum(ρ0, inv_mass)
     T = typeof(logp0)
     (; max_error, max_step_halvings, max_depth) = alg
+    generalized = alg.uturn === :generalized
 
     # The trajectory's backward and forward ends. The end being extended moves with each leaf.
     θ_bk, ρ_bk, grad_bk = copy(θ0), copy(ρ0), copy(grad0)
@@ -257,12 +280,17 @@ function transition(
     logp_pos_fw, logp_fw = copy(logp_pos0), copy(logp0)
     θ_select, grad_select = copy(θ0), copy(grad0)
     logp_pos_select, logp_total = copy(logp_pos0), copy(logp0)
+    ρ_sum_total = copy(ρ0)
+    # The momentum at the end of the trajectory that the subtree being built extends.
+    ρ_join = copy(ρ0)
     adapter = copy(adapter)
 
     # Per level ℓ, the completed left half (2^(ℓ-1) leaves) of a subtree still being built.
     levels = Base.OneTo(max_depth)
     stack_θ_old = similar(θ0, T, (axes(θ0, 1), levels))
     stack_ρ_old = similar(stack_θ_old)
+    stack_ρ_end = similar(stack_θ_old)
+    stack_ρ_sum = similar(stack_θ_old)
     stack_θ_select = similar(stack_θ_old)
     stack_grad_select = similar(stack_θ_old)
     stack_logp_pos_select = similar(θ0, T, levels)
@@ -289,6 +317,7 @@ function transition(
             ifelse(forward, logp_pos_fw, logp_pos_bk),
             ifelse(forward, logp_fw, logp_bk), divergence_threshold
         )
+        ρ_join = select(leaf == 0, select(forward, ρ_fw, ρ_bk), ρ_join)
         adapter = update(adapter, α)
         num_macro_steps += 1
         num_grads += n
@@ -297,6 +326,7 @@ function transition(
 
         # Merge completed subtrees ending at this leaf, smallest first.
         θ_old, ρ_old = copy(θ_new), copy(ρ_new)
+        ρ_sum_sub = copy(ρ_new)
         θ_sub_select, grad_sub_select = copy(θ_new), copy(grad_new)
         logp_pos_sub_select, logp_sub = copy(logp_pos_new), copy(logp_new)
         turned = traced(false)
@@ -307,7 +337,14 @@ function transition(
             k = level + 1
             θ_left_old = stack_θ_old[:, k]
             ρ_left_old = stack_ρ_old[:, k]
-            turned = uturn(forward, inv_mass, θ_left_old, ρ_left_old, θ_new, ρ_new)
+            ρ_left_sum = stack_ρ_sum[:, k]
+            turned = if generalized
+                generalized_uturn(
+                    inv_mass, ρ_left_old, stack_ρ_end[:, k], ρ_left_sum, ρ_old, ρ_new, ρ_sum_sub
+                )
+            else
+                uturn(forward, inv_mass, θ_left_old, ρ_left_old, θ_new, ρ_new)
+            end
             u = one(logp_sub)
             @trace track_numbers = false if !turned
                 u = draw_uniform(draws, T)
@@ -324,6 +361,7 @@ function transition(
             logp_sub = ifelse(merging, logp_merged, logp_sub)
             θ_old = select(merging, θ_left_old, θ_old)
             ρ_old = select(merging, ρ_left_old, ρ_old)
+            ρ_sum_sub = select(merging, ρ_left_sum .+ ρ_sum_sub, ρ_sum_sub)
             level = ifelse(merging, k, level)
             width = ifelse(merging, 2 * width, width)
         end
@@ -334,16 +372,25 @@ function transition(
         k = level + 1
         stack_θ_old[:, k] = θ_old
         stack_ρ_old[:, k] = ρ_old
+        stack_ρ_end[:, k] = ρ_new
+        stack_ρ_sum[:, k] = ρ_sum_sub
         stack_θ_select[:, k] = θ_sub_select
         stack_grad_select[:, k] = grad_sub_select
         @allowscalar stack_logp_pos_select[k] = logp_pos_sub_select
         @allowscalar stack_logp[k] = logp_sub
         leaf = ifelse(push_left, leaf + 1, leaf)
 
-        span_turned = uturn(
-            forward, inv_mass, select(forward, θ_bk, θ_fw),
-            select(forward, ρ_bk, ρ_fw), θ_new, ρ_new
-        )
+        span_turned = if generalized
+            generalized_uturn(
+                inv_mass, select(forward, ρ_bk, ρ_fw), ρ_join, ρ_sum_total, ρ_old, ρ_new,
+                ρ_sum_sub
+            )
+        else
+            uturn(
+                forward, inv_mass, select(forward, θ_bk, θ_fw),
+                select(forward, ρ_bk, ρ_fw), θ_new, ρ_new
+            )
+        end
         u = one(logp_total)
         @trace track_numbers = false if complete
             u = draw_uniform(draws, T)
@@ -354,6 +401,7 @@ function transition(
         grad_select = select(take_new, grad_sub_select, grad_select)
         logp_pos_select = ifelse(take_new, logp_pos_sub_select, logp_pos_select)
         logp_total = ifelse(complete, logp_merged, logp_total)
+        ρ_sum_total = select(complete, ρ_sum_total .+ ρ_sum_sub, ρ_sum_total)
         θ_fw = select(forward, θ_new, θ_fw)
         ρ_fw = select(forward, ρ_new, ρ_fw)
         grad_fw = select(forward, grad_new, grad_fw)

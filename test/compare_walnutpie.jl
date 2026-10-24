@@ -146,7 +146,10 @@ end
     else
         eigen_include = get(ENV, "EIGEN_INCLUDE", "/usr/include/eigen3")
         driver = build_walnutpie_driver(walnutpie_include; eigen_include)
-        cfg = (; max_depth = 8, max_step_halvings = 5, min_micro_steps = 1, max_error = 0.5)
+        cfg = (;
+            max_depth = 8, max_step_halvings = 5, min_micro_steps = 1, max_error = 0.5,
+            uturn = :endpoint,
+        )
         problems = [
             (
                 "Gaussian", DiagonalGaussian(collect(range(1.0, 10.0; length = 5))),

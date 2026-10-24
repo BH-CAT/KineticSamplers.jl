@@ -54,6 +54,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             "max_error = 0.05, max_step_halvings = 2",
             WALNUTS(; max_error = 0.05, max_step_halvings = 2), 1,
         ),
+        ("generalized U-turn", WALNUTS(; uturn = :generalized), 1),
     ]
     @testset "compiled run matches the CPU: $tname, $cname" for (tname, ℓ, θ0, h) in targets,
             (cname, alg, m0) in configs
