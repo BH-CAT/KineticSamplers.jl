@@ -9,6 +9,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 
 include("draws.jl")
 include("adam.jl")
+include("inverse_mass.jl")
 include("kernel.jl")
 include("adaptation.jl")
 

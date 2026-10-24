@@ -1,0 +1,65 @@
+"""
+    LowRankInverseMass(stds, vecs, vals)
+
+The inverse mass matrix `Σ = D (I + U (Λ - I) Uᵀ) D`, with `D = Diagonal(stds)`, `U = vecs`
+(orthonormal columns) and `Λ = Diagonal(vals)`: a diagonal scaling with a correction in the
+span of `U`. A column with eigenvalue 1 leaves `Σ` unchanged. Use it as the `inverse_mass` of
+[`WalnutsParameters`](@ref); a vector there is the diagonal of the inverse mass.
+"""
+struct LowRankInverseMass{V, M, W}
+    stds::V
+    vecs::M
+    vals::W
+    function LowRankInverseMass{V, M, W}(stds, vecs, vals) where {V, M, W}
+        axes(vecs, 1) == axes(stds, 1) || throw(
+            DimensionMismatch(
+                "the rows of vecs must match stds: $(axes(vecs, 1)), $(axes(stds, 1))"
+            )
+        )
+        axes(vecs, 2) == axes(vals, 1) || throw(
+            DimensionMismatch(
+                "the columns of vecs must match vals: $(axes(vecs, 2)), $(axes(vals, 1))"
+            )
+        )
+        return new{V, M, W}(stds, vecs, vals)
+    end
+end
+
+LowRankInverseMass(stds, vecs, vals) =
+    LowRankInverseMass{typeof(stds), typeof(vecs), typeof(vals)}(stds, vecs, vals)
+
+mass_axes(inv_mass::AbstractVector) = axes(inv_mass)
+mass_axes(inv_mass::LowRankInverseMass) = axes(inv_mass.stds)
+
+"""
+    velocity(inv_mass, ρ)
+
+`Σ ρ` for the inverse mass `Σ`.
+"""
+velocity(inv_mass::AbstractVector, ρ) = inv_mass .* ρ
+
+function velocity(inv_mass::LowRankInverseMass, ρ)
+    (; stds, vecs, vals) = inv_mass
+    x = stds .* ρ
+    return stds .* (x .+ vecs * ((vals .- 1) .* (vecs' * x)))
+end
+
+# `step .* inv_mass .* ρ` keeps the diagonal case bitwise equal to walnutpie's leapfrog.
+position_step(inv_mass::AbstractVector, step, ρ) = step .* inv_mass .* ρ
+position_step(inv_mass::LowRankInverseMass, step, ρ) = step .* velocity(inv_mass, ρ)
+
+logp_momentum(ρ, inv_mass::AbstractVector) = -0.5 * sum(inv_mass .* ρ .^ 2)
+logp_momentum(ρ, inv_mass::LowRankInverseMass) = -0.5 * dot(ρ, velocity(inv_mass, ρ))
+
+"""
+    momentum(inv_mass, z)
+
+A momentum with covariance `Σ⁻¹` from a standard normal `z`. For the low-rank form this is
+`D⁻¹ (I + U (Λ^(-1/2) - I) Uᵀ) z`.
+"""
+momentum(inv_mass::AbstractVector, z) = inv.(sqrt.(inv_mass)) .* z
+
+function momentum(inv_mass::LowRankInverseMass, z)
+    (; stds, vecs, vals) = inv_mass
+    return (z .+ vecs * ((inv.(sqrt.(vals)) .- 1) .* (vecs' * z))) ./ stds
+end

@@ -42,8 +42,9 @@ WALNUTS(; max_error = 0.5, max_step_halvings = 5, max_depth = 10, uturn = :endpo
 """
     WalnutsParameters(step_size, inverse_mass; min_micro_steps=1)
 
-The tuned parameters of a WALNUTS transition: the macro step size, the diagonal inverse mass,
-and the number of micro steps in the first attempt of each macro step.
+The tuned parameters of a WALNUTS transition: the macro step size, the inverse mass (a vector
+holding its diagonal, or a [`LowRankInverseMass`](@ref)), and the number of micro steps in the
+first attempt of each macro step.
 """
 struct WalnutsParameters{T, V, I}
     step_size::T
@@ -108,8 +109,6 @@ Base.copy(adapter::NoAdaptation) = adapter
 # Traced loops use `track_numbers = false`, so every number a loop updates starts from this.
 traced(x) = within_compile() ? promote_to_traced(x) : x
 
-logp_momentum(ρ, inv_mass) = -0.5 * sum(inv_mass .* ρ .^ 2)
-
 function log_sum_exp(x1, x2)
     m = max(x1, x2)
     regular = m + log(exp(x1 - m) + exp(x2 - m))
@@ -125,14 +124,14 @@ Whether the trajectory from `(θ_old, ρ_old)` to `(θ_new, ρ_new)`, built in d
 displacement (in the metric of `inv_mass`).
 """
 function uturn(forward, inv_mass, θ_old, ρ_old, θ_new, ρ_new)
-    scaled_diff = select(forward, inv_mass .* (θ_new .- θ_old), inv_mass .* (θ_old .- θ_new))
+    scaled_diff = velocity(inv_mass, select(forward, θ_new .- θ_old, θ_old .- θ_new))
     ρ_fw = select(forward, ρ_new, ρ_old)
     ρ_bk = select(forward, ρ_old, ρ_new)
     return (dot(ρ_fw, scaled_diff) < 0) | (dot(ρ_bk, scaled_diff) < 0)
 end
 
 points_against(inv_mass, ρ_a, ρ_b, ρ_sum) =
-    (dot(inv_mass .* ρ_a, ρ_sum) <= 0) | (dot(inv_mass .* ρ_b, ρ_sum) <= 0)
+    (dot(velocity(inv_mass, ρ_a), ρ_sum) <= 0) | (dot(velocity(inv_mass, ρ_b), ρ_sum) <= 0)
 
 """
 Whether the trajectory made of subtree 1 followed (in build order) by subtree 2 makes a
@@ -155,7 +154,7 @@ function leapfrog(ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos)
     n = traced(0)
     @trace track_numbers = false while n < num_steps
         ρ = ρ .+ half_step .* grad
-        θ = θ .+ step .* inv_mass .* ρ
+        θ = θ .+ position_step(inv_mass, step, ρ)
         logp_pos, grad = logdensity_and_gradient(ℓ, θ)
         ρ = ρ .+ half_step .* grad
         n += 1
@@ -244,8 +243,9 @@ end
     transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state, adapter;
                divergence_threshold=nothing)
 
-One WALNUTS transition from `state` with macro step size `h`, diagonal inverse mass
-`inv_mass` and `min_micro_steps` micro steps in the first attempt of each macro step. Random
+One WALNUTS transition from `state` with macro step size `h`, inverse mass `inv_mass` (see
+[`WalnutsParameters`](@ref)) and `min_micro_steps` micro steps in the first attempt of each
+macro step. Random
 values come from `draws` (an `AbstractRNG` or a [`ScriptedDraws`](@ref)) in the order
 momentum, then per doubling a direction and the point-selection uniforms. The acceptance
 statistic of every macro step is passed to `update(adapter, α)`. A numeric
@@ -260,14 +260,13 @@ function transition(
         adapter; divergence_threshold = nothing
     )
     θ0, grad0, logp_pos0 = state.θ, state.grad, state.logp
-    axes(θ0) == axes(grad0) == axes(inv_mass) || throw(
+    axes(θ0) == axes(grad0) == mass_axes(inv_mass) || throw(
         DimensionMismatch(
             "θ, grad and inv_mass must have the same axes: " *
-                "$(axes(θ0)), $(axes(grad0)), $(axes(inv_mass))"
+                "$(axes(θ0)), $(axes(grad0)), $(mass_axes(inv_mass))"
         )
     )
-    chol_mass = inv.(sqrt.(inv_mass))
-    ρ0 = chol_mass .* draw_momentum(draws, θ0)
+    ρ0 = momentum(inv_mass, draw_momentum(draws, θ0))
     logp0 = logp_pos0 + logp_momentum(ρ0, inv_mass)
     T = typeof(logp0)
     (; max_error, max_step_halvings, max_depth) = alg

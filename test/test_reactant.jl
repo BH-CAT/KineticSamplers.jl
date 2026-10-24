@@ -81,6 +81,28 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test Array(args[3].θ) == θ_in
     end
 
+    @testset "compiled run with a low-rank inverse mass matches the CPU: $tname, $uturn" for
+        (tname, ℓ, θ0, h) in targets, uturn in (:endpoint, :generalized)
+        n = 30
+        d = length(θ0)
+        rng = Xoshiro(8)
+        vecs = Matrix(qr(randn(rng, d, 2)).Q)
+        inv_mass = LowRankInverseMass(exp.(0.2 .* randn(rng, d)), vecs, [4.0, 0.3])
+        params = WalnutsParameters(h, inv_mass)
+        alg = WALNUTS(; uturn)
+        state = Walnuts.init(alg, ℓ, θ0)
+        expected_state, expected = Walnuts.run(chunk_draws(d, n), alg, ℓ, params, state, n)
+
+        sample(draws, params, state) = Walnuts.run(draws, alg, ℓ, params, state, n)
+        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(params), traced(state))
+        new_state, trace = (@compile sample(args...))(args...)
+        for name in (:depth, :num_macro_steps, :num_grads, :leaf_failed)
+            @test Array(getfield(trace, name)) == getfield(expected, name)
+        end
+        @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-9 atol = 1.0e-9
+        @test Array(new_state.θ) ≈ expected_state.θ rtol = 1.0e-9 atol = 1.0e-9
+    end
+
     @testset "compiled adaptation matches the CPU: $tname" for (tname, ℓ, θ0, h) in targets
         n = 60
         d = length(θ0)

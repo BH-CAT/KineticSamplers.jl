@@ -1,8 +1,8 @@
 """
 Recursive WALNUTS transition following walnutpie's `walnuts.hpp` function by function, used as
 the reference implementation for the package's kernel. `logp_grad(θ)` returns
-`(log π(θ), ∇log π(θ))`; `inv_mass` is the diagonal of the inverse mass matrix; `adapt(α)`
-receives the acceptance statistic of each macro step.
+`(log π(θ), ∇log π(θ))`; `inv_mass` is the diagonal of the inverse mass matrix or the dense
+inverse mass matrix; `adapt(α)` receives the acceptance statistic of each macro step.
 """
 module ReferenceWalnuts
 
@@ -28,7 +28,14 @@ end
 initial_span(θ, ρ, grad, logp_pos, logp_joint) =
     Span(θ, ρ, grad, logp_joint, θ, ρ, grad, logp_joint, θ, grad, logp_pos, logp_joint, ρ)
 
-logp_momentum(ρ, inv_mass) = -0.5 * sum(inv_mass .* ρ .^ 2)
+logp_momentum(ρ, inv_mass::AbstractVector) = -0.5 * sum(inv_mass .* ρ .^ 2)
+logp_momentum(ρ, inv_mass::AbstractMatrix) = -0.5 * dot(ρ, inv_mass * ρ)
+
+scaled(inv_mass::AbstractVector, x) = inv_mass .* x
+scaled(inv_mass::AbstractMatrix, x) = inv_mass * x
+
+position_step(inv_mass::AbstractVector, step, ρ) = step .* inv_mass .* ρ
+position_step(inv_mass::AbstractMatrix, step, ρ) = step .* (inv_mass * ρ)
 
 function log_sum_exp(x1, x2)
     m = max(x1, x2)
@@ -40,7 +47,7 @@ end
 function uturn(forward::Bool, span1, span2, inv_mass, criterion)
     span_bk, span_fw = forward ? (span1, span2) : (span2, span1)
     criterion === :generalized && return generalized_uturn(span_bk, span_fw, inv_mass)
-    scaled_diff = inv_mass .* (span_fw.θ_fw .- span_bk.θ_bk)
+    scaled_diff = scaled(inv_mass, span_fw.θ_fw .- span_bk.θ_bk)
     return dot(span_fw.ρ_fw, scaled_diff) < 0 || dot(span_bk.ρ_bk, scaled_diff) < 0
 end
 
@@ -49,7 +56,7 @@ end
 # last point of the backward span.
 function generalized_uturn(span_bk, span_fw, inv_mass)
     persist(ρ_minus, ρ_plus, ρ_sum) =
-        dot(inv_mass .* ρ_minus, ρ_sum) > 0 && dot(inv_mass .* ρ_plus, ρ_sum) > 0
+        dot(scaled(inv_mass, ρ_minus), ρ_sum) > 0 && dot(scaled(inv_mass, ρ_plus), ρ_sum) > 0
     return !(
         persist(span_bk.ρ_bk, span_fw.ρ_fw, span_bk.ρ_sum .+ span_fw.ρ_sum) &&
             persist(span_bk.ρ_bk, span_fw.ρ_bk, span_bk.ρ_sum .+ span_fw.ρ_bk) &&
@@ -62,7 +69,7 @@ function leapfrog(logp_grad, inv_mass, step, num_steps, θ, ρ, grad)
     logp_pos = oftype(step, NaN)
     for _ in 1:num_steps
         ρ = ρ .+ half_step .* grad
-        θ = θ .+ step .* inv_mass .* ρ
+        θ = θ .+ position_step(inv_mass, step, ρ)
         logp_pos, grad = logp_grad(θ)
         ρ = ρ .+ half_step .* grad
     end
@@ -163,17 +170,21 @@ function build_span(draws, logp_grad, inv_mass, step, depth, forward, cfg, last_
 end
 
 """
-    transition(draws, logp_grad, inv_mass, step, cfg, θ, grad, logp_pos, adapt)
+    transition(draws, logp_grad, inv_mass, step, cfg, θ, grad, logp_pos, adapt;
+               momentum_factor=nothing)
 
 One WALNUTS transition from `θ` (with gradient `grad` and log density `logp_pos`). `cfg` has
 fields `max_depth`, `max_step_halvings`, `min_micro_steps`, `max_error` and `uturn`
-(`:endpoint` or `:generalized`). Returns the
-selected position, its gradient and log density, and the number of doublings kept.
+(`:endpoint` or `:generalized`). The momentum is `momentum_factor * z` for a standard normal
+`z`, or `z ./ sqrt.(inv_mass)` when `momentum_factor` is `nothing`. Returns the selected
+position, its gradient and log density, and the number of doublings kept.
 """
-function transition(draws, logp_grad, inv_mass, step, cfg, θ, grad, logp_pos, adapt)
+function transition(
+        draws, logp_grad, inv_mass, step, cfg, θ, grad, logp_pos, adapt;
+        momentum_factor = nothing
+    )
     z = draw_momentum(draws, θ)
-    chol_mass = inv.(sqrt.(inv_mass))
-    ρ = chol_mass .* z
+    ρ = isnothing(momentum_factor) ? inv.(sqrt.(inv_mass)) .* z : momentum_factor * z
     logp_joint = logp_pos + logp_momentum(ρ, inv_mass)
     span = initial_span(θ, ρ, grad, logp_pos, logp_joint)
     depth = 0

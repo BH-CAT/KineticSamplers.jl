@@ -1,8 +1,9 @@
 using Walnuts
 using Walnuts: ScriptedDraws, AdamStepSize, WALNUTS, WalnutsParameters, WalnutsState,
-    WalnutsAdaptation
+    WalnutsAdaptation, LowRankInverseMass
+using LinearAlgebra: Diagonal, I, dot, qr
 using MCMCDiagnosticTools: mcse
-using Statistics: mean
+using Statistics: mean, std
 using Test
 using Random: Xoshiro, randn, rand
 

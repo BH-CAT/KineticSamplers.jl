@@ -19,6 +19,30 @@ end
 LogDensityProblems.dimension(target::DiagonalGaussian) = length(target.scales)
 
 """
+    CorrelatedGaussian(mean, cov)
+
+Gaussian with this mean and covariance. Calling it on `θ` returns `(log density, gradient)`,
+up to a constant; it also implements LogDensityProblems.
+"""
+struct CorrelatedGaussian{V, M}
+    mean::V
+    precision::M
+end
+
+function CorrelatedGaussian(mean, cov)
+    precision = inv(cov)
+    return CorrelatedGaussian{typeof(mean), typeof(precision)}(mean, precision)
+end
+
+function (target::CorrelatedGaussian)(θ)
+    r = θ .- target.mean
+    grad = -(target.precision * r)
+    return 0.5 * dot(r, grad), grad
+end
+
+LogDensityProblems.dimension(target::CorrelatedGaussian) = length(target.mean)
+
+"""
     Funnel(d)
 
 Neal's funnel in `d` dimensions: `v ~ Normal(0, 3)` and `xᵢ | v ~ Normal(0, exp(v / 2))`, with
@@ -58,7 +82,7 @@ CountingTarget(target) = CountingTarget(target, Ref(0))
 LogDensityProblems.dimension(counting::CountingTarget) =
     LogDensityProblems.dimension(counting.target)
 
-const CallableTarget = Union{DiagonalGaussian, Funnel, CountingTarget}
+const CallableTarget = Union{DiagonalGaussian, CorrelatedGaussian, Funnel, CountingTarget}
 
 LogDensityProblems.capabilities(::Type{<:CallableTarget}) = LogDensityProblems.LogDensityOrder{1}()
 LogDensityProblems.logdensity(target::CallableTarget, θ) = first(target(θ))

@@ -1,6 +1,9 @@
 using OffsetArrays: OffsetArray
 
-function reference_chain(draws, target, inv_mass, h, cfg, θ, num_transitions, adapter)
+function reference_chain(
+        draws, target, inv_mass, h, cfg, θ, num_transitions, adapter;
+        momentum_factor = nothing
+    )
     logp, grad = target(θ)
     return map(1:num_transitions) do _
         step = adapter isa AdamStepSize ? Walnuts.step_size(adapter) : h
@@ -10,7 +13,9 @@ function reference_chain(draws, target, inv_mass, h, cfg, θ, num_transitions, a
             adapter = Walnuts.update(adapter, α)
             return nothing
         end
-        result = RW.transition(draws, target, inv_mass, step, cfg, θ, grad, logp, adapt)
+        result = RW.transition(
+            draws, target, inv_mass, step, cfg, θ, grad, logp, adapt; momentum_factor
+        )
         θ, grad, logp = result.θ, result.grad, result.logp
         (; θ, grad, logp, result.depth, num_macro_steps, adapter)
     end
@@ -125,6 +130,67 @@ scripted_draws(seed, d, num_transitions, cfg) =
             @test draws_kernel.used == draws_ref.used
         else
             @test rand(draws_kernel) == rand(draws_ref)
+        end
+    end
+
+    @testset "low-rank inverse mass" begin
+        d = 6
+        rng = Xoshiro(3)
+        stds = exp.(0.3 .* randn(rng, d))
+        vecs = Matrix(qr(randn(rng, d, 2)).Q)
+        vals = [9.0, 0.2]
+        inv_mass = LowRankInverseMass(stds, vecs, vals)
+        D = Diagonal(stds)
+        dense = D * (I + vecs * Diagonal(vals .- 1) * vecs') * D
+        factor = inv(D) * (I + vecs * Diagonal(vals .^ -0.5 .- 1) * vecs')
+
+        @testset "operations agree with the dense matrix" begin
+            ρ = randn(rng, d)
+            @test Walnuts.velocity(inv_mass, ρ) ≈ dense * ρ
+            @test Walnuts.logp_momentum(ρ, inv_mass) ≈ -0.5 * dot(ρ, dense * ρ)
+            @test Walnuts.momentum(inv_mass, ρ) ≈ factor * ρ
+            @test factor * factor' ≈ inv(dense)
+            @test Walnuts.velocity(LowRankInverseMass(stds, vecs, ones(2)), ρ) ≈ stds .^ 2 .* ρ
+            @test_throws DimensionMismatch LowRankInverseMass(stds, vecs, ones(3))
+            @test_throws DimensionMismatch LowRankInverseMass(stds[1:5], vecs, vals)
+        end
+
+        targets = [
+            ("correlated Gaussian", CorrelatedGaussian(fill(0.3, d), 2 .* dense), 0.9),
+            ("funnel", Funnel(d), 0.6),
+        ]
+        @testset "matches the reference with the dense matrix: $tname, $uturn" for
+            (tname, target, h) in targets, uturn in (:endpoint, :generalized)
+            cfg = config(; uturn)
+            θ0 = [1.0, 0.1, -0.2, 0.3, 0.05, -0.1]
+            expected = reference_chain(
+                Xoshiro(5), target, dense, h, cfg, θ0, 100, Walnuts.NoAdaptation();
+                momentum_factor = factor
+            )
+            actual = kernel_chain(
+                Xoshiro(5), target, inv_mass, h, cfg, θ0, 100, Walnuts.NoAdaptation()
+            )
+            @test all(isapprox(a.θ, e.θ; rtol = 1.0e-6) for (a, e) in zip(actual, expected))
+            @test all(a.stats.depth == e.depth for (a, e) in zip(actual, expected))
+            @test all(
+                a.stats.num_macro_steps == e.num_macro_steps for (a, e) in zip(actual, expected)
+            )
+        end
+
+        @testset "samples a correlated Gaussian" begin
+            cov = 4 .* dense
+            target = CorrelatedGaussian(fill(1.0, d), cov)
+            alg = WALNUTS(; uturn = :generalized)
+            _, trace = Walnuts.run(
+                Xoshiro(11), alg, target, WalnutsParameters(0.5, inv_mass),
+                Walnuts.init(alg, target, zeros(d)), 4000
+            )
+            draws = permutedims(trace.positions[:, 201:end])
+            for k in 1:d
+                x = draws[:, k]
+                @test abs(mean(x) - 1.0) < 4 * mcse(x)
+                @test abs(std(x) - sqrt(cov[k, k])) < 4 * mcse(x; kind = std)
+            end
         end
     end
 
