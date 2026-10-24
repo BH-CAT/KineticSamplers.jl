@@ -66,6 +66,9 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test alg.min_depth == 0
         @test_throws "min_depth must be between 0 and max_depth" WALNUTS(; min_depth = 11)
         @test alg.step_selection === :deterministic
+        @test !Walnuts.record_failures(alg)
+        @test Walnuts.record_failures(WALNUTS(; record_failures = true))
+        @test_throws "record_failures must be a Bool" WALNUTS(; record_failures = 1)
         @test_throws "step_selection must be :deterministic or :randomized" WALNUTS(;
             step_selection = :r2p
         )
@@ -247,6 +250,41 @@ scripted_draws(seed, d, num_transitions, cfg) =
             @test getfield(trace, name) == [getfield(s.info, name) for s in infos]
         end
         @test state.θ == stepped.θ
+    end
+
+    @testset "record_failures" begin
+        target = SteppedGaussian(3, 50.0)
+        params = WalnutsParameters(0.4, ones(3))
+        state = Walnuts.init(WALNUTS(), target, zeros(3))
+        _, plain = Walnuts.run(Xoshiro(6), WALNUTS(), target, params, state, 200)
+        alg = WALNUTS(; record_failures = true)
+        _, trace = Walnuts.run(Xoshiro(6), alg, target, params, state, 200)
+        @test !haskey(plain, :failure_θ)
+        for name in keys(plain)
+            @test getfield(trace, name) == getfield(plain, name)
+        end
+        failed = trace.leaf_failed
+        @test 0 < count(failed) < 200
+        @test all(isnan, trace.failure_θ[:, .!failed])
+        @test all(isnan, trace.failure_ρ[:, .!failed])
+        @test all(isnan, trace.failure_step[.!failed])
+        @test all(abs.(trace.failure_step[failed]) .== 0.4)
+        replays = map(findall(failed)) do i
+            θ, ρ = trace.failure_θ[:, i], trace.failure_ρ[:, i]
+            Walnuts.replay_failure(alg, target, params, θ, ρ, trace.failure_step[i])
+        end
+        @test !any(r.ok for r in replays)
+        @test all(r.num_steps == [1, 2, 4, 8, 16] for r in replays)
+        @test any(all(>(alg.max_error), abs.(r.energy_change)) for r in replays)
+
+        adapt = WalnutsAdaptation(; num_warmup = 40, opening = 10)
+        _, adapt_trace = Walnuts.run(
+            Xoshiro(6), adapt, alg, target, Walnuts.init(adapt, target, zeros(3)), 40
+        )
+        @test size(adapt_trace.failure_θ) == (3, 40)
+        @test_throws "replay_failure needs step_selection = :deterministic" Walnuts.replay_failure(
+            WALNUTS(; step_selection = :randomized), target, params, zeros(3), ones(3), 0.4
+        )
     end
 
     @testset "arbitrary axes" begin

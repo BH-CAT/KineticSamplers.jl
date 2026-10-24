@@ -451,10 +451,10 @@ function adaptation_step(rng, adapt, alg, ℓ, astate, divergence_threshold)
     return astate, merge(info, (; step_size = h, min_micro_steps = micro_steps))
 end
 
-function adaptation_trace(θ, n)
+function adaptation_trace(alg, θ, n)
     iterations = Base.OneTo(n)
     return (;
-        positions = similar(θ, (axes(θ, 1), iterations)), info_vectors(θ, iterations)...,
+        positions = similar(θ, (axes(θ, 1), iterations)), info_vectors(alg, θ, iterations)...,
         step_size = similar(θ, iterations), min_micro_steps = similar(θ, Int, iterations),
     )
 end
@@ -472,7 +472,7 @@ function run(
         rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate::WalnutsAdaptationState,
         n::Integer
     )
-    trace = adaptation_trace(astate.state.θ, n)
+    trace = adaptation_trace(alg, astate.state.θ, n)
     astate, _ = adaptation_loop!(trace, rng, adapt, alg, ℓ, copy(astate), traced(0), n, nothing)
     return astate, trace
 end
@@ -486,7 +486,7 @@ function run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, os::OpeningState,
                 "iterations"
         )
     )
-    trace = adaptation_trace(os.astate.state.θ, n)
+    trace = adaptation_trace(alg, os.astate.state.θ, n)
     astate, i = adaptation_loop!(
         trace, rng, adapt, alg, ℓ, copy(os.astate), traced(0), copy(os.remaining),
         adapt.divergence_threshold

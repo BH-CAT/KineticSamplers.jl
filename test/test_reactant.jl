@@ -28,6 +28,8 @@ function funnel_logp(θ)
     return -sum(abs2, v) / 18 - (length(x) / 2) * sum(v) - 0.5 * sum(abs2.(x) .* exp.(-v))
 end
 
+stepped_logp(θ) = -0.5 * sum(abs2, θ) - 50 * sum(θ[1:1] .> 1)
+
 # The sin term tags the gradient: each copy of it in the compiled program contains one cosine.
 tagged_logp(θ) = -0.5 * sum(abs2, θ) + 1.0e-3 * sum(sin, θ)
 
@@ -85,6 +87,26 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test Array(args[1].used) == draws_cpu.used
         @test Walnuts.check_draws(args[1]) === args[1]
         @test Array(args[3].θ) == θ_in
+    end
+
+    @testset "compiled run records failures as on the CPU" begin
+        ℓ = EnzymeTarget(stepped_logp, 3)
+        alg = WALNUTS(; record_failures = true)
+        n = 30
+        params = WalnutsParameters(0.4, ones(3))
+        state = Walnuts.init(alg, ℓ, zeros(3))
+        _, expected = Walnuts.run(chunk_draws(3, n), alg, ℓ, params, state, n)
+        sample(draws, params, state) = Walnuts.run(draws, alg, ℓ, params, state, n)
+        args = (Reactant.to_rarray(chunk_draws(3, n)), traced(params), traced(state))
+        _, trace = (@compile sample(args...))(args...)
+        @test any(expected.leaf_failed)
+        @test Array(trace.leaf_failed) == expected.leaf_failed
+        for name in (:failure_θ, :failure_ρ, :failure_step)
+            @test isapprox(
+                Array(getfield(trace, name)), getfield(expected, name);
+                nans = true, rtol = 1.0e-12
+            )
+        end
     end
 
     @testset "compiled run with a low-rank inverse mass matches the CPU: $tname, $uturn" for

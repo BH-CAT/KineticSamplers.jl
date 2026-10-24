@@ -82,7 +82,27 @@ CountingTarget(target) = CountingTarget(target, Ref(0))
 LogDensityProblems.dimension(counting::CountingTarget) =
     LogDensityProblems.dimension(counting.target)
 
-const CallableTarget = Union{DiagonalGaussian, CorrelatedGaussian, Funnel, CountingTarget}
+"""
+    SteppedGaussian(d, height)
+
+Standard Gaussian in `d` dimensions whose log density drops by `height` where
+`θ[begin] > 1`. The gradient is the Gaussian's, so a macro step across the drop fails. Calling
+it on `θ` returns `(log density, gradient)`, up to a constant; it also implements
+LogDensityProblems.
+"""
+struct SteppedGaussian
+    d::Int
+    height::Float64
+end
+
+(target::SteppedGaussian)(θ) =
+    (-0.5 * sum(abs2, θ) - target.height * (θ[begin] > 1), -θ)
+
+LogDensityProblems.dimension(target::SteppedGaussian) = target.d
+
+const CallableTarget = Union{
+    DiagonalGaussian, CorrelatedGaussian, Funnel, CountingTarget, SteppedGaussian,
+}
 
 LogDensityProblems.capabilities(::Type{<:CallableTarget}) = LogDensityProblems.LogDensityOrder{1}()
 LogDensityProblems.logdensity(target::CallableTarget, θ) = first(target(θ))

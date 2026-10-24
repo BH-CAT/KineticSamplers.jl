@@ -60,7 +60,8 @@ The defaults are the settings that did best on posteriordb posteriors with refer
   skips the criterion for subtrees up to that depth, and `step_selection = :randomized` is
   the paper's WALNUTS-R2P, which picks the micro-step count at random between the smallest
   that passes and twice that, weights the orbit points accordingly, and so ends fewer orbits
-  than walnutpie's reversibility check.
+  than walnutpie's reversibility check. `record_failures = true` adds to the trace the start
+  of each failed macro step, which `Walnuts.replay_failure` repeats.
 - `WalnutsAdaptation(; opening = 75)`: the first 75 adaptation iterations relax the macro
   steps (no energy tolerance or reversibility check, only a bound `divergence_threshold` on
   the drop in the joint log density), then the adaptation restarts. This moves chains started

@@ -1,6 +1,6 @@
 """
     WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10, uturn=:generalized,
-            min_depth=0, step_selection=:deterministic)
+            min_depth=0, step_selection=:deterministic, record_failures=false)
 
 The WALNUTS sampler (within-orbit adaptive leapfrog no-U-turn sampler) with these settings,
 which are fixed in a compiled sampling loop:
@@ -19,22 +19,27 @@ which are fixed in a compiled sampling loop:
   same count would be chosen backward from the end. `:randomized` (the paper's WALNUTS-R2P)
   takes that count with probability 2/3 or twice it with probability 1/3, and weights each
   point by the ratio of the backward to the forward probabilities of the counts on its path;
-  the orbit ends only where that ratio is 0.
+  the orbit ends only where that ratio is 0;
+- `record_failures`: when true, each transition's `info` also holds `failure_θ`, `failure_ρ`
+  and `failure_step`, the position, momentum and signed macro step size at the start of the
+  macro step that failed, or NaN if none failed. [`Walnuts.replay_failure`](@ref) repeats that
+  macro step.
 
 The step size, inverse mass and micro steps per macro step are [`WalnutsParameters`](@ref),
 which [`WalnutsAdaptation`](@ref) tunes. Sample with [`Walnuts.init`](@ref),
 [`Walnuts.step`](@ref) and [`Walnuts.run`](@ref).
 """
-struct WALNUTS{T}
+struct WALNUTS{T, R}
     max_error::T
     max_step_halvings::Int
     max_depth::Int
     uturn::Symbol
     min_depth::Int
     step_selection::Symbol
-    function WALNUTS{T}(
+    function WALNUTS{T, R}(
             max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection
-        ) where {T}
+        ) where {T, R}
+        R isa Bool || throw(ArgumentError("record_failures must be a Bool, got $(repr(R))"))
         isfinite(max_error) && max_error > 0 ||
             throw(ArgumentError("max_error must be finite and positive, got $max_error"))
         max_step_halvings >= 1 ||
@@ -50,21 +55,27 @@ struct WALNUTS{T}
                 "step_selection must be :deterministic or :randomized, got $(repr(step_selection))"
             )
         )
-        return new{T}(max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection)
+        return new{T, R}(
+            max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection
+        )
     end
 end
 
 WALNUTS(
     max_error, max_step_halvings, max_depth, uturn = :generalized, min_depth = 0,
-    step_selection = :deterministic
-) = WALNUTS{typeof(max_error)}(
+    step_selection = :deterministic, record_failures = false
+) = WALNUTS{typeof(max_error), record_failures}(
     max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection
 )
 
 WALNUTS(;
     max_error = 0.5, max_step_halvings = 5, max_depth = 10, uturn = :generalized,
-    min_depth = 0, step_selection = :deterministic
-) = WALNUTS(max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection)
+    min_depth = 0, step_selection = :deterministic, record_failures = false
+) = WALNUTS(
+    max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection, record_failures
+)
+
+record_failures(::WALNUTS{T, R}) where {T, R} = R
 
 """
     WalnutsParameters(step_size, inverse_mass; min_micro_steps=1)
@@ -416,6 +427,7 @@ function transition(
     # The momentum at the end of the trajectory that the subtree being built extends.
     ρ_join = copy(ρ0)
     adapter = copy(adapter)
+    failure = failure_start(alg, θ0, ρ0, h)
 
     # Per level ℓ, the completed left half (2^(ℓ-1) leaves) of a subtree still being built.
     levels = Base.OneTo(max_depth)
@@ -447,6 +459,7 @@ function transition(
             select(forward, grad_fw, grad_bk), ifelse(forward, logp_pos_fw, logp_pos_bk),
             ifelse(forward, logp_fw, logp_bk),
         )
+        failure = failure_start(failure, start, forward, h)
         if randomized
             ok, θ_new, ρ_new, grad_new, logp_pos_new, logp_new, α, n, log_ratio =
                 macro_step_randomized(
@@ -579,9 +592,59 @@ function transition(
     info = (;
         depth, trajectory_size = subtree_size, num_macro_steps, num_grads,
         accept_stat = sum_accept / num_macro_steps, leaf_failed,
-        selected_index = index_select,
+        selected_index = index_select, failure_info(failure, leaf_failed)...,
     )
     return WalnutsState(θ_select, logp_pos_select, grad_select), adapter, info
+end
+
+# The orbit ends at its first failed macro step, so the last macro step's start is the failure's.
+failure_start(alg::WALNUTS, θ, ρ, h) = record_failures(alg) ?
+    (; θ = copy(θ), ρ = copy(ρ), step = traced(oftype(float(h), NaN))) : nothing
+failure_start(::Nothing, start, forward, h) = nothing
+failure_start(::NamedTuple, start, forward, h) =
+    (; θ = start[1], ρ = start[2], step = ifelse(forward, h, -h))
+
+failure_info(::Nothing, failed) = (;)
+failure_info(failure::NamedTuple, failed) = (;
+    failure_θ = select(failed, failure.θ, oftype(failure.step, NaN)),
+    failure_ρ = select(failed, failure.ρ, oftype(failure.step, NaN)),
+    failure_step = ifelse(failed, failure.step, oftype(failure.step, NaN)),
+)
+
+"""
+    Walnuts.replay_failure(alg::WALNUTS, ℓ, params::WalnutsParameters, θ, ρ, step;
+                           divergence_threshold=nothing)
+
+The macro step of signed size `step` from `(θ, ρ)` with `alg`'s deterministic step selection
+and `params`' inverse mass and micro steps, as recorded by `record_failures` (see
+[`WALNUTS`](@ref)); `divergence_threshold` relaxes it as during an adaptation opening.
+
+Returns `(; ok, num_steps, energy_change)`: whether the macro step succeeds, and for each of the
+`max_step_halvings` attempts its number of micro steps and the change in the joint log density
+across it.
+"""
+function replay_failure(
+        alg::WALNUTS, ℓ, params::WalnutsParameters, θ, ρ, step;
+        divergence_threshold = nothing
+    )
+    alg.step_selection === :deterministic || throw(
+        ArgumentError("replay_failure needs step_selection = :deterministic")
+    )
+    inv_mass, m = params.inverse_mass, params.min_micro_steps
+    logp_pos, grad = logdensity_and_gradient(ℓ, θ)
+    logp = logp_pos + logp_momentum(ρ, inv_mass)
+    ok = first(
+        macro_step(
+            ℓ, inv_mass, abs(step), step > 0, alg.max_error, m, alg.max_step_halvings, θ, ρ,
+            grad, logp_pos, logp, divergence_threshold
+        )
+    )
+    num_steps = [m * 2^k for k in 0:(alg.max_step_halvings - 1)]
+    energy_change = map(num_steps) do n
+        _, ρ_end, _, logp_pos_end = leapfrog(ℓ, inv_mass, step * m / n, n, θ, ρ, grad, logp_pos)
+        logp_pos_end + logp_momentum(ρ_end, inv_mass) - logp
+    end
+    return (; ok, num_steps, energy_change)
 end
 
 """
@@ -619,7 +682,7 @@ function run(
     θ = state.θ
     transitions = Base.OneTo(n)
     positions = similar(θ, (axes(θ, 1), transitions))
-    trace = (; positions, info_vectors(θ, transitions)...)
+    trace = (; positions, info_vectors(alg, θ, transitions)...)
     state = copy(state)
     i = traced(0)
     @trace track_numbers = false while i < n
@@ -630,18 +693,27 @@ function run(
     return state, trace
 end
 
-info_vectors(θ, indices) =
+info_vectors(alg, θ, indices) =
     (;
     depth = similar(θ, Int, indices), trajectory_size = similar(θ, Int, indices),
     num_macro_steps = similar(θ, Int, indices), num_grads = similar(θ, Int, indices),
     accept_stat = similar(θ, indices), leaf_failed = similar(θ, Bool, indices),
-    selected_index = similar(θ, Int, indices),
+    selected_index = similar(θ, Int, indices), failure_vectors(alg, θ, indices)...,
 )
+
+failure_vectors(alg, θ, indices) = record_failures(alg) ?
+    (;
+        failure_θ = similar(θ, (axes(θ, 1), indices)),
+        failure_ρ = similar(θ, (axes(θ, 1), indices)), failure_step = similar(θ, indices),
+    ) : (;)
 
 function record!(trace, i, θ, info)
     trace.positions[:, i] = θ
     for name in keys(info)
-        @allowscalar getfield(trace, name)[i] = getfield(info, name)
+        record_value!(getfield(trace, name), i, getfield(info, name))
     end
     return trace
 end
+
+record_value!(column::AbstractVector, i, x) = @allowscalar column[i] = x
+record_value!(columns::AbstractMatrix, i, x) = columns[:, i] = x
