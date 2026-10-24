@@ -1,5 +1,5 @@
 using Walnuts
-using Walnuts: ScriptedDraws, AdamStepSize, WALNUTS, WalnutsParameters, WalnutsState,
+using Walnuts: ScriptedDraws, StepSizeAdapter, WALNUTS, WalnutsParameters, WalnutsState,
     WalnutsAdaptation, LowRankInverseMass
 using LinearAlgebra: Diagonal, I, Symmetric, dot, eigen, eigvals, qr, svd
 using MCMCDiagnosticTools: mcse
@@ -12,7 +12,7 @@ include("reference_walnuts.jl")
 
 @testset "Walnuts.jl" begin
     include("test_draws.jl")
-    include("test_adam.jl")
+    include("test_step_size.jl")
     include("test_reference.jl")
     include("test_kernel.jl")
     include("test_involution.jl")

@@ -3,51 +3,78 @@
     adapt = WalnutsAdaptation()
 
     @testset "WalnutsAdaptation" begin
-        @test (adapt.mass_init_count, adapt.max_macro_steps_target) == (4.0, 15.0)
-        @test (adapt.target_accept, adapt.learning_rate, adapt.beta) == (0.8, 0.05, (0.8, 0.9))
-        @test adapt.adapt_mass && adapt.adapt_min_micro_steps && adapt.min_micro_steps == 1
+        @test adapt.mass == Walnuts.DiagonalMassAdaptation(4.0)
+        @test adapt.max_macro_steps_target == 15.0
+        @test adapt.target_accept == 0.8
+        @test adapt.step_size == Walnuts.walnutpie_step_size_rule()
+        @test adapt.step_size_update === :macro_step
+        @test adapt.adapt_min_micro_steps && adapt.min_micro_steps == 1
         @test WalnutsAdaptation(;
-            target_accept = 0.9f0, learning_rate = 0.05f0, beta = (0.8f0, 0.9f0),
-            epsilon = 1.0f-4, learning_rate_decay = 0.5f0, mass_init_count = 4.0f0,
-            max_macro_steps_target = 15.0f0
+            target_accept = 0.9f0, max_macro_steps_target = 15.0f0,
+            divergence_threshold = 1000.0f0
         ) isa WalnutsAdaptation{Float32}
+        @test_throws "step_size must be an Optimisers.jl rule" WalnutsAdaptation(;
+            step_size = :adam
+        )
+        @test_throws "step_size_update must be :macro_step or :transition" WalnutsAdaptation(;
+            step_size_update = :draw
+        )
         @test_throws "target_accept must be in (0, 1)" WalnutsAdaptation(; target_accept = 1.0)
-        @test_throws "mass_init_count must be finite and positive" WalnutsAdaptation(;
-            mass_init_count = 0
+        @test_throws "init_count must be finite and positive" Walnuts.DiagonalMassAdaptation(;
+            init_count = 0
+        )
+        @test_throws "mass must be a DiagonalMassAdaptation, a LowRankMassAdaptation or an inverse mass" WalnutsAdaptation(;
+            mass = :diagonal
         )
         @test_throws "max_macro_steps_target must be finite and positive" WalnutsAdaptation(;
             max_macro_steps_target = Inf
         )
         @test_throws "min_micro_steps must be at least 1" WalnutsAdaptation(; min_micro_steps = 0)
-        @test isnothing(adapt.divergence_threshold)
-        @test WalnutsAdaptation(; divergence_threshold = 1000).divergence_threshold === 1000.0
-        @test_throws "divergence_threshold must be positive or nothing" WalnutsAdaptation(;
+        @test adapt.opening == 0 && adapt.divergence_threshold == 1000.0
+        @test WalnutsAdaptation(; divergence_threshold = 100).divergence_threshold === 100.0
+        @test_throws "divergence_threshold must be finite and positive" WalnutsAdaptation(;
             divergence_threshold = 0.0
         )
+        @test_throws "opening must be nonnegative" WalnutsAdaptation(; opening = -1)
     end
 
-    @testset "a relaxed opening phase moves a chain started far away" begin
+    @testset "an opening phase moves a chain started far away" begin
         target = DiagonalGaussian(fill(1.0e-3, 4))
         θ0 = fill(2.0, 4)
         strict, _ = Walnuts.run(
-            Xoshiro(5), adapt, alg, target, Walnuts.init(adapt, target, θ0),
-            75
+            Xoshiro(5), adapt, alg, target, Walnuts.init(adapt, target, θ0), 75
         )
         @test strict.state.θ == θ0
-        opening = WalnutsAdaptation(; divergence_threshold = 1000.0)
-        relaxed, trace = Walnuts.run(
-            Xoshiro(5), opening, alg, target,
-            Walnuts.init(opening, target, θ0), 75
-        )
-        @test maximum(abs, relaxed.state.θ) < 0.01
-        @test !any(trace.leaf_failed[(end - 9):end])
 
-        restarted = Walnuts.restart(adapt, relaxed)
-        @test restarted.state === relaxed.state
-        @test restarted.iteration == 0 && restarted.step_size.t == 0
+        with_opening = WalnutsAdaptation(; opening = 75)
+        ostate = Walnuts.init(with_opening, target, θ0)
+        @test ostate isa Walnuts.OpeningState && ostate.remaining == 75
+        astate, trace = Walnuts.run(Xoshiro(5), with_opening, alg, target, ostate, 100)
+        @test astate isa Walnuts.WalnutsAdaptationState
+        @test astate.iteration == 25
+        @test maximum(abs, trace.positions[:, 75]) < 0.01
+        @test !any(trace.leaf_failed[66:75])
+        @test_throws "Walnuts.run must cover the opening" Walnuts.run(
+            Xoshiro(5), with_opening, alg, target, ostate, 74
+        )
+
+        stepped = ostate
+        rng = Xoshiro(5)
+        for _ in 1:100
+            stepped, _ = Walnuts.step(rng, with_opening, alg, target, stepped)
+        end
+        @test stepped.state.θ == astate.state.θ
+        for name in fieldnames(WalnutsParameters)
+            @test getfield(Walnuts.parameters(with_opening, stepped), name) ==
+                getfield(Walnuts.parameters(with_opening, astate), name)
+        end
+
+        restarted = Walnuts.restart(adapt, astate)
+        @test restarted.state === astate.state
+        @test restarted.iteration == 0 && last(restarted.step_size.state) == 0
         params = Walnuts.parameters(adapt, restarted)
-        @test params.step_size ≈ Walnuts.parameters(opening, relaxed).step_size
-        @test params.inverse_mass ≈ Walnuts.parameters(opening, relaxed).inverse_mass
+        @test params.step_size ≈ Walnuts.step_size(astate)
+        @test params.inverse_mass ≈ Walnuts.parameters(with_opening, astate).inverse_mass
     end
 
     @testset "Walnuts.run equals repeated Walnuts.step" begin
@@ -89,18 +116,17 @@
         @test 0.6 < mean(trace.accept_stat) < 1
     end
 
-    @testset "adapt_mass = false keeps the initial mass" begin
-        fixed = WalnutsAdaptation(; adapt_mass = false)
+    @testset "an inverse mass as mass stays fixed" begin
         target = DiagonalGaussian([1.0, 2.0, 3.0])
         inverse_mass = [0.5, 0.25, 0.125]
+        fixed = WalnutsAdaptation(; mass = inverse_mass)
         astate, _ = Walnuts.run(
             Xoshiro(4), fixed, alg, target,
-            Walnuts.init(
-                fixed, target, zeros(3); step_size = 0.5,
-                inverse_mass
-            ), 50
+            Walnuts.init(fixed, target, zeros(3); step_size = 0.5), 50
         )
         @test Walnuts.parameters(fixed, astate).inverse_mass == inverse_mass
+        @test Walnuts.parameters(fixed, Walnuts.restart(fixed, astate)).inverse_mass == inverse_mass
+        @test_throws DimensionMismatch Walnuts.init(fixed, target, zeros(2))
     end
 
     @testset "min_micro_steps follows the mean trajectory size" begin
@@ -123,23 +149,10 @@
     end
 
     @testset "dual averaging" begin
-        da = Walnuts.DualAveragingStepSize(0.5; target_accept = 0.8)
-        hbar, x, xbar, μ = 0.0, log(0.5), log(0.5), log(5.0)
-        for (t, α) in enumerate([0.1, 0.9, 0.7, 1.0, 0.0, 0.85])
-            da = Walnuts.update(da, α)
-            hbar = (1 - 1 / (t + 10)) * hbar + (0.8 - α) / (t + 10)
-            x = μ - sqrt(t) / 0.05 * hbar
-            xbar = t^-0.75 * x + (1 - t^-0.75) * xbar
-        end
-        @test Walnuts.step_size(da) ≈ exp(x)
-        @test Walnuts.adapted_step_size(da) ≈ exp(xbar)
-
-        @test_throws "step_size_adaptation must be :adam or :dual_averaging" WalnutsAdaptation(;
-            step_size_adaptation = :nesterov
-        )
         scales = [0.1, 1.0, 10.0]
         target = DiagonalGaussian(scales)
-        dual = WalnutsAdaptation(; step_size_adaptation = :dual_averaging)
+        dual = WalnutsAdaptation(; step_size = Walnuts.DualAveraging())
+        @test dual.step_size_update === :transition
         astate, _ = Walnuts.run(
             Xoshiro(2), dual, alg, target, Walnuts.init(dual, target, ones(3)), 500
         )
@@ -153,8 +166,8 @@
             @test abs((mean(abs2, x) - scales[j]^2) / mcse(abs2.(x))) < 5
         end
         restarted = Walnuts.restart(adapt, astate)
-        @test restarted.step_size isa AdamStepSize
-        @test Walnuts.step_size(restarted.step_size) ≈ Walnuts.step_size(astate.step_size)
+        @test restarted.step_size.rule == Walnuts.walnutpie_step_size_rule()
+        @test Walnuts.step_size(restarted.step_size) == Walnuts.step_size(astate.step_size)
     end
 
     @testset "low-rank mass adaptation" begin
@@ -164,9 +177,6 @@
             @test_throws "num_warmup must be at least 1" Walnuts.LowRankMassAdaptation(0)
             @test_throws "eigval_cutoff must be greater than 1" Walnuts.LowRankMassAdaptation(
                 100; eigval_cutoff = 1.0
-            )
-            @test_throws "low_rank needs adapt_mass = true" WalnutsAdaptation(;
-                low_rank = la, adapt_mass = false
             )
         end
 
@@ -291,7 +301,7 @@
             target = CorrelatedGaussian(fill(2.0, d), cov)
             n = 1000
             low_rank = WalnutsAdaptation(;
-                step_size_adaptation = :dual_averaging, low_rank = Walnuts.LowRankMassAdaptation(n)
+                step_size = Walnuts.DualAveraging(), mass = Walnuts.LowRankMassAdaptation(n)
             )
             astate, _ = Walnuts.run(
                 Xoshiro(13), low_rank, alg, target,

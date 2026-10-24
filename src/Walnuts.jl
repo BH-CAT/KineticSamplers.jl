@@ -8,10 +8,9 @@ using Random: AbstractRNG, randn!
 using ReactantCore: @trace, promote_to_traced, within_compile
 
 include("draws.jl")
-include("adam.jl")
+include("step_size.jl")
 include("inverse_mass.jl")
 include("kernel.jl")
-include("dual_averaging.jl")
 include("low_rank_adaptation.jl")
 include("adaptation.jl")
 

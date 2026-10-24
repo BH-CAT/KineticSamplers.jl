@@ -148,10 +148,8 @@ low_rank_dimension(la::LowRankMassAdaptation, d) =
 function fresh_mass(la::LowRankMassAdaptation, θ, inverse_mass)
     Base.require_one_based_indexing(θ)
     d, capacity = length(θ), la.capacity
-    T = float(eltype(θ))
-    draws = fill!(similar(θ, T, (d, capacity)), 0)
-    slots = similar(θ, Int, capacity)
-    copyto!(slots, 1:capacity)
+    draws = fill!(similar(θ, (d, capacity)), 0)
+    slots = fill!(similar(θ, Int, capacity), 0) .+ (1:capacity)
     return LowRankMassState(
         draws, zero(draws), slots, traced(0), traced(0), traced(0),
         traced(min(la.first_window, la.max_window)), traced(0),

@@ -42,7 +42,7 @@ function write_problem(
         io, mode, problem; initial_mass = problem.inv_mass,
         adapt = WalnutsAdaptation()
     )
-    adam = AdamStepSize(problem.step)
+    rule = adapt.step_size
     println(io, mode, ' ', problem.target isa Funnel ? "funnel" : "gaussian")
     write_vector(io, problem.target isa Funnel ? Float64[] : problem.target.scales)
     write_vector(io, mode == "warmup" ? initial_mass : problem.inv_mass)
@@ -54,9 +54,9 @@ function write_problem(
                 repr, (
                     problem.step, max_depth, max_step_halvings, min_micro_steps,
                     max_error, problem.num_transitions, Int(problem.adapt),
-                    adam.target_accept, adam.learning_rate, adam.rule.beta...,
-                    adam.rule.epsilon, adam.learning_rate_decay,
-                    adapt.mass_init_count, adapt.max_macro_steps_target,
+                    adapt.target_accept, rule.rule.eta, rule.rule.beta...,
+                    rule.rule.epsilon, rule.power,
+                    adapt.mass.init_count, adapt.max_macro_steps_target,
                 )
             ), ' '
         )
@@ -119,7 +119,7 @@ function run_reference(problem)
     draws = ScriptedDraws(problem.normals, problem.directions, problem.uniforms)
     θ = problem.θ0
     logp, grad = problem.target(θ)
-    adam = AdamStepSize(problem.step)
+    adam = StepSizeAdapter(problem.step, Walnuts.walnutpie_step_size_rule())
     return map(1:problem.num_transitions) do _
         step = problem.adapt ? Walnuts.step_size(adam) : problem.step
         alphas = Float64[]

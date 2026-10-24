@@ -6,7 +6,7 @@ function reference_chain(
     )
     logp, grad = target(θ)
     return map(1:num_transitions) do _
-        step = adapter isa AdamStepSize ? Walnuts.step_size(adapter) : h
+        step = adapter isa StepSizeAdapter ? Walnuts.step_size(adapter) : h
         num_macro_steps = 0
         adapt = function (α)
             num_macro_steps += 1
@@ -29,7 +29,7 @@ function kernel_chain(draws, target, inv_mass, h, cfg, θ, num_transitions, adap
     counting = CountingTarget(target)
     state = Walnuts.init(alg, counting, θ)
     return map(1:num_transitions) do _
-        step = adapter isa AdamStepSize ? Walnuts.step_size(adapter) : h
+        step = adapter isa StepSizeAdapter ? Walnuts.step_size(adapter) : h
         counting.num_grads[] = 0
         state, adapter, stats = Walnuts.transition(
             draws, alg, counting, inv_mass, step,
@@ -115,7 +115,8 @@ scripted_draws(seed, d, num_transitions, cfg) =
         num_transitions = 150
         d = length(θ0)
         inv_mass = ones(d)
-        adapter = adapt ? AdamStepSize(h) : Walnuts.NoAdaptation()
+        adapter = adapt ? StepSizeAdapter(h, Walnuts.walnutpie_step_size_rule()) :
+            Walnuts.NoAdaptation()
         if source === :scripted
             draws_ref = scripted_draws(5, d, num_transitions, cfg)
             draws_kernel = scripted_draws(5, d, num_transitions, cfg)

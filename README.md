@@ -61,26 +61,31 @@ The defaults follow walnutpie. Other choices:
   `step_selection = :randomized` is the paper's WALNUTS-R2P, which picks the micro-step count
   at random between the smallest that passes and twice that, weights the orbit points
   accordingly, and so ends fewer orbits than walnutpie's reversibility check.
-- `WalnutsAdaptation(; step_size_adaptation = :dual_averaging)` adapts the step size by
-  Stan's dual averaging once per transition (a transition with a failed macro step counts as
-  acceptance 0) instead of Adam once per macro step.
-- `WalnutsAdaptation(; low_rank = Walnuts.LowRankMassAdaptation(n))` adapts a
-  `LowRankInverseMass` (a diagonal scaling with a low-rank correction) over `n` iterations
-  with nutpie's windowed estimator; `max_rank`, `max_window` and `update_every` bound its
-  cost in high dimensions.
-- `WalnutsAdaptation(; divergence_threshold = 1000.0)` relaxes every macro step during
-  adaptation (no energy tolerance or reversibility check, only a bound on the drop in the
-  joint log density). A short phase like this moves chains started far from the posterior,
-  where a fixed energy tolerance cannot be met; continue with `Walnuts.restart`:
+- `WalnutsAdaptation(; step_size)` takes the Optimisers.jl rule that adapts the log step
+  size; the default is walnutpie's Adam with a `1/√t` learning-rate decay
+  (`Walnuts.Decayed(Optimisers.Adam(0.05, (0.8, 0.9), 1e-4); power = 0.5)`), updated once per
+  macro step. `Walnuts.DualAveraging()` is Stan's dual averaging, updated once per transition
+  (a transition with a failed macro step counts as acceptance 0); `step_size_update`
+  (`:macro_step` or `:transition`) overrides how often a rule is updated.
+- `WalnutsAdaptation(; mass)` takes the mass adaptation: the default
+  `Walnuts.DiagonalMassAdaptation()` is walnutpie's diagonal estimate;
+  `Walnuts.LowRankMassAdaptation(n)` adapts a `LowRankInverseMass` (a diagonal scaling with a
+  low-rank correction) over `n` iterations with nutpie's windowed estimator, where
+  `max_rank`, `max_window` and `update_every` bound its cost in high dimensions; and an
+  inverse mass (a vector holding its diagonal, or a `LowRankInverseMass`) stays fixed.
+- `WalnutsAdaptation(; opening = 75)` relaxes the macro steps of the first 75 adaptation
+  iterations (no energy tolerance or reversibility check, only a bound
+  `divergence_threshold` on the drop in the joint log density) and then restarts the
+  adaptation. This moves chains started far from the posterior, where a fixed energy
+  tolerance cannot be met:
 
 ```julia
 alg = WALNUTS(; uturn = :generalized)
-opening = WalnutsAdaptation(; step_size_adaptation = :dual_averaging, divergence_threshold = 1000.0)
 adapt = WalnutsAdaptation(;
-    step_size_adaptation = :dual_averaging, low_rank = Walnuts.LowRankMassAdaptation(925)
+    opening = 75, step_size = Walnuts.DualAveraging(),
+    mass = Walnuts.LowRankMassAdaptation(925)
 )
-astate, _ = Walnuts.run(rng, opening, alg, ℓ, Walnuts.init(opening, ℓ, ones(3)), 75)
-astate, _ = Walnuts.run(rng, adapt, alg, ℓ, Walnuts.restart(adapt, astate), 925)
+astate, _ = Walnuts.run(rng, adapt, alg, ℓ, Walnuts.init(adapt, ℓ, ones(3)), 1000)
 params = Walnuts.parameters(adapt, astate)
 ```
 

@@ -161,14 +161,17 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     # from a few draws agree between XLA's and LAPACK's decompositions only to about 1e-4.
     # Dual averaging's early updates multiply the rounding differences between XLA's and
     # Julia's matrix products by about sqrt(t) / gamma per iteration, so its run is short.
-    low_rank_cases = [("Adam", :adam, 40, 1.0e-6), ("dual averaging", :dual_averaging, 8, 1.0e-5)]
+    low_rank_cases = [
+        ("Adam", Walnuts.walnutpie_step_size_rule(), 40, 1.0e-6),
+        ("dual averaging", Walnuts.DualAveraging(), 8, 1.0e-5),
+    ]
     @testset "compiled low-rank adaptation matches the CPU: $sname" for
-        (sname, method, n, rtol) in low_rank_cases
+        (sname, rule, n, rtol) in low_rank_cases
         (_, ℓ, θ0, h) = first(targets)
         d = length(θ0)
         alg = WALNUTS(; uturn = :generalized)
         adapt = WalnutsAdaptation(;
-            step_size_adaptation = method, low_rank = Walnuts.LowRankMassAdaptation(40)
+            step_size = rule, mass = Walnuts.LowRankMassAdaptation(40)
         )
         astate = Walnuts.init(adapt, ℓ, θ0; step_size = h)
         expected_astate, expected = Walnuts.run(chunk_draws(d, n), adapt, alg, ℓ, astate, n)
@@ -185,6 +188,26 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         inv_mass = params.inverse_mass
         concrete = LowRankInverseMass(Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals))
         @test dense_inverse_mass(concrete) ≈ dense_inverse_mass(expected_params.inverse_mass) rtol = rtol
+    end
+
+    @testset "compiled adaptation with an opening matches the CPU: $mname" for (mname, mass) in
+        [("diagonal", Walnuts.DiagonalMassAdaptation()), ("low-rank", Walnuts.LowRankMassAdaptation(20))]
+        (_, ℓ, θ0, h) = first(targets)
+        n, d = 30, length(θ0)
+        alg = WALNUTS()
+        adapt = WalnutsAdaptation(; opening = 10, mass)
+        ostate = Walnuts.init(adapt, ℓ, 3 .* θ0; step_size = h)
+        expected_astate, expected = Walnuts.run(chunk_draws(d, n), adapt, alg, ℓ, ostate, n)
+        tune(draws, ostate) = Walnuts.run(draws, adapt, alg, ℓ, ostate, n)
+        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(ostate))
+        new_astate, trace = (@compile tune(args...))(args...)
+        for name in (:depth, :num_grads, :leaf_failed, :min_micro_steps)
+            @test Array(getfield(trace, name)) == getfield(expected, name)
+        end
+        @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-6 atol = 1.0e-6
+        @test Walnuts.parameters(adapt, new_astate).step_size ≈
+            Walnuts.parameters(adapt, expected_astate).step_size rtol = 1.0e-6
+        @test new_astate.iteration == expected_astate.iteration == n - 10
     end
 
     @testset "compiled adaptation then sampling with ReactantRNG" begin
