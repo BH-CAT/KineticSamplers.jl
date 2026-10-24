@@ -131,14 +131,16 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test Array(new_state.θ) ≈ expected_state.θ rtol = 1.0e-9 atol = 1.0e-9
     end
 
-    @testset "compiled adaptation matches the CPU: $tname" for (tname, ℓ, θ0, h) in targets
+    @testset "compiled adaptation matches the CPU: $tname, max_min_micro_steps = $cap" for
+        (tname, ℓ, θ0, h) in targets, cap in (typemax(Int), 1)
         n = 60
         d = length(θ0)
         alg = WALNUTS()
         # A small target so that min_micro_steps changes during the run.
         adapt = WalnutsAdaptation(;
             opening = 0, step_size = Walnuts.walnutpie_step_size_rule(),
-            mass = Walnuts.DiagonalMassAdaptation(), max_macro_steps_target = 4.0
+            mass = Walnuts.DiagonalMassAdaptation(), max_macro_steps_target = 4.0,
+            max_min_micro_steps = cap
         )
         astate = Walnuts.init(adapt, ℓ, θ0; step_size = h)
         expected_astate, expected = Walnuts.run(chunk_draws(d, n), adapt, alg, ℓ, astate, n)
@@ -149,6 +151,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             @test Array(getfield(trace, name)) == getfield(expected, name)
         end
         @test Array(trace.step_size) ≈ expected.step_size rtol = 1.0e-10
+        @test maximum(expected.min_micro_steps) <= cap
         @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-10 atol = 1.0e-10
         params = Walnuts.parameters(adapt, new_astate)
         expected_params = Walnuts.parameters(adapt, expected_astate)

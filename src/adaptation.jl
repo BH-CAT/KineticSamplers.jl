@@ -41,7 +41,8 @@ Base.copy(moments::DiscountedMoments) =
                       step_size_update=default_step_size_update(step_size),
                       mass=LowRankMassAdaptation(num_warmup - opening),
                       max_macro_steps_target=15.0, adapt_min_micro_steps=true,
-                      min_micro_steps=1, divergence_threshold=1000.0)
+                      min_micro_steps=1, max_min_micro_steps=typemax(Int),
+                      divergence_threshold=1000.0)
 
 Adaptation of [`WalnutsParameters`](@ref) over `num_warmup` iterations (the default mass
 adaptation is scheduled for them):
@@ -57,7 +58,8 @@ adaptation is scheduled for them):
   inverse mass (a vector holding its diagonal, or a [`LowRankInverseMass`](@ref)) as `mass`
   stays fixed;
 - when `adapt_min_micro_steps`, the micro steps per macro step: the mean trajectory size
-  divided by `max_macro_steps_target`, rounded, and at least `min_micro_steps`.
+  divided by `max_macro_steps_target`, rounded, and between `min_micro_steps` and
+  `max_min_micro_steps`.
 
 The first `opening` iterations are relaxed: a macro step passes unless the joint log density
 drops by more than `divergence_threshold`, without a reversibility check, and the step-size
@@ -79,11 +81,13 @@ struct WalnutsAdaptation{T, R, M}
     max_macro_steps_target::T
     adapt_min_micro_steps::Bool
     min_micro_steps::Int
+    max_min_micro_steps::Int
     opening::Int
     divergence_threshold::T
     function WalnutsAdaptation{T, R, M}(
             target_accept, step_size, step_size_update, mass, max_macro_steps_target,
-            adapt_min_micro_steps, min_micro_steps, opening, divergence_threshold
+            adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
+            divergence_threshold
         ) where {T, R, M}
         0 < target_accept < 1 ||
             throw(ArgumentError("target_accept must be in (0, 1), got $target_accept"))
@@ -110,6 +114,12 @@ struct WalnutsAdaptation{T, R, M}
         )
         min_micro_steps >= 1 ||
             throw(ArgumentError("min_micro_steps must be at least 1, got $min_micro_steps"))
+        max_min_micro_steps >= min_micro_steps || throw(
+            ArgumentError(
+                "max_min_micro_steps must be at least min_micro_steps = $min_micro_steps, " *
+                    "got $max_min_micro_steps"
+            )
+        )
         opening >= 0 || throw(ArgumentError("opening must be nonnegative, got $opening"))
         isfinite(divergence_threshold) && divergence_threshold > 0 || throw(
             ArgumentError(
@@ -118,14 +128,16 @@ struct WalnutsAdaptation{T, R, M}
         )
         return new{T, R, M}(
             target_accept, step_size, step_size_update, mass, max_macro_steps_target,
-            adapt_min_micro_steps, min_micro_steps, opening, divergence_threshold
+            adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
+            divergence_threshold
         )
     end
 end
 
 function WalnutsAdaptation(
         target_accept, step_size, step_size_update, mass, max_macro_steps_target,
-        adapt_min_micro_steps, min_micro_steps, opening, divergence_threshold
+        adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
+        divergence_threshold
     )
     T = float(
         promote_type(
@@ -134,7 +146,8 @@ function WalnutsAdaptation(
     )
     return WalnutsAdaptation{T, typeof(step_size), typeof(mass)}(
         target_accept, step_size, step_size_update, mass, max_macro_steps_target,
-        adapt_min_micro_steps, min_micro_steps, opening, divergence_threshold
+        adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
+        divergence_threshold
     )
 end
 
@@ -158,10 +171,12 @@ WalnutsAdaptation(;
     num_warmup = 1000, opening = 75, target_accept = 0.8, step_size = DualAveraging(),
     step_size_update = default_step_size_update(step_size),
     mass = LowRankMassAdaptation(num_warmup - opening), max_macro_steps_target = 15.0,
-    adapt_min_micro_steps = true, min_micro_steps = 1, divergence_threshold = 1000.0
+    adapt_min_micro_steps = true, min_micro_steps = 1, max_min_micro_steps = typemax(Int),
+    divergence_threshold = 1000.0
 ) = WalnutsAdaptation(
     target_accept, step_size, step_size_update, mass, max_macro_steps_target,
-    adapt_min_micro_steps, min_micro_steps, opening, divergence_threshold
+    adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
+    divergence_threshold
 )
 
 """
@@ -373,11 +388,13 @@ step_size(astate::WalnutsAdaptationState) = step_size(astate.step_size)
     min_micro_steps(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState)
 
 `adapt.min_micro_steps`, raised to the mean trajectory size divided by
-`adapt.max_macro_steps_target` (rounded half away from zero) when `adapt.adapt_min_micro_steps`.
+`adapt.max_macro_steps_target` (rounded half away from zero) when `adapt.adapt_min_micro_steps`,
+and at most `adapt.max_min_micro_steps`.
 """
 function min_micro_steps(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState)
     adapt.adapt_min_micro_steps || return adapt.min_micro_steps
     x = astate.trajectory_size_total / astate.trajectory_count / adapt.max_macro_steps_target
+    x = min(x, adapt.max_min_micro_steps)
     return max(adapt.min_micro_steps, unsafe_trunc(Int, round_half_up(x)))
 end
 

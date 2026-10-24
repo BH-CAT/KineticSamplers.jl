@@ -178,6 +178,14 @@
             simple(; min_micro_steps = 4),
             with_sizes(2.0, 1.0)
         ) == 4
+        capped = simple(; max_min_micro_steps = 3)
+        @test Walnuts.min_micro_steps(capped, with_sizes(100.0, 2.0)) == 3
+        @test Walnuts.min_micro_steps(capped, with_sizes(1000.0, 1.0)) == 3
+        @test Walnuts.min_micro_steps(capped, with_sizes(22.5, 1.0)) == 2
+        @test simple().max_min_micro_steps == typemax(Int)
+        @test_throws "max_min_micro_steps must be at least min_micro_steps = 2" simple(;
+            min_micro_steps = 2, max_min_micro_steps = 1
+        )
         no_adapt = simple(; adapt_min_micro_steps = false)
         @test Walnuts.min_micro_steps(no_adapt, with_sizes(100.0, 1.0)) == 1
     end
