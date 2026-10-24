@@ -196,6 +196,7 @@ end
         @test adapt.trajectory === :autocorrelation && adapt.target_accept == 0.9
         @test Walnuts.trajectory_factor(adapt, MAMS()) == 0.3
         @test Walnuts.trajectory_factor(adapt, MCLMC()) == 0.4
+        @test_throws "opening must be nonnegative" IsokineticAdaptation(; opening = -1)
         @test_throws "trajectory must be :autocorrelation or :fixed" IsokineticAdaptation(;
             trajectory = :ess
         )
@@ -246,6 +247,7 @@ end
         ("MAMS, low-rank mass", MAMS(), (; mass = Walnuts.LowRankMassAdaptation(1400))),
         ("MCLMC, autocorrelation", MCLMC(), (;)),
         ("MCLMC, fixed", MCLMC(), (; trajectory = :fixed)),
+        ("MAMS, no opening", MAMS(), (; opening = 0)),
     ]
     @testset "warmup from a far start, then sampling: $name" for (name, alg, options) in warmup_cases
         ℓ = correlated_target(8)
@@ -253,7 +255,8 @@ end
         adapt = IsokineticAdaptation(; num_warmup = 2000, options...)
         rng = Xoshiro(18)
         state, params, traces = Walnuts.warmup(rng, adapt, alg, ℓ, fill(5.0, 8))
-        @test keys(traces) == (adapt.trajectory === :fixed ? (:main,) : (:main, :window, :final))
+        phases = adapt.trajectory === :fixed ? (:main,) : (:main, :window, :final)
+        @test keys(traces) == (adapt.opening > 0 ? (:opening, phases...) : phases)
         _, trace = Walnuts.run(rng, alg, ℓ, params, state, 20_000)
         if alg isa MAMS
             @test 0.8 < mean(trace.accept_prob) < 0.97

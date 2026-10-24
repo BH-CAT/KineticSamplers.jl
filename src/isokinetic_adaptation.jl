@@ -1,6 +1,8 @@
 """
-    IsokineticAdaptation(; num_warmup=1000, trajectory=:autocorrelation, target_accept=0.9,
-                         desired_energy_var=5e-4, warmup_steps=2.0, trajectory_factor=nothing,
+    IsokineticAdaptation(; num_warmup=1000, opening=75, trajectory=:autocorrelation,
+                         target_accept=0.9,
+                         desired_energy_var=5e-4, warmup_steps=2.0,
+                         trajectory_factor=nothing,
                          window_fraction=0.15, final_fraction=0.15,
                          mass=DiagonalMassAdaptation(), step_size=DualAveraging())
 
@@ -13,13 +15,17 @@ Adaptation of [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@r
 The inverse mass adapts by `mass` as for [`WalnutsAdaptation`](@ref), or stays fixed if `mass`
 is an inverse mass.
 
+First, `opening` iterations of the relaxed WALNUTS opening (see [`WalnutsAdaptation`](@ref))
+move a chain started far away to the posterior and give the initial inverse mass; the
+isokinetic adaptation starts afresh from there. The opening is not counted in `num_warmup`.
+
 The trajectory length is, during the main phase, `warmup_steps` times the step size for MAMS
 (as in BlackJAX) and `√d` for MCLMC. With `trajectory = :fixed` that is the result. With
 `trajectory = :autocorrelation` the main phase is followed by a window of
-`window_fraction * num_warmup` iterations at the parameters reached, which sets the trajectory
-length from the draws' integrated autocorrelation time `τ` (see
-[`autocorrelation_times`](@ref)): `trajectory_factor` times the window's trajectory length
-times `τ` in transitions, harmonically averaged over coordinates, for MAMS (factor 0.3, as in
+`window_fraction * num_warmup` iterations at the step size and inverse mass reached and
+trajectory length `√d` (the initial value of Robnik, Cohn-Gordon and Seljak 2025), which sets
+the trajectory length from the draws' integrated autocorrelation time `τ` (see
+[`autocorrelation_times`](@ref)): `trajectory_factor` times `√d` times `τ` in transitions, harmonically averaged over coordinates, for MAMS (factor 0.3, as in
 Robnik, Cohn-Gordon and Seljak 2025), and `trajectory_factor` times the step size times `τ` in
 steps, arithmetically averaged, for MCLMC (factor 0.4, as in BlackJAX). A final phase of
 `final_fraction * num_warmup` iterations adapts the step size again at that trajectory length
@@ -27,6 +33,7 @@ and the inverse mass reached.
 """
 struct IsokineticAdaptation{T, R, M, F}
     num_warmup::Int
+    opening::Int
     trajectory::Symbol
     target_accept::T
     desired_energy_var::T
@@ -37,7 +44,7 @@ struct IsokineticAdaptation{T, R, M, F}
     mass::M
     step_size::R
     function IsokineticAdaptation{T, R, M, F}(
-            num_warmup, trajectory, target_accept, desired_energy_var, warmup_steps,
+            num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
             trajectory_factor, window_fraction, final_fraction, mass, step_size
         ) where {T, R, M, F}
         trajectory in (:autocorrelation, :fixed) || throw(
@@ -68,15 +75,16 @@ struct IsokineticAdaptation{T, R, M, F}
         )
         num_warmup >= 1 ||
             throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
+        opening >= 0 || throw(ArgumentError("opening must be nonnegative, got $opening"))
         return new{T, R, M, F}(
-            num_warmup, trajectory, target_accept, desired_energy_var, warmup_steps,
+            num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
             trajectory_factor, window_fraction, final_fraction, mass, step_size
         )
     end
 end
 
 function IsokineticAdaptation(
-        num_warmup, trajectory, target_accept, desired_energy_var, warmup_steps,
+        num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
         trajectory_factor, window_fraction, final_fraction, mass, step_size
     )
     T = float(
@@ -86,18 +94,18 @@ function IsokineticAdaptation(
         )
     )
     return IsokineticAdaptation{T, typeof(step_size), typeof(mass), typeof(trajectory_factor)}(
-        num_warmup, trajectory, target_accept, desired_energy_var, warmup_steps,
+        num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
         trajectory_factor, window_fraction, final_fraction, mass, step_size
     )
 end
 
 IsokineticAdaptation(;
-    num_warmup = 1000, trajectory = :autocorrelation, target_accept = 0.9,
+    num_warmup = 1000, opening = 75, trajectory = :autocorrelation, target_accept = 0.9,
     desired_energy_var = 5.0e-4, warmup_steps = 2.0, trajectory_factor = nothing,
     window_fraction = 0.15, final_fraction = 0.15, mass = DiagonalMassAdaptation(),
     step_size = DualAveraging()
 ) = IsokineticAdaptation(
-    num_warmup, trajectory, target_accept, desired_energy_var, warmup_steps,
+    num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
     trajectory_factor, window_fraction, final_fraction, mass, step_size
 )
 
@@ -274,8 +282,9 @@ trajectory_length(astate::IsokineticAdaptationState, h) = ifelse(
 All phases of `adapt` from `θ` (see [`IsokineticAdaptation`](@ref)), each a
 [`Walnuts.run`](@ref); the trajectory length from the autocorrelation window is computed on the
 host. Returns `(state, params, traces)`: the [`IsokineticState`](@ref) reached, the
-[`IsokineticParameters`](@ref) to sample with, and the traces of the phases run (`main`, and
-with `trajectory = :autocorrelation` also `window` and `final`).
+[`IsokineticParameters`](@ref) to sample with, and the traces of the phases run (`opening`
+when `adapt.opening > 0`, `main`, and with `trajectory = :autocorrelation` also `window` and
+`final`).
 """
 function warmup(
         rng, adapt::IsokineticAdaptation, alg::Isokinetic, ℓ, θ; step_size = nothing,
@@ -285,21 +294,39 @@ function warmup(
     autocorrelation = adapt.trajectory === :autocorrelation
     n_window = autocorrelation ? round(Int, adapt.window_fraction * n) : 0
     n_final = autocorrelation ? round(Int, adapt.final_fraction * n) : 0
+    θ, inverse_mass, opening = isokinetic_opening(rng, adapt, ℓ, θ, inverse_mass)
     astate = init(adapt, alg, ℓ, θ; step_size, inverse_mass, rng)
     astate, main = run(rng, adapt, alg, ℓ, astate, n - n_window - n_final)
     params = parameters(adapt, astate)
-    autocorrelation || return astate.state, params, (; main)
+    autocorrelation || return astate.state, params, (; opening..., main)
     n_window >= 2 || throw(
         ArgumentError("the autocorrelation window needs at least 2 iterations, got $n_window")
     )
-    state, window = run(rng, alg, ℓ, params, astate.state, n_window)
-    L = autocorrelation_trajectory_length(adapt, alg, params, window.positions)
+    window_params = IsokineticParameters(
+        params.step_size, sqrt(oftype(params.step_size, length(θ))), params.inverse_mass
+    )
+    state, window = run(rng, alg, ℓ, window_params, astate.state, n_window)
+    L = autocorrelation_trajectory_length(adapt, alg, window_params, window.positions)
     astate = IsokineticAdaptationState(
         state, fresh_step_size(adapt, alg, params.step_size), params.inverse_mass,
         traced(L), traced(zero(L)), traced(0)
     )
     astate, final = run(rng, adapt, alg, ℓ, astate, n_final)
-    return astate.state, parameters(adapt, astate), (; main, window, final)
+    return astate.state, parameters(adapt, astate), (; opening..., main, window, final)
+end
+
+"""
+The position and inverse mass after `adapt.opening` iterations of the relaxed WALNUTS opening
+from `θ` and `inverse_mass`, and the opening's trace (as a one-field named tuple, empty without
+an opening). A fixed `adapt.mass` stays fixed.
+"""
+function isokinetic_opening(rng, adapt::IsokineticAdaptation, ℓ, θ, inverse_mass)
+    adapt.opening > 0 || return θ, inverse_mass, (;)
+    mass = adapt.mass isa InverseMass ? adapt.mass : DiagonalMassAdaptation()
+    walnuts = WalnutsAdaptation(; num_warmup = adapt.opening, adapt.opening, mass)
+    astate, trace = run(rng, walnuts, WALNUTS(), ℓ, init(walnuts, ℓ, θ; inverse_mass), adapt.opening)
+    estimate = adapt.mass isa InverseMass ? nothing : parameters(walnuts, astate).inverse_mass
+    return astate.state.θ, estimate, (; opening = trace)
 end
 
 function autocorrelation_trajectory_length(adapt, alg::MAMS, params, positions)
