@@ -1,4 +1,4 @@
-using Walnuts: MAMS, MCLMC, IsokineticParameters, IsokineticState
+using Walnuts: MAMS, MCLMC, IsokineticAdaptation, IsokineticParameters, IsokineticState
 
 function correlated_target(d)
     A = randn(Xoshiro(1), d, d)
@@ -189,5 +189,81 @@ end
         )
         @test axes(shifted.positions, 1) == -2:2
         @test parent(shifted.positions) == plain.positions
+    end
+
+    @testset "IsokineticAdaptation" begin
+        adapt = IsokineticAdaptation()
+        @test adapt.trajectory === :autocorrelation && adapt.target_accept == 0.9
+        @test Walnuts.trajectory_factor(adapt, MAMS()) == 0.3
+        @test Walnuts.trajectory_factor(adapt, MCLMC()) == 0.4
+        @test_throws "trajectory must be :autocorrelation or :fixed" IsokineticAdaptation(;
+            trajectory = :ess
+        )
+        @test_throws "target_accept must be in (0, 1)" IsokineticAdaptation(; target_accept = 1)
+        @test_throws "warmup_steps must be finite and at least 1" IsokineticAdaptation(;
+            warmup_steps = 0.5
+        )
+        @test_throws "window_fraction and final_fraction must be nonnegative" IsokineticAdaptation(;
+            window_fraction = 0.6, final_fraction = 0.5
+        )
+        @test_throws "a fixed inverse mass must be finite and positive" IsokineticAdaptation(;
+            mass = [1.0, -1.0]
+        )
+    end
+
+    @testset "autocorrelation times" begin
+        φ = 0.8
+        x = zeros(2, 100_000)
+        rng = Xoshiro(15)
+        for t in 2:size(x, 2)
+            x[1, t] = φ * x[1, t - 1] + randn(rng)
+        end
+        τ = Walnuts.autocorrelation_times(x)
+        @test τ[1] ≈ (1 + φ) / (1 - φ) rtol = 0.1
+        @test isnan(τ[2])
+    end
+
+    @testset "Walnuts.run equals repeated adaptation steps: $(nameof(typeof(alg)))" for alg in
+        (MAMS(), MCLMC())
+        ℓ = correlated_target(4)
+        adapt = IsokineticAdaptation(; num_warmup = 100)
+        astate = Walnuts.init(adapt, alg, ℓ, ones(4); rng = Xoshiro(16))
+        stepped = astate
+        rng = Xoshiro(17)
+        step_sizes = map(1:40) do _
+            stepped, info = Walnuts.step(rng, adapt, alg, ℓ, stepped)
+            info.step_size
+        end
+        ran, trace = Walnuts.run(Xoshiro(17), adapt, alg, ℓ, astate, 40)
+        @test trace.step_size == step_sizes
+        @test ran.state.θ == stepped.state.θ
+        @test Walnuts.parameters(adapt, ran).step_size == Walnuts.parameters(adapt, stepped).step_size
+    end
+
+    warmup_cases = [
+        ("MAMS, autocorrelation", MAMS(), (;)),
+        ("MAMS, fixed", MAMS(), (; trajectory = :fixed)),
+        ("MAMS, low-rank mass", MAMS(), (; mass = Walnuts.LowRankMassAdaptation(1400))),
+        ("MCLMC, autocorrelation", MCLMC(), (;)),
+        ("MCLMC, fixed", MCLMC(), (; trajectory = :fixed)),
+    ]
+    @testset "warmup from a far start, then sampling: $name" for (name, alg, options) in warmup_cases
+        ℓ = correlated_target(8)
+        Σ = inv(ℓ.precision)
+        adapt = IsokineticAdaptation(; num_warmup = 2000, options...)
+        rng = Xoshiro(18)
+        state, params, traces = Walnuts.warmup(rng, adapt, alg, ℓ, fill(5.0, 8))
+        @test keys(traces) == (adapt.trajectory === :fixed ? (:main,) : (:main, :window, :final))
+        _, trace = Walnuts.run(rng, alg, ℓ, params, state, 20_000)
+        if alg isa MAMS
+            @test 0.8 < mean(trace.accept_prob) < 0.97
+        else
+            @test 1.0e-4 < var(trace.energy_error) / 8 < 2.0e-3
+        end
+        for j in 1:8
+            x = trace.positions[j, :]
+            @test abs(mean(x) / mcse(x)) < 5
+            @test abs((mean(abs2, x) - Σ[j, j]) / mcse(abs2.(x))) < 5
+        end
     end
 end

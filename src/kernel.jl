@@ -667,33 +667,7 @@ function step(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsS
     return state, info
 end
 
-"""
-    Walnuts.run(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState, n)
-
-`n` calls of [`Walnuts.step`](@ref) in one loop, which is one compiled program under Reactant.
-
-Returns `(state′, trace)`: `trace.positions` has one column per transition, and the other
-fields of `trace` are vectors of the `info` fields of [`Walnuts.step`](@ref).
-"""
-function run(
-        rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState,
-        n::Integer
-    )
-    θ = state.θ
-    transitions = Base.OneTo(n)
-    positions = similar(θ, (axes(θ, 1), transitions))
-    trace = (; positions, info_vectors(alg, θ, transitions)...)
-    state = copy(state)
-    i = traced(0)
-    @trace track_numbers = false while i < n
-        i += 1
-        state, info = step(rng, alg, ℓ, params, state)
-        record!(trace, i, state.θ, info)
-    end
-    return state, trace
-end
-
-info_vectors(alg, θ, indices) =
+info_vectors(alg::WALNUTS, θ, indices) =
     (;
     depth = similar(θ, Int, indices), trajectory_size = similar(θ, Int, indices),
     num_macro_steps = similar(θ, Int, indices), num_grads = similar(θ, Int, indices),
@@ -706,14 +680,3 @@ failure_vectors(alg, θ, indices) = record_failures(alg) ?
         failure_θ = similar(θ, (axes(θ, 1), indices)),
         failure_ρ = similar(θ, (axes(θ, 1), indices)), failure_step = similar(θ, indices),
     ) : (;)
-
-function record!(trace, i, θ, info)
-    trace.positions[:, i] = θ
-    for name in keys(info)
-        record_value!(getfield(trace, name), i, getfield(info, name))
-    end
-    return trace
-end
-
-record_value!(column::AbstractVector, i, x) = @allowscalar column[i] = x
-record_value!(columns::AbstractMatrix, i, x) = columns[:, i] = x

@@ -120,6 +120,31 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test Array(args[1].used) == (alg isa Walnuts.MAMS ? [n, 0, 2n] : [2n, 0, 0])
     end
 
+    @testset "compiled isokinetic adaptation matches the CPU: $tname, $(nameof(typeof(alg)))" for
+        (tname, ℓ, θ0, h) in targets, alg in (Walnuts.MAMS(), Walnuts.MCLMC())
+        n = 40
+        d = length(θ0)
+        # Dual averaging amplifies the rounding differences, as in the WALNUTS adaptation.
+        rtol = alg isa Walnuts.MAMS ? 1.0e-6 : 1.0e-8
+        adapt = Walnuts.IsokineticAdaptation(; num_warmup = 100)
+        astate = Walnuts.init(adapt, alg, ℓ, θ0; step_size = h, rng = Xoshiro(11))
+        draws() = ScriptedDraws(
+            randn(Xoshiro(1), d, 2n), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 2n)
+        )
+        expected_astate, expected = Walnuts.run(draws(), adapt, alg, ℓ, astate, n)
+
+        tune(draws, astate) = Walnuts.run(draws, adapt, alg, ℓ, astate, n)
+        args = (Reactant.to_rarray(draws()), traced(astate))
+        new_astate, trace = (@compile tune(args...))(args...)
+        @test Array(trace.step_size) ≈ expected.step_size rtol = rtol
+        @test Array(trace.positions) ≈ expected.positions rtol = rtol atol = rtol
+        params = Walnuts.parameters(adapt, new_astate)
+        expected_params = Walnuts.parameters(adapt, expected_astate)
+        @test params.step_size ≈ expected_params.step_size rtol = rtol
+        @test params.trajectory_length ≈ expected_params.trajectory_length rtol = rtol
+        @test Array(params.inverse_mass) ≈ expected_params.inverse_mass rtol = rtol
+    end
+
     @testset "compiled run records failures as on the CPU" begin
         ℓ = EnzymeTarget(stepped_logp, 3)
         alg = WALNUTS(; record_failures = true)

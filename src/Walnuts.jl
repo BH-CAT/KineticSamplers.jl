@@ -12,7 +12,9 @@ include("step_size.jl")
 include("inverse_mass.jl")
 include("kernel.jl")
 include("isokinetic.jl")
+include("sampling.jl")
 include("low_rank_adaptation.jl")
 include("adaptation.jl")
+include("isokinetic_adaptation.jl")
 
 end

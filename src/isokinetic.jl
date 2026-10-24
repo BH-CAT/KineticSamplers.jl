@@ -114,6 +114,11 @@ end
 
 unit_vector(z) = z ./ norm(z)
 
+select_state(condition, a::IsokineticState, b::IsokineticState) = IsokineticState(
+    select(condition, a.θ, b.θ), select(condition, a.u, b.u),
+    ifelse(condition, a.logp, b.logp), select(condition, a.grad, b.grad)
+)
+
 function check_axes(state::IsokineticState, inv_mass)
     axes(state.θ) == axes(state.u) == axes(state.grad) == mass_axes(inv_mass) || throw(
         DimensionMismatch(
@@ -244,10 +249,7 @@ function step(rng, alg::MAMS, ℓ, params::IsokineticParameters, state::Isokinet
     energy_error = ifelse(isnan(raw_error), oftype(raw_error, Inf), raw_error)
     accept_prob = min(one(T), exp(-energy_error))
     accepted = draw_uniform(rng, T) < accept_prob
-    new_state = IsokineticState(
-        select(accepted, proposal.θ, state.θ), proposal.u,
-        ifelse(accepted, proposal.logp, state.logp), select(accepted, proposal.grad, state.grad)
-    )
+    new_state = select_state(accepted, proposal, state)
     info = (;
         num_steps = n, num_grads = gradients_per_step(alg) * n, energy_error, accept_prob,
         accepted,
@@ -284,47 +286,18 @@ function step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::Isokine
     u = partial_refresh(rng, moved.u, h / 2, L)
     energy_error = kinetic_change - (moved.logp - state.logp)
     diverged = !isfinite(energy_error)
-    new_state = IsokineticState(
-        select(diverged, state.θ, moved.θ), select(diverged, state.u, u),
-        ifelse(diverged, state.logp, moved.logp), select(diverged, state.grad, moved.grad)
-    )
+    new_state = select_state(diverged, state, IsokineticState(moved.θ, u, moved.logp, moved.grad))
     info = (; num_grads = gradients_per_step(alg), energy_error, diverged)
     return new_state, info
 end
 
-"""
-    Walnuts.run(rng, alg::Union{MAMS, MCLMC}, ℓ, params::IsokineticParameters,
-                state::IsokineticState, n)
-
-`n` calls of [`Walnuts.step`](@ref) in one loop, which is one compiled program under Reactant.
-
-Returns `(state′, trace)`: `trace.positions` has one column per step, and the other fields of
-`trace` are vectors of the `info` fields of [`Walnuts.step`](@ref).
-"""
-function run(
-        rng, alg::Isokinetic, ℓ, params::IsokineticParameters, state::IsokineticState,
-        n::Integer
-    )
-    θ = state.θ
-    indices = Base.OneTo(n)
-    trace = (; positions = similar(θ, (axes(θ, 1), indices)), isokinetic_info_vectors(alg, θ, indices)...)
-    state = copy(state)
-    i = traced(0)
-    @trace track_numbers = false while i < n
-        i += 1
-        state, info = step(rng, alg, ℓ, params, state)
-        record!(trace, i, state.θ, info)
-    end
-    return state, trace
-end
-
-isokinetic_info_vectors(::MAMS, θ, indices) = (;
+info_vectors(::MAMS, θ, indices) = (;
     num_steps = similar(θ, Int, indices), num_grads = similar(θ, Int, indices),
     energy_error = similar(θ, indices), accept_prob = similar(θ, indices),
     accepted = similar(θ, Bool, indices),
 )
 
-isokinetic_info_vectors(::MCLMC, θ, indices) = (;
+info_vectors(::MCLMC, θ, indices) = (;
     num_grads = similar(θ, Int, indices), energy_error = similar(θ, indices),
     diverged = similar(θ, Bool, indices),
 )

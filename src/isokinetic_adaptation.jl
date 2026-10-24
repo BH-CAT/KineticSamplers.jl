@@ -1,0 +1,343 @@
+"""
+    IsokineticAdaptation(; num_warmup=1000, trajectory=:autocorrelation, target_accept=0.9,
+                         desired_energy_var=5e-4, warmup_steps=2.0, trajectory_factor=nothing,
+                         window_fraction=0.15, final_fraction=0.15,
+                         mass=DiagonalMassAdaptation(), step_size=DualAveraging())
+
+Adaptation of [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref) over
+`num_warmup` iterations, run by [`Walnuts.warmup`](@ref). The step size adapts by
+- for MAMS, the Optimisers.jl rule `step_size` (see [`StepSizeAdapter`](@ref)) with gradient
+  `target_accept - α`, where `α` is a transition's acceptance probability;
+- for MCLMC, the fit of Robnik et al. (2023) that targets an energy-error variance of
+  `desired_energy_var` per dimension.
+The inverse mass adapts by `mass` as for [`WalnutsAdaptation`](@ref), or stays fixed if `mass`
+is an inverse mass.
+
+The trajectory length is, during the main phase, `warmup_steps` times the step size for MAMS
+(as in BlackJAX) and `√d` for MCLMC. With `trajectory = :fixed` that is the result. With
+`trajectory = :autocorrelation` the main phase is followed by a window of
+`window_fraction * num_warmup` iterations at the parameters reached, which sets the trajectory
+length from the draws' integrated autocorrelation time `τ` (see
+[`autocorrelation_times`](@ref)): `trajectory_factor` times the window's trajectory length
+times `τ` in transitions, harmonically averaged over coordinates, for MAMS (factor 0.3, as in
+Robnik, Cohn-Gordon and Seljak 2025), and `trajectory_factor` times the step size times `τ` in
+steps, arithmetically averaged, for MCLMC (factor 0.4, as in BlackJAX). A final phase of
+`final_fraction * num_warmup` iterations adapts the step size again at that trajectory length
+and the inverse mass reached.
+"""
+struct IsokineticAdaptation{T, R, M, F}
+    num_warmup::Int
+    trajectory::Symbol
+    target_accept::T
+    desired_energy_var::T
+    warmup_steps::T
+    trajectory_factor::F
+    window_fraction::T
+    final_fraction::T
+    mass::M
+    step_size::R
+    function IsokineticAdaptation{T, R, M, F}(
+            num_warmup, trajectory, target_accept, desired_energy_var, warmup_steps,
+            trajectory_factor, window_fraction, final_fraction, mass, step_size
+        ) where {T, R, M, F}
+        trajectory in (:autocorrelation, :fixed) || throw(
+            ArgumentError(
+                "trajectory must be :autocorrelation or :fixed, got $(repr(trajectory))"
+            )
+        )
+        check_target_accept(target_accept)
+        check_step_size_rule(step_size)
+        check_mass(mass)
+        isfinite(desired_energy_var) && desired_energy_var > 0 || throw(
+            ArgumentError(
+                "desired_energy_var must be finite and positive, got $desired_energy_var"
+            )
+        )
+        isfinite(warmup_steps) && warmup_steps >= 1 || throw(
+            ArgumentError("warmup_steps must be finite and at least 1, got $warmup_steps")
+        )
+        isnothing(trajectory_factor) || trajectory_factor > 0 || throw(
+            ArgumentError("trajectory_factor must be positive, got $trajectory_factor")
+        )
+        0 <= window_fraction && 0 <= final_fraction &&
+            window_fraction + final_fraction < 1 || throw(
+            ArgumentError(
+                "window_fraction and final_fraction must be nonnegative with a sum below 1, " *
+                    "got $window_fraction and $final_fraction"
+            )
+        )
+        num_warmup >= 1 ||
+            throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
+        return new{T, R, M, F}(
+            num_warmup, trajectory, target_accept, desired_energy_var, warmup_steps,
+            trajectory_factor, window_fraction, final_fraction, mass, step_size
+        )
+    end
+end
+
+function IsokineticAdaptation(
+        num_warmup, trajectory, target_accept, desired_energy_var, warmup_steps,
+        trajectory_factor, window_fraction, final_fraction, mass, step_size
+    )
+    T = float(
+        promote_type(
+            typeof(target_accept), typeof(desired_energy_var), typeof(warmup_steps),
+            typeof(window_fraction), typeof(final_fraction)
+        )
+    )
+    return IsokineticAdaptation{T, typeof(step_size), typeof(mass), typeof(trajectory_factor)}(
+        num_warmup, trajectory, target_accept, desired_energy_var, warmup_steps,
+        trajectory_factor, window_fraction, final_fraction, mass, step_size
+    )
+end
+
+IsokineticAdaptation(;
+    num_warmup = 1000, trajectory = :autocorrelation, target_accept = 0.9,
+    desired_energy_var = 5.0e-4, warmup_steps = 2.0, trajectory_factor = nothing,
+    window_fraction = 0.15, final_fraction = 0.15, mass = DiagonalMassAdaptation(),
+    step_size = DualAveraging()
+) = IsokineticAdaptation(
+    num_warmup, trajectory, target_accept, desired_energy_var, warmup_steps,
+    trajectory_factor, window_fraction, final_fraction, mass, step_size
+)
+
+trajectory_factor(adapt::IsokineticAdaptation, ::MAMS) =
+    something(adapt.trajectory_factor, 0.3)
+trajectory_factor(adapt::IsokineticAdaptation, ::MCLMC) =
+    something(adapt.trajectory_factor, 0.4)
+
+"""
+    EnergyVarianceAdapter
+
+The MCLMC step-size adaptation of Robnik et al. (2023): the step size `h` that makes a
+weighted, exponentially discounted fit of `ΔE² / d ∝ h⁶` equal `desired_energy_var`, where
+weights favour steps whose energy error is near the target. A step with a non-finite energy
+caps the step size at 0.8 times the one it used.
+"""
+struct EnergyVarianceAdapter{T}
+    step_size::T
+    weight_total::T
+    weighted_ratio::T
+    step_size_max::T
+    desired_energy_var::T
+end
+
+# The fit's discount keeps about 150 effective steps; 1.5 widens the Gaussian weights.
+const ENERGY_DECAY = 149 / 151
+const ENERGY_TRUST = 1.5
+
+energy_variance_adapter(step_size, desired_energy_var) = EnergyVarianceAdapter(
+    traced(step_size), traced(zero(step_size)), traced(zero(step_size)),
+    traced(oftype(step_size, Inf)), convert(typeof(step_size), desired_energy_var)
+)
+
+step_size(adapter::EnergyVarianceAdapter) = adapter.step_size
+adapted_step_size(adapter::EnergyVarianceAdapter) = adapter.step_size
+
+Base.copy(adapter::EnergyVarianceAdapter) = EnergyVarianceAdapter(
+    copy(adapter.step_size), copy(adapter.weight_total), copy(adapter.weighted_ratio),
+    copy(adapter.step_size_max), adapter.desired_energy_var
+)
+
+function update_energy(adapter::EnergyVarianceAdapter, energy_error, d, diverged)
+    h = adapter.step_size
+    error = ifelse(diverged, zero(energy_error), energy_error)
+    ξ = error^2 / (d * adapter.desired_energy_var) + oftype(error, 1.0e-8)
+    w = exp(-(log(ξ) / (6 * ENERGY_TRUST))^2 / 2)
+    weighted_ratio = ENERGY_DECAY * adapter.weighted_ratio + w * ξ / h^6
+    weight_total = ENERGY_DECAY * adapter.weight_total + w
+    step_size_max = ifelse(diverged, oftype(h, 0.8) * h, adapter.step_size_max)
+    fitted = (weighted_ratio / weight_total)^(-one(h) / 6)
+    return EnergyVarianceAdapter(
+        min(fitted, step_size_max), weight_total, weighted_ratio, step_size_max,
+        adapter.desired_energy_var
+    )
+end
+
+update_step_size(::MAMS, adapter::StepSizeAdapter, info, d) = update(adapter, info.accept_prob)
+update_step_size(::MCLMC, adapter::EnergyVarianceAdapter, info, d) =
+    update_energy(adapter, info.energy_error, d, info.diverged)
+
+fresh_step_size(adapt::IsokineticAdaptation, ::MAMS, h) = fresh_step_size(adapt, h)
+fresh_step_size(adapt::IsokineticAdaptation, ::MCLMC, h) =
+    energy_variance_adapter(float(h), adapt.desired_energy_var)
+
+"""
+    IsokineticAdaptationState
+
+The state of an [`IsokineticAdaptation`](@ref): the sampler state, the step-size adapter, the
+mass estimate, the trajectory length, the number of steps per trajectory length that ties the
+trajectory length to the step size (0 when the trajectory length is fixed), and the iteration.
+"""
+struct IsokineticAdaptationState{S, A, M, L, I}
+    state::S
+    step_size::A
+    mass::M
+    trajectory_length::L
+    steps_per_length::L
+    iteration::I
+end
+
+Base.copy(astate::IsokineticAdaptationState) = IsokineticAdaptationState(
+    copy(astate.state), copy(astate.step_size), copy(astate.mass),
+    copy(astate.trajectory_length), copy(astate.steps_per_length), copy(astate.iteration)
+)
+
+"""
+    Walnuts.init(adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, θ;
+                 step_size=nothing, inverse_mass=nothing, rng=Random.default_rng())
+
+The adaptation state at `θ` for the main phase of `adapt` (see [`Walnuts.warmup`](@ref)),
+starting from `step_size` (by default `√d / 5` for MAMS and `√d / 4` for MCLMC, as in
+BlackJAX) and `inverse_mass` (ones by default; it must not be given when `adapt.mass` is a
+fixed inverse mass).
+"""
+function init(
+        adapt::IsokineticAdaptation, alg::Isokinetic, ℓ, θ; step_size = nothing,
+        inverse_mass = nothing, rng = default_rng()
+    )
+    state = init(alg, ℓ, θ; rng)
+    d = length(θ)
+    inverse_mass = initial_inverse_mass(adapt.mass, inverse_mass, θ)
+    h = float(something(step_size, sqrt(d) / (alg isa MAMS ? 5 : 4)))
+    steps = alg isa MAMS ? adapt.warmup_steps : zero(adapt.warmup_steps)
+    L = alg isa MAMS ? steps * h : sqrt(oftype(h, d))
+    return IsokineticAdaptationState(
+        state, fresh_step_size(adapt, alg, h), fresh_mass(adapt.mass, θ, inverse_mass),
+        traced(convert(typeof(h), L)), traced(convert(typeof(h), steps)), traced(0)
+    )
+end
+
+"""
+    Walnuts.step(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, astate)
+
+One adaptation iteration: a [`Walnuts.step`](@ref) of `alg` with the current parameters, then
+an update of the step size, the mass estimate and (while it is tied to the step size) the
+trajectory length. Returns `(astate′, info)`, where `info` adds the `step_size` and
+`trajectory_length` used to the fields of the sampler's `info`.
+"""
+function step(rng, adapt::IsokineticAdaptation, alg::Isokinetic, ℓ, astate::IsokineticAdaptationState)
+    h = step_size(astate.step_size)
+    L = astate.trajectory_length
+    params = IsokineticParameters(h, L, mass_estimate(astate.mass))
+    state, info = step(rng, alg, ℓ, params, astate.state)
+    adapter = update_step_size(alg, astate.step_size, info, length(state.θ))
+    kept = alg isa MAMS ? info.accepted : !info.diverged
+    mass = observe_mass(adapt.mass, astate.mass, astate.iteration, state.θ, state.grad, kept)
+    astate = IsokineticAdaptationState(
+        state, adapter, mass, trajectory_length(astate, step_size(adapter)),
+        astate.steps_per_length, astate.iteration + 1
+    )
+    return astate, merge(info, (; step_size = h, trajectory_length = L))
+end
+
+"""
+    Walnuts.run(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, astate, n)
+
+`n` adaptation iterations ([`Walnuts.step`](@ref)) in one loop, which is one compiled program
+under Reactant. Returns `(astate′, trace)` as for the sampler's [`Walnuts.run`](@ref), with
+`step_size` and `trajectory_length` vectors added.
+"""
+function run(
+        rng, adapt::IsokineticAdaptation, alg::Isokinetic, ℓ,
+        astate::IsokineticAdaptationState, n::Integer
+    )
+    trace = adaptation_trace(adapt, alg, astate.state.θ, n)
+    advance(astate) = step(rng, adapt, alg, ℓ, astate)
+    astate, _ = record_steps!(trace, advance, copy(astate), traced(0), n)
+    return astate, trace
+end
+
+adaptation_vectors(::IsokineticAdaptation, θ, indices) = (; trajectory_length = similar(θ, indices))
+
+"""
+    Walnuts.parameters(adapt::IsokineticAdaptation, astate::IsokineticAdaptationState)
+
+The [`IsokineticParameters`](@ref) reached: the adapted step size (the averaged iterate for
+[`DualAveraging`](@ref)), the trajectory length (tied to that step size during the main phase
+of MAMS) and the mass estimate.
+"""
+function parameters(adapt::IsokineticAdaptation, astate::IsokineticAdaptationState)
+    h = adapted_step_size(astate.step_size)
+    return IsokineticParameters(h, trajectory_length(astate, h), mass_estimate(astate.mass))
+end
+
+# The trajectory length for step size `h`: tied to it while `steps_per_length > 0`.
+trajectory_length(astate::IsokineticAdaptationState, h) = ifelse(
+    astate.steps_per_length > 0, astate.steps_per_length * h, astate.trajectory_length
+)
+
+"""
+    Walnuts.warmup(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, θ;
+                   step_size=nothing, inverse_mass=nothing)
+
+All phases of `adapt` from `θ` (see [`IsokineticAdaptation`](@ref)), each a
+[`Walnuts.run`](@ref); the trajectory length from the autocorrelation window is computed on the
+host. Returns `(state, params, traces)`: the [`IsokineticState`](@ref) reached, the
+[`IsokineticParameters`](@ref) to sample with, and the traces of the phases run (`main`, and
+with `trajectory = :autocorrelation` also `window` and `final`).
+"""
+function warmup(
+        rng, adapt::IsokineticAdaptation, alg::Isokinetic, ℓ, θ; step_size = nothing,
+        inverse_mass = nothing
+    )
+    n = adapt.num_warmup
+    autocorrelation = adapt.trajectory === :autocorrelation
+    n_window = autocorrelation ? round(Int, adapt.window_fraction * n) : 0
+    n_final = autocorrelation ? round(Int, adapt.final_fraction * n) : 0
+    astate = init(adapt, alg, ℓ, θ; step_size, inverse_mass, rng)
+    astate, main = run(rng, adapt, alg, ℓ, astate, n - n_window - n_final)
+    params = parameters(adapt, astate)
+    autocorrelation || return astate.state, params, (; main)
+    n_window >= 2 || throw(
+        ArgumentError("the autocorrelation window needs at least 2 iterations, got $n_window")
+    )
+    state, window = run(rng, alg, ℓ, params, astate.state, n_window)
+    L = autocorrelation_trajectory_length(adapt, alg, params, window.positions)
+    astate = IsokineticAdaptationState(
+        state, fresh_step_size(adapt, alg, params.step_size), params.inverse_mass,
+        traced(L), traced(zero(L)), traced(0)
+    )
+    astate, final = run(rng, adapt, alg, ℓ, astate, n_final)
+    return astate.state, parameters(adapt, astate), (; main, window, final)
+end
+
+function autocorrelation_trajectory_length(adapt, alg::MAMS, params, positions)
+    τ = filter(isfinite, autocorrelation_times(positions))
+    isempty(τ) && return params.trajectory_length
+    return trajectory_factor(adapt, alg) * params.trajectory_length * length(τ) / sum(inv, τ)
+end
+
+function autocorrelation_trajectory_length(adapt, alg::MCLMC, params, positions)
+    τ = filter(isfinite, autocorrelation_times(positions))
+    isempty(τ) && return params.trajectory_length
+    return trajectory_factor(adapt, alg) * params.step_size * sum(τ) / length(τ)
+end
+
+"""
+    autocorrelation_times(positions)
+
+The integrated autocorrelation time of each row of `positions` (one column per draw), by
+Geyer's initial monotone sequence estimator; `NaN` for a row that does not vary.
+"""
+function autocorrelation_times(positions)
+    x = Array(positions)
+    n = size(x, 2)
+    return map(eachrow(x)) do row
+        c = row .- sum(row) / n
+        variance = sum(abs2, c) / n
+        variance > 0 || return oftype(variance, NaN)
+        ρ(k) = dot(view(c, 1:(n - k)), view(c, (1 + k):n)) / (n * variance)
+        total = zero(variance)
+        previous = oftype(variance, Inf)
+        k = 0
+        while 2k + 1 < n
+            pair = min(ρ(2k) + ρ(2k + 1), previous)
+            pair > 0 || break
+            total += pair
+            previous = pair
+            k += 1
+        end
+        2 * total - 1
+    end
+end
