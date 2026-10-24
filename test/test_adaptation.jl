@@ -44,7 +44,7 @@
 
         restarted = Walnuts.restart(adapt, relaxed)
         @test restarted.state === relaxed.state
-        @test restarted.iteration == 0 && restarted.adam.t == 0
+        @test restarted.iteration == 0 && restarted.step_size.t == 0
         params = Walnuts.parameters(adapt, restarted)
         @test params.step_size ≈ Walnuts.parameters(opening, relaxed).step_size
         @test params.inverse_mass ≈ Walnuts.parameters(opening, relaxed).inverse_mass
@@ -108,8 +108,7 @@
         astate = Walnuts.init(adapt, target, zeros(2); step_size = 0.5)
         with_sizes(total, count) =
             Walnuts.WalnutsAdaptationState(
-            astate.state, astate.adam, astate.draw_moments,
-            astate.score_moments, total, count, 0
+            astate.state, astate.step_size, astate.mass, total, count, 0
         )
         @test Walnuts.min_micro_steps(adapt, with_sizes(2.0, 1.0)) == 1
         @test Walnuts.min_micro_steps(adapt, with_sizes(22.4, 1.0)) == 1
@@ -121,6 +120,41 @@
         ) == 4
         no_adapt = WalnutsAdaptation(; adapt_min_micro_steps = false)
         @test Walnuts.min_micro_steps(no_adapt, with_sizes(100.0, 1.0)) == 1
+    end
+
+    @testset "dual averaging" begin
+        da = Walnuts.DualAveragingStepSize(0.5; target_accept = 0.8)
+        hbar, x, xbar, μ = 0.0, log(0.5), log(0.5), log(5.0)
+        for (t, α) in enumerate([0.1, 0.9, 0.7, 1.0, 0.0, 0.85])
+            da = Walnuts.update(da, α)
+            hbar = (1 - 1 / (t + 10)) * hbar + (0.8 - α) / (t + 10)
+            x = μ - sqrt(t) / 0.05 * hbar
+            xbar = t^-0.75 * x + (1 - t^-0.75) * xbar
+        end
+        @test Walnuts.step_size(da) ≈ exp(x)
+        @test Walnuts.adapted_step_size(da) ≈ exp(xbar)
+
+        @test_throws "step_size_adaptation must be :adam or :dual_averaging" WalnutsAdaptation(;
+            step_size_adaptation = :nesterov
+        )
+        scales = [0.1, 1.0, 10.0]
+        target = DiagonalGaussian(scales)
+        dual = WalnutsAdaptation(; step_size_adaptation = :dual_averaging)
+        astate, _ = Walnuts.run(
+            Xoshiro(2), dual, alg, target, Walnuts.init(dual, target, ones(3)), 500
+        )
+        params = Walnuts.parameters(dual, astate)
+        @test params.step_size == Walnuts.adapted_step_size(astate.step_size)
+        @test params.inverse_mass ≈ scales .^ 2 rtol = 0.05
+        _, trace = Walnuts.run(Xoshiro(3), alg, target, params, astate.state, 4000)
+        for j in axes(trace.positions, 1)
+            x = trace.positions[j, :]
+            @test abs(mean(x) / mcse(x)) < 5
+            @test abs((mean(abs2, x) - scales[j]^2) / mcse(abs2.(x))) < 5
+        end
+        restarted = Walnuts.restart(adapt, astate)
+        @test restarted.step_size isa AdamStepSize
+        @test Walnuts.step_size(restarted.step_size) ≈ Walnuts.step_size(astate.step_size)
     end
 
     @testset "Walnuts.converged" begin

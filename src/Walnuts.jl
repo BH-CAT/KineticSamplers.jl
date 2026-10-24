@@ -11,6 +11,7 @@ include("draws.jl")
 include("adam.jl")
 include("inverse_mass.jl")
 include("kernel.jl")
+include("dual_averaging.jl")
 include("adaptation.jl")
 
 end
