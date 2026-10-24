@@ -98,6 +98,8 @@ struct WalnutsState{V, T}
     grad::V
 end
 
+Base.copy(state::WalnutsState) = WalnutsState(copy(state.θ), copy(state.logp), copy(state.grad))
+
 """
     Walnuts.init(::WALNUTS, ℓ, θ)
 
@@ -618,7 +620,7 @@ function run(
     transitions = Base.OneTo(n)
     positions = similar(θ, (axes(θ, 1), transitions))
     trace = (; positions, info_vectors(θ, transitions)...)
-    state = WalnutsState(copy(state.θ), copy(state.logp), copy(state.grad))
+    state = copy(state)
     i = traced(0)
     @trace track_numbers = false while i < n
         i += 1

@@ -19,7 +19,8 @@ function StepSizeAdapter(step_size, rule; target_accept = 0.8)
 end
 
 step_size_adapter(log_step_size, rule, target_accept) = StepSizeAdapter(
-    log_step_size, rule, traced_numbers(Optimisers.init(rule, log_step_size)), target_accept
+    log_step_size, check_step_size_rule(rule),
+    traced_numbers(Optimisers.init(rule, log_step_size)), target_accept
 )
 
 # Traced loops use `track_numbers = false`, so every number in a rule's state must be traced.
@@ -46,7 +47,7 @@ averaged(rule, state, x) = x
 The adapter after one step of its rule with acceptance statistic `α`.
 """
 function update(adapter::StepSizeAdapter, α)
-    gradient = fill(adapter.target_accept - α, 1)
+    gradient = fill!(similar(adapter.log_step_size), adapter.target_accept - α)
     state, Δ = Optimisers.apply!(
         adapter.rule, copy_state(adapter.state), adapter.log_step_size, gradient
     )
@@ -123,3 +124,23 @@ function Optimisers.apply!(rule::DualAveraging, state, x, dx)
 end
 
 averaged(::DualAveraging, state, x) = state.mean
+
+"""
+    check_step_size_rule(rule)
+
+`rule`, if it can adapt the step size: [`DualAveraging`](@ref) sets the log step size itself, so
+it must be the rule, not part of a [`Decayed`](@ref) rule or an `Optimisers.OptimiserChain`.
+"""
+function check_step_size_rule(rule)
+    rule isa DualAveraging || !contains_dual_averaging(rule) || throw(
+        ArgumentError(
+            "DualAveraging sets the log step size itself, so it cannot be part of another rule"
+        )
+    )
+    return rule
+end
+
+contains_dual_averaging(::DualAveraging) = true
+contains_dual_averaging(rule::Decayed) = contains_dual_averaging(rule.rule)
+contains_dual_averaging(rule::Optimisers.OptimiserChain) = any(contains_dual_averaging, rule.opts)
+contains_dual_averaging(rule) = false

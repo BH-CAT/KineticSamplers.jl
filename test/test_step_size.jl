@@ -54,6 +54,19 @@ end
         @test Walnuts.step_size(adapter) ≈ exp(x)
         @test Walnuts.adapted_step_size(adapter) ≈ exp(xbar)
         @test Walnuts.DualAveraging(; t0 = 5).t0 === 5.0
+        adapter32 = StepSizeAdapter(0.5f0, Walnuts.DualAveraging())
+        @test Walnuts.update(adapter32, 0.3).log_step_size isa Vector{Float32}
+        for rule in (
+                Walnuts.Decayed(Walnuts.DualAveraging()),
+                Walnuts.Optimisers.OptimiserChain(
+                    Walnuts.Optimisers.ClipGrad(), Walnuts.DualAveraging()
+                ),
+            )
+            @test_throws "DualAveraging sets the log step size itself" StepSizeAdapter(0.5, rule)
+            @test_throws "DualAveraging sets the log step size itself" WalnutsAdaptation(;
+                step_size = rule
+            )
+        end
     end
 
     @testset "any Optimisers.jl rule" begin

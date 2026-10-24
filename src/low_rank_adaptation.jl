@@ -190,7 +190,8 @@ function observe_mass(la::LowRankMassAdaptation, ms::LowRankMassState, draw, θ,
     (; adapting, switching, dropped, count, split, window) =
         window_update(la, draw, ms.count, ms.split, ms.window, keep)
     slot = rem(ms.start + ms.count, capacity) + 1
-    draws, grads = copy(ms.draws), copy(ms.grads)
+    # The buffers are updated in place: copying d × capacity arrays per draw is too costly.
+    draws, grads = ms.draws, ms.grads
     draws[:, slot] = select(adapting & keep, θ, draws[:, slot])
     grads[:, slot] = select(adapting & keep, grad, grads[:, slot])
     start = rem(ms.start + dropped, capacity)
@@ -208,10 +209,12 @@ end
 """
     symmetric_power(A, p)
 
-`A^p` for a symmetric positive definite `A`, from its singular value decomposition.
+`A^p` for a symmetric positive definite `A`, from the singular value decomposition of its
+symmetric part. Symmetrizing removes roundoff asymmetry, on which LAPACK's divide-and-conquer
+SVD can fail to converge when `A` is ill-conditioned.
 """
 function symmetric_power(A, p)
-    F = svd(A)
+    F = svd((A .+ A') ./ 2)
     return (F.U .* reshape(F.S .^ p, 1, :)) * F.U'
 end
 

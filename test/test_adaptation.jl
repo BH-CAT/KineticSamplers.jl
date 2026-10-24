@@ -36,6 +36,14 @@
             divergence_threshold = 0.0
         )
         @test_throws "opening must be nonnegative" WalnutsAdaptation(; opening = -1)
+        for mass in (
+                [1.0, 0.0], [1.0, NaN],
+                Walnuts.LowRankInverseMass([1.0, 1.0], [1.0 0.0]', [-1.0]),
+            )
+            @test_throws "a fixed inverse mass must be finite and positive" WalnutsAdaptation(;
+                mass
+            )
+        end
     end
 
     @testset "an opening phase moves a chain started far away" begin
@@ -58,6 +66,15 @@
         @test_throws "Walnuts.run must cover the opening" Walnuts.run(
             Xoshiro(5), with_opening, alg, target, ostate, 74
         )
+        partway = ostate
+        rng = Xoshiro(5)
+        for _ in 1:70
+            partway, _ = Walnuts.step(rng, with_opening, alg, target, partway)
+        end
+        @test partway.remaining == 5
+        finished, _ = Walnuts.run(rng, with_opening, alg, target, partway, 5)
+        @test finished isa Walnuts.WalnutsAdaptationState && finished.iteration == 0
+        @test Walnuts.restart(adapt, ostate).state === ostate.astate.state
 
         stepped = ostate
         rng = Xoshiro(5)
@@ -128,6 +145,13 @@
         @test Walnuts.parameters(fixed, astate).inverse_mass == inverse_mass
         @test Walnuts.parameters(fixed, Walnuts.restart(fixed, astate)).inverse_mass == inverse_mass
         @test_throws DimensionMismatch Walnuts.init(fixed, target, zeros(2))
+        @test_throws "adapt.mass is a fixed inverse mass, so init takes no inverse_mass" Walnuts.init(
+            fixed, target, zeros(3); inverse_mass = ones(3)
+        )
+        low_rank = Walnuts.LowRankInverseMass([1.0, 2.0, 3.0], [1.0 0.0 0.0]', [2.0])
+        @test Walnuts.parameters(
+            adapt, Walnuts.init(adapt, target, zeros(3); inverse_mass = low_rank)
+        ).inverse_mass ≈ [2.0, 4.0, 9.0]
     end
 
     @testset "min_micro_steps follows the mean trajectory size" begin
@@ -240,6 +264,14 @@
             # square roots differ in the sixth digit.
             @test dense_inverse_mass(estimate) ≈
                 nutpie_low_rank(draws, grads, la.gamma, 2.0; max_rank) rtol = 1.0e-4
+        end
+
+        @testset "symmetric_power uses the symmetric part" begin
+            B = randn(Xoshiro(3), 4, 4)
+            A = B * B' + I
+            skew = 1.0e-3 .* (B .- B')
+            @test Walnuts.symmetric_power(A .+ skew, 0.5) ≈ Walnuts.symmetric_power(A, 0.5)
+            @test Walnuts.symmetric_power(A, 0.5)^2 ≈ A
         end
 
         @testset "a coordinate that does not vary keeps the previous estimate" begin

@@ -95,6 +95,8 @@ struct WalnutsAdaptation{T, R, M}
                     "inverse mass, got $mass"
             )
         )
+        mass isa InverseMass && check_inverse_mass(mass)
+        check_step_size_rule(step_size)
         isfinite(max_macro_steps_target) && max_macro_steps_target > 0 || throw(
             ArgumentError(
                 "max_macro_steps_target must be finite and positive, got $max_macro_steps_target"
@@ -230,21 +232,28 @@ Diagonal mass from the gradient at the initial point, `(1 - smoothing) |grad| + 
 initial_mass(grad; smoothing = 1.0e-5) = (1 - smoothing) .* abs.(grad) .+ smoothing
 
 """
-    Walnuts.init(adapt::WalnutsAdaptation, ℓ, θ; step_size=1.0, inverse_mass=ones)
+    Walnuts.init(adapt::WalnutsAdaptation, ℓ, θ; step_size=1.0, inverse_mass=nothing)
 
 The adaptation state at `θ` of the log density `ℓ` (a LogDensityProblems object with
-gradients), starting from `step_size` and the diagonal `inverse_mass` (unless `adapt.mass` is a
-fixed inverse mass): an [`OpeningState`](@ref) when `adapt.opening > 0`, and a
-[`WalnutsAdaptationState`](@ref) otherwise.
+gradients), starting from `step_size` and `inverse_mass` (ones by default; a vector holding the
+diagonal, or a [`LowRankInverseMass`](@ref)). When `adapt.mass` is a fixed inverse mass, that
+is the inverse mass and `inverse_mass` must not be given. Returns an [`OpeningState`](@ref)
+when `adapt.opening > 0`, and a [`WalnutsAdaptationState`](@ref) otherwise.
 """
-function init(
-        adapt::WalnutsAdaptation, ℓ, θ; step_size = 1.0,
-        inverse_mass = fill!(similar(θ, float(eltype(θ))), 1)
-    )
+function init(adapt::WalnutsAdaptation, ℓ, θ; step_size = 1.0, inverse_mass = nothing)
     state = log_density_state(ℓ, θ)
-    axes(inverse_mass) == axes(θ) || throw(
+    if adapt.mass isa InverseMass
+        isnothing(inverse_mass) || throw(
+            ArgumentError(
+                "adapt.mass is a fixed inverse mass, so init takes no inverse_mass"
+            )
+        )
+        inverse_mass = adapt.mass
+    end
+    inverse_mass = something(inverse_mass, fill!(similar(θ, float(eltype(θ))), 1))
+    mass_axes(inverse_mass) == axes(θ) || throw(
         DimensionMismatch(
-            "inverse_mass and θ must have the same axes: $(axes(inverse_mass)), $(axes(θ))"
+            "inverse_mass and θ must have the same axes: $(mass_axes(inverse_mass)), $(axes(θ))"
         )
     )
     astate = fresh_adaptation(adapt, state, fresh_step_size(adapt, step_size), inverse_mass)
@@ -270,12 +279,14 @@ Base.copy(os::OpeningState) = OpeningState(copy(os.astate), copy(os.remaining))
     Walnuts.restart(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState)
 
 A new adaptation state for `adapt` at `astate`'s position, step size and inverse mass, with
-the step-size adapter, the mass estimate and the trajectory-size statistics started afresh.
+the step-size adapter, the mass estimate and the trajectory-size statistics started afresh. For
+an [`OpeningState`](@ref), this ends the opening.
 """
 restart(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState) = fresh_adaptation(
     adapt, astate.state, fresh_step_size(adapt, astate.step_size),
     current_inverse_mass(astate)
 )
+restart(adapt::WalnutsAdaptation, os::OpeningState) = restart(adapt, os.astate)
 
 fresh_step_size(adapt::WalnutsAdaptation, step_size::Real) =
     StepSizeAdapter(step_size, adapt.step_size; adapt.target_accept)
@@ -304,6 +315,16 @@ end
 
 const MassAdaptation = Union{DiagonalMassAdaptation, LowRankMassAdaptation}
 const InverseMass = Union{AbstractVector, LowRankInverseMass}
+
+positive(x) = all(v -> isfinite(v) && v > 0, x)
+
+function check_inverse_mass(inverse_mass)
+    ok = inverse_mass isa LowRankInverseMass ?
+        positive(inverse_mass.stds) && positive(inverse_mass.vals) &&
+        all(isfinite, inverse_mass.vecs) : positive(inverse_mass)
+    ok || throw(ArgumentError("a fixed inverse mass must be finite and positive"))
+    return inverse_mass
+end
 
 function fresh_mass(fixed::InverseMass, θ, inverse_mass)
     mass_axes(fixed) == axes(θ) || throw(
@@ -368,7 +389,7 @@ parameters(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState) = WalnutsPa
 )
 
 Base.copy(astate::WalnutsAdaptationState) = WalnutsAdaptationState(
-    WalnutsState(copy(astate.state.θ), copy(astate.state.logp), copy(astate.state.grad)),
+    copy(astate.state),
     copy(astate.step_size), copy(astate.mass), copy(astate.trajectory_size_total),
     copy(astate.trajectory_count), copy(astate.iteration)
 )
@@ -382,7 +403,9 @@ then an update of the step size (with `:transition`), the mass and the trajector
 estimates with the new draw. For an [`OpeningState`](@ref) the transition is relaxed, and
 after the last opening iteration the adaptation restarts. Returns `(astate′, info)`, where
 `info` adds the `step_size` and `min_micro_steps` used to the fields of
-[`Walnuts.step`](@ref).
+[`Walnuts.step`](@ref). With a [`LowRankMassAdaptation`](@ref), `astate′` shares `astate`'s
+buffers of draws and gradients and updates them in place; `copy(astate)` first to keep
+`astate`.
 """
 step(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate::WalnutsAdaptationState) =
     adaptation_step(rng, adapt, alg, ℓ, astate, nothing)
@@ -444,38 +467,41 @@ function run(
         n::Integer
     )
     trace = adaptation_trace(astate.state.θ, n)
-    astate = copy(astate)
-    i = traced(0)
-    @trace track_numbers = false while i < n
-        i += 1
-        astate, info = adaptation_step(rng, adapt, alg, ℓ, astate, nothing)
-        record!(trace, i, astate.state.θ, info)
-    end
+    astate, _ = adaptation_loop!(trace, rng, adapt, alg, ℓ, copy(astate), traced(0), n, nothing)
     return astate, trace
 end
 
 function run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, os::OpeningState, n::Integer)
-    n >= adapt.opening || throw(
+    # Under Reactant `os.remaining` is traced; `init` and `step` keep it at most `opening`.
+    remaining = os.remaining isa Integer ? os.remaining : adapt.opening
+    n >= remaining || throw(
         ArgumentError(
-            "Walnuts.run must cover the opening: n = $n is less than opening = $(adapt.opening)"
+            "Walnuts.run must cover the opening: n = $n is less than its $remaining remaining " *
+                "iterations"
         )
     )
     trace = adaptation_trace(os.astate.state.θ, n)
-    astate = copy(os.astate)
-    remaining = copy(os.remaining)
-    i = traced(0)
-    @trace track_numbers = false while i < remaining
-        i += 1
-        astate, info = adaptation_step(rng, adapt, alg, ℓ, astate, adapt.divergence_threshold)
-        record!(trace, i, astate.state.θ, info)
-    end
-    astate = restart(adapt, astate)
-    @trace track_numbers = false while i < n
-        i += 1
-        astate, info = adaptation_step(rng, adapt, alg, ℓ, astate, nothing)
-        record!(trace, i, astate.state.θ, info)
-    end
+    astate, i = adaptation_loop!(
+        trace, rng, adapt, alg, ℓ, copy(os.astate), traced(0), copy(os.remaining),
+        adapt.divergence_threshold
+    )
+    astate, _ = adaptation_loop!(
+        trace, rng, adapt, alg, ℓ, restart(adapt, astate), i, n, nothing
+    )
     return astate, trace
+end
+
+"""
+Adaptation iterations from number `i` up to `stop`, recorded in `trace`, with macro steps
+relaxed by `divergence_threshold` (or not, for `nothing`). Returns the state and `stop`.
+"""
+function adaptation_loop!(trace, rng, adapt, alg, ℓ, astate, i, stop, divergence_threshold)
+    @trace track_numbers = false while i < stop
+        i += 1
+        astate, info = adaptation_step(rng, adapt, alg, ℓ, astate, divergence_threshold)
+        record!(trace, i, astate.state.θ, info)
+    end
+    return astate, i
 end
 
 """
