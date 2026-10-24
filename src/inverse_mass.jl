@@ -28,6 +28,18 @@ end
 LowRankInverseMass(stds, vecs, vals) =
     LowRankInverseMass{typeof(stds), typeof(vecs), typeof(vals)}(stds, vecs, vals)
 
+Base.copy(inv_mass::LowRankInverseMass) =
+    LowRankInverseMass(copy(inv_mass.stds), copy(inv_mass.vecs), copy(inv_mass.vals))
+
+"""
+    mass_diagonal(inv_mass)
+
+The diagonal of the inverse mass matrix.
+"""
+mass_diagonal(inv_mass::AbstractVector) = inv_mass
+mass_diagonal(inv_mass::LowRankInverseMass) =
+    inv_mass.stds .^ 2 .* (1 .+ abs2.(inv_mass.vecs) * (inv_mass.vals .- 1))
+
 mass_axes(inv_mass::AbstractVector) = axes(inv_mass)
 mass_axes(inv_mass::LowRankInverseMass) = axes(inv_mass.stds)
 

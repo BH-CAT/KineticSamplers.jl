@@ -1,0 +1,305 @@
+"""
+    LowRankMassAdaptation(num_warmup; gamma=1e-5, eigval_cutoff=2.0, early_fraction=0.3,
+                          final_fraction=0.15, early_switch=10, first_window=80,
+                          window_growth=1.5, max_window=nothing, update_every=1,
+                          max_rank=nothing)
+
+Adaptation of a [`LowRankInverseMass`](@ref) over `num_warmup` iterations, as in nutpie:
+
+- the draws and their gradients are kept in a foreground and a background window; when the
+  background window holds enough draws, the foreground draws are dropped and the background
+  window becomes the foreground. The switch comes every `early_switch` draws during the first
+  `early_fraction` of warmup, and after that when the background holds the current window
+  size, which starts at `first_window` and grows by `window_growth` at each switch up to
+  `max_window`. No switch happens if the next window would reach the last `final_fraction`
+  of warmup, unless the background already holds `max_window` draws;
+- at each switch, and every `update_every` draws in between, before the last
+  `final_fraction` of warmup, the inverse mass is estimated from all kept draws: the
+  diagonal scale `(var(θ) / var(∇log p))^(1/4)`, then, in that scale, the geometric mean of
+  the regularized draw covariance and inverse gradient covariance (with `gamma` weighting the
+  identity against the summed outer products). Its eigenvalues between `1 / eigval_cutoff`
+  and `eigval_cutoff` are set to 1, and at most `max_rank` directions, those with the
+  largest `|log λ|`, are kept.
+
+`max_window = nothing` leaves the windows unbounded, `update_every = nothing` estimates only
+at switches, and `max_rank = nothing` keeps every direction. The draws and gradients live in
+fixed-size buffers, so the estimate traces.
+"""
+struct LowRankMassAdaptation{T}
+    num_warmup::Int
+    gamma::T
+    eigval_cutoff::T
+    early_end::Int
+    final_start::Int
+    early_switch::Int
+    first_window::Int
+    window_growth::T
+    max_window::Int
+    update_every::Int
+    max_rank::Int
+    capacity::Int
+end
+
+function LowRankMassAdaptation(
+        num_warmup::Integer; gamma = 1.0e-5, eigval_cutoff = 2.0, early_fraction = 0.3,
+        final_fraction = 0.15, early_switch = 10, first_window = 80, window_growth = 1.5,
+        max_window = nothing, update_every = 1, max_rank = nothing
+    )
+    num_warmup >= 1 || throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
+    gamma > 0 || throw(ArgumentError("gamma must be positive, got $gamma"))
+    eigval_cutoff > 1 ||
+        throw(ArgumentError("eigval_cutoff must be greater than 1, got $eigval_cutoff"))
+    0 <= early_fraction < 1 ||
+        throw(ArgumentError("early_fraction must be in [0, 1), got $early_fraction"))
+    0 <= final_fraction <= 1 ||
+        throw(ArgumentError("final_fraction must be in [0, 1], got $final_fraction"))
+    early_switch >= 1 || throw(ArgumentError("early_switch must be at least 1, got $early_switch"))
+    first_window >= 1 || throw(ArgumentError("first_window must be at least 1, got $first_window"))
+    window_growth >= 1 ||
+        throw(ArgumentError("window_growth must be at least 1, got $window_growth"))
+    for (name, value) in (
+            (:max_window, max_window), (:update_every, update_every), (:max_rank, max_rank),
+        )
+        isnothing(value) || value >= 1 ||
+            throw(ArgumentError("$name must be at least 1 or nothing, got $value"))
+    end
+    unbounded(x) = something(x, typemax(Int))
+    T = float(promote_type(typeof(gamma), typeof(eigval_cutoff), typeof(window_growth)))
+    early_end = unsafe_trunc(Int, early_fraction * num_warmup)
+    final_start = num_warmup - unsafe_trunc(Int, final_fraction * num_warmup)
+    settings = (
+        num_warmup, gamma, eigval_cutoff, early_end, final_start, early_switch, first_window,
+        window_growth, unbounded(max_window), unbounded(update_every), unbounded(max_rank),
+    )
+    capacity = window_capacity(LowRankMassAdaptation{T}(settings..., 0))
+    return LowRankMassAdaptation{T}(settings..., capacity)
+end
+
+round_half_up(x) = (whole = floor(x); whole + ifelse(x - whole >= 0.5, one(whole), zero(whole)))
+
+"""
+    window_update(la::LowRankMassAdaptation, draw, count, split, window)
+
+The window bookkeeping for draw number `draw` (from 0): `count` draws are kept, the first
+`split` of them in the foreground, and `window` is the current main-phase window size.
+Returns whether the draw is kept (`adapting`), the number of draws held once it is added
+(`held`), whether the windows switch, how many draws to drop from the front, and the new
+`count`, `split` and `window`.
+"""
+function window_update(la::LowRankMassAdaptation, draw, count, split, window)
+    adapting = draw < la.final_start
+    early = draw < la.early_end
+    window = ifelse(draw == la.early_end, min(max(window, count - split), la.max_window), window)
+    count = count + ifelse(adapting, 1, 0)
+    held = count
+    background = count - split
+    switch_after = ifelse(early, la.early_switch, window)
+    grown = max(window + 1, unsafe_trunc(Int, round_half_up(window * la.window_growth)))
+    next_window = ifelse(early, la.early_switch, min(grown, la.max_window))
+    late = next_window + draw > la.final_start
+    switching = adapting & (background >= switch_after) & (!late | (background >= la.max_window))
+    dropped = ifelse(switching, split, 0)
+    count = count - dropped
+    split = ifelse(switching, count, split)
+    window = ifelse(switching & !early, next_window, window)
+    return (; adapting, held, switching, dropped, count, split, window)
+end
+
+"""
+    window_capacity(la::LowRankMassAdaptation)
+
+The most draws the windows hold at once during `la.num_warmup` iterations.
+"""
+function window_capacity(la::LowRankMassAdaptation)
+    count, split, window, capacity = 0, 0, la.first_window, 3
+    for draw in 0:(la.num_warmup - 1)
+        (; held, count, split, window) = window_update(la, draw, count, split, window)
+        capacity = max(capacity, held)
+    end
+    return capacity
+end
+
+"""
+    LowRankMassState
+
+The kept draws and gradients of a [`LowRankMassAdaptation`](@ref) (columns of `draws` and
+`grads` in a ring starting at column `start + 1`, `count` of them, the first `split` in the
+foreground), the current window size, the draw of the last estimate, and the current
+[`LowRankInverseMass`](@ref).
+"""
+struct LowRankMassState{M, S, I, L}
+    draws::M
+    grads::M
+    slots::S
+    start::I
+    count::I
+    split::I
+    window::I
+    last_update::I
+    inverse_mass::L
+end
+
+# With at most 2 * capacity draws and gradients, a smaller dimension is estimated in full.
+full_space(la::LowRankMassAdaptation, d) = d <= 2 * la.capacity
+
+low_rank_dimension(la::LowRankMassAdaptation, d) =
+    min(full_space(la, d) ? d : 2 * la.capacity, la.max_rank)
+
+function fresh_mass(la::LowRankMassAdaptation, θ, inverse_mass)
+    Base.require_one_based_indexing(θ)
+    d, capacity = length(θ), la.capacity
+    T = float(eltype(θ))
+    draws = fill!(similar(θ, T, (d, capacity)), 0)
+    slots = similar(θ, Int, capacity)
+    copyto!(slots, 1:capacity)
+    return LowRankMassState(
+        draws, zero(draws), slots, traced(0), traced(0), traced(0),
+        traced(min(la.first_window, la.max_window)), traced(0),
+        initial_low_rank(la, inverse_mass, θ)
+    )
+end
+
+function initial_low_rank(la::LowRankMassAdaptation, inverse_mass::AbstractVector, θ)
+    m = low_rank_dimension(la, length(θ))
+    vecs = fill!(similar(θ, eltype(inverse_mass), (length(θ), m)), 0)
+    vals = fill!(similar(θ, eltype(inverse_mass), m), 1)
+    return LowRankInverseMass(sqrt.(inverse_mass), vecs, vals)
+end
+
+function initial_low_rank(la::LowRankMassAdaptation, inverse_mass::LowRankInverseMass, θ)
+    size(inverse_mass.vecs, 2) == low_rank_dimension(la, length(θ)) || throw(
+        DimensionMismatch(
+            "a LowRankInverseMass of rank $(size(inverse_mass.vecs, 2)) cannot start an " *
+                "adaptation of rank $(low_rank_dimension(la, length(θ)))"
+        )
+    )
+    return copy(inverse_mass)
+end
+
+Base.copy(ms::LowRankMassState) = LowRankMassState(
+    copy(ms.draws), copy(ms.grads), ms.slots, copy(ms.start), copy(ms.count), copy(ms.split),
+    copy(ms.window), copy(ms.last_update), copy(ms.inverse_mass)
+)
+
+function observe_mass(la::LowRankMassAdaptation, ms::LowRankMassState, draw, θ, grad)
+    capacity = la.capacity
+    (; adapting, switching, dropped, count, split, window) =
+        window_update(la, draw, ms.count, ms.split, ms.window)
+    slot = rem(ms.start + ms.count, capacity) + 1
+    draws, grads = copy(ms.draws), copy(ms.grads)
+    draws[:, slot] = select(adapting, θ, draws[:, slot])
+    grads[:, slot] = select(adapting, grad, grads[:, slot])
+    start = rem(ms.start + dropped, capacity)
+    estimating = adapting & (count >= 3) & (switching | (draw - ms.last_update >= la.update_every))
+    last_update = ifelse(estimating, draw, ms.last_update)
+    inverse_mass = ms.inverse_mass
+    @trace track_numbers = false if estimating
+        inverse_mass = estimate_low_rank(la, draws, grads, ms.slots, start, count, inverse_mass)
+    end
+    return LowRankMassState(
+        draws, grads, ms.slots, start, count, split, window, last_update, inverse_mass
+    )
+end
+
+"""
+    symmetric_power(A, p)
+
+`A^p` for a symmetric positive definite `A`, from its singular value decomposition.
+"""
+function symmetric_power(A, p)
+    F = svd(A)
+    return (F.U .* reshape(F.S .^ p, 1, :)) * F.U'
+end
+
+"""
+    spd_mean(a, b)
+
+The geometric mean of the symmetric positive definite matrices `a` and `b⁻¹`: the symmetric
+positive definite `x` with `x b x = a`.
+"""
+function spd_mean(a, b)
+    b_half = symmetric_power(b, 0.5)
+    b_inv_half = symmetric_power(b, -0.5)
+    return b_inv_half * symmetric_power(b_half * a * b_half, 0.5) * b_inv_half
+end
+
+"""
+    estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start, count, previous)
+
+The [`LowRankInverseMass`](@ref) estimated from the `count` draws and gradients held in the
+ring of columns starting at column `start + 1` (`slots` holds the column numbers), or
+`previous` if the estimate is not finite, as when a coordinate of the kept draws does not vary.
+"""
+function estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start, count, previous)
+    T = eltype(draws)
+    capacity = la.capacity
+    weights = ifelse.(rem.(slots .- 1 .- start .+ capacity, capacity) .< count, one(T), zero(T))
+    n = T(count)
+    row_weights = reshape(weights, 1, :)
+    draws_centered = (draws .- (draws * weights) ./ n) .* row_weights
+    grads_centered = (grads .- (grads * weights) ./ n) .* row_weights
+    draw_var = vec(sum(abs2, draws_centered; dims = 2)) ./ n
+    grad_var = vec(sum(abs2, grads_centered; dims = 2)) ./ n
+    raw_stds = clamp.(sqrt.(sqrt.(draw_var ./ grad_var)), T(1.0e-10), T(1.0e10))
+    # A coordinate without variation gives 0 / 0; the decompositions must not see the NaN, and
+    # the estimate is rejected below.
+    stds = ifelse.(isfinite.(raw_stds), raw_stds, one(T))
+    draws_scaled = draws_centered ./ stds
+    grads_scaled = grads_centered .* stds
+    # Outside the span of the draws and gradients both covariances are the identity, so the
+    # estimate there has eigenvalue 1 and the span is all that has to be resolved.
+    if full_space(la, size(draws, 1))
+        draws_projected, grads_projected = draws_scaled, grads_scaled
+    else
+        basis = span_basis(hcat(draws_scaled, grads_scaled), typeof(la.gamma))
+        draws_projected = basis' * draws_scaled
+        grads_projected = basis' * grads_scaled
+    end
+    components = axes(draws_projected, 1)
+    identity = components .== permutedims(components)
+    draw_cov = draws_projected * draws_projected' ./ la.gamma .+ identity
+    grad_cov = grads_projected * grads_projected' ./ la.gamma .+ identity
+    mean_cov = spd_mean(draw_cov, grad_cov)
+    F = svd((mean_cov .+ mean_cov') ./ 2)
+    vals, eigvecs = largest_log_eigenvalues(F.S, F.U, la.max_rank)
+    kept = (vals .> la.eigval_cutoff) .| (vals .< inv(la.eigval_cutoff))
+    vals = ifelse.(kept, clamp.(vals, T(1.0e-20), T(1.0e20)), one(T))
+    vecs = full_space(la, size(draws, 1)) ? eigvecs : basis * eigvecs
+    finite = isfinite(sum(raw_stds) + sum(vals) + sum(vecs))
+    return LowRankInverseMass(
+        select(finite, stds, previous.stds), select(finite, vecs, previous.vecs),
+        select(finite, vals, previous.vals)
+    )
+end
+
+"""
+    span_basis(data, F)
+
+Orthonormal columns spanning the columns of `data`, from the eigendecomposition of its Gram
+matrix, with zero columns for its null space (eigenvalues below `size(data, 2) * eps(F)` times
+the largest).
+"""
+function span_basis(data, F)
+    gram = data' * data
+    E = svd((gram .+ gram') ./ 2)
+    tol = size(data, 2) * eps(F) * maximum(E.S)
+    scale = ifelse.(E.S .> tol, inv.(sqrt.(E.S)), zero(E.S))
+    return data * (E.U .* reshape(scale, 1, :))
+end
+
+"""
+    largest_log_eigenvalues(vals, vecs, max_rank)
+
+The eigenvalues `vals` (in decreasing order) and eigenvectors `vecs` reduced to the
+`max_rank` with the largest `|log λ|`: the largest `a` and the smallest `max_rank - a`.
+"""
+function largest_log_eigenvalues(vals, vecs, max_rank)
+    m = length(vals)
+    max_rank >= m && return vals, vecs
+    r = max_rank
+    # λᵢ comes before λⱼ (j from the end) when log λᵢ ≥ -log λⱼ; both sequences decrease.
+    from_top = sum(ifelse.(vals[1:r] .* vals[(m - r + 1):m] .>= 1, 1, 0))
+    picks = collect(1:r)
+    picks = ifelse.(picks .<= from_top, picks, picks .+ (m - r))
+    return vals[picks], vecs[:, picks]
+end

@@ -125,6 +125,62 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test params.step_size ≈ expected_params.step_size rtol = 1.0e-10
     end
 
+    # With 12 draws in 60 dimensions the covariances are ill-conditioned, and XLA's and LAPACK's
+    # decompositions agree only to about 1e-4.
+    estimate_cases = [
+        ("full space", 5, (;), 1.0e-8),
+        ("span of the draws, max_rank = 3", 60, (; max_window = 8, max_rank = 3), 1.0e-3),
+    ]
+    @testset "compiled low-rank estimate matches the CPU: $name" for (name, d, caps, rtol) in
+        estimate_cases
+        n = 12
+        la = Walnuts.LowRankMassAdaptation(100; caps...)
+        rng = Xoshiro(4)
+        mixing = randn(rng, d, d)
+        draws = zeros(d, la.capacity)
+        grads = zeros(d, la.capacity)
+        draws[:, 1:n] = mixing * randn(rng, d, n)
+        grads[:, 1:n] = -(inv(mixing * mixing') * draws[:, 1:n]) .+ 0.1 .* randn(rng, d, n)
+        previous = Walnuts.initial_low_rank(la, ones(d), zeros(d))
+        estimate(draws, grads, slots, previous) =
+            Walnuts.estimate_low_rank(la, draws, grads, slots, 0, n, previous)
+        args = Reactant.to_rarray.((draws, grads, collect(1:la.capacity), previous))
+        compiled = (@compile estimate(args...))(args...)
+        concrete = LowRankInverseMass(Array(compiled.stds), Array(compiled.vecs), Array(compiled.vals))
+        @test dense_inverse_mass(concrete) ≈
+            dense_inverse_mass(estimate(draws, grads, collect(1:la.capacity), previous)) rtol = rtol
+    end
+
+    # The Gaussian keeps the estimates well conditioned; on the funnel, the first estimates
+    # from a few draws agree between XLA's and LAPACK's decompositions only to about 1e-4.
+    # Dual averaging's early updates multiply the rounding differences between XLA's and
+    # Julia's matrix products by about sqrt(t) / gamma per iteration, so its run is short.
+    low_rank_cases = [("Adam", :adam, 40, 1.0e-6), ("dual averaging", :dual_averaging, 8, 1.0e-5)]
+    @testset "compiled low-rank adaptation matches the CPU: $sname" for
+        (sname, method, n, rtol) in low_rank_cases
+        (_, ℓ, θ0, h) = first(targets)
+        d = length(θ0)
+        alg = WALNUTS(; uturn = :generalized)
+        adapt = WalnutsAdaptation(;
+            step_size_adaptation = method, low_rank = Walnuts.LowRankMassAdaptation(40)
+        )
+        astate = Walnuts.init(adapt, ℓ, θ0; step_size = h)
+        expected_astate, expected = Walnuts.run(chunk_draws(d, n), adapt, alg, ℓ, astate, n)
+        tune(draws, astate) = Walnuts.run(draws, adapt, alg, ℓ, astate, n)
+        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(astate))
+        new_astate, trace = (@compile tune(args...))(args...)
+        for name in (:depth, :num_grads, :leaf_failed, :min_micro_steps)
+            @test Array(getfield(trace, name)) == getfield(expected, name)
+        end
+        @test Array(trace.positions) ≈ expected.positions rtol = rtol atol = rtol
+        params = Walnuts.parameters(adapt, new_astate)
+        expected_params = Walnuts.parameters(adapt, expected_astate)
+        @test params.step_size ≈ expected_params.step_size rtol = rtol
+        inv_mass = params.inverse_mass
+        concrete = LowRankInverseMass(Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals))
+        @test dense_inverse_mass(concrete) ≈ dense_inverse_mass(expected_params.inverse_mass) rtol = rtol
+    end
+
     @testset "compiled adaptation then sampling with ReactantRNG" begin
         scales = collect(range(0.1, 10.0; length = 10))
         ℓ = EnzymeTarget(gaussian_logp(scales), 10)

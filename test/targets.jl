@@ -87,3 +87,73 @@ const CallableTarget = Union{DiagonalGaussian, CorrelatedGaussian, Funnel, Count
 LogDensityProblems.capabilities(::Type{<:CallableTarget}) = LogDensityProblems.LogDensityOrder{1}()
 LogDensityProblems.logdensity(target::CallableTarget, θ) = first(target(θ))
 LogDensityProblems.logdensity_and_gradient(target::CallableTarget, θ) = target(θ)
+
+"""
+    nutpie_window_counts(num_tune)
+
+The number of draws nutpie's low-rank mass adaptation holds after each of `num_tune` tuning
+draws with its default windows, following `GlobalStrategy::adapt` in nuts-rs.
+"""
+function nutpie_window_counts(num_tune)
+    early_end = floor(Int, 0.3 * num_tune)
+    final_window = num_tune - floor(Int, 0.15 * num_tune)
+    held, split, window = 0, 0, 80
+    return map(0:(num_tune - 1)) do draw
+        if draw < final_window
+            is_early = draw < early_end
+            if !is_early && draw == early_end
+                window = max(window, held - split)
+            end
+            switch_freq = is_early ? 10 : window
+            held += 1
+            next_window = is_early ? 10 : max(window + 1, round(Int, window * 1.5, RoundNearestTiesAway))
+            if held - split >= switch_freq && next_window + draw <= final_window
+                held -= split
+                split = held
+                is_early || (window = next_window)
+            end
+        end
+        held
+    end
+end
+
+"""
+    nutpie_low_rank(draws, grads, gamma, eigval_cutoff; max_rank=size(draws, 1))
+
+The dense inverse mass that nutpie's low-rank update (`compute_update` in nuts-rs) estimates
+from the draws and gradients in the columns of `draws` and `grads`, keeping at most
+`max_rank` of its directions, those with the largest `|log λ|`.
+"""
+function nutpie_low_rank(draws, grads, gamma, eigval_cutoff; max_rank = size(draws, 1))
+    n = size(draws, 2)
+    draws_centered = draws .- sum(draws; dims = 2) ./ n
+    grads_centered = grads .- sum(grads; dims = 2) ./ n
+    stds = clamp.(
+        (vec(sum(abs2, draws_centered; dims = 2)) ./ vec(sum(abs2, grads_centered; dims = 2))) .^
+            (1 / 4), 1.0e-10, 1.0e10
+    )
+    draws_scaled = draws_centered ./ stds
+    grads_scaled = grads_centered .* stds
+    basis = Matrix(qr(hcat(svd(draws_scaled).U, svd(grads_scaled).U)).Q)
+    draw_cov = Symmetric((basis' * draws_scaled) * (basis' * draws_scaled)' ./ gamma + I)
+    grad_cov = Symmetric((basis' * grads_scaled) * (basis' * grads_scaled)' ./ gamma + I)
+    grad_half = sqrt(grad_cov)
+    grad_inv_half = inv(grad_half)
+    mean_cov = Symmetric(grad_inv_half * sqrt(Symmetric(grad_half * draw_cov * grad_half)) * grad_inv_half)
+    F = eigen(mean_cov)
+    kept = findall((F.values .> eigval_cutoff) .| (F.values .< 1 / eigval_cutoff))
+    kept = kept[sortperm(abs.(log.(F.values[kept])); rev = true)][1:min(end, max_rank)]
+    vecs = basis * F.vectors[:, kept]
+    D = Diagonal(stds)
+    return D * (I + vecs * Diagonal(clamp.(F.values[kept], 1.0e-20, 1.0e20) .- 1) * vecs') * D
+end
+
+"""
+    dense_inverse_mass(inv_mass)
+
+The dense matrix of a `LowRankInverseMass`.
+"""
+function dense_inverse_mass(inv_mass)
+    D = Diagonal(inv_mass.stds)
+    return D * (I + inv_mass.vecs * Diagonal(inv_mass.vals .- 1) * inv_mass.vecs') * D
+end

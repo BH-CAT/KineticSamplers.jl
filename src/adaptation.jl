@@ -38,7 +38,7 @@ Base.copy(moments::DiscountedMoments) =
 """
     WalnutsAdaptation(; target_accept=0.8, step_size_adaptation=:adam, learning_rate=0.05,
                       beta=(0.8, 0.9), epsilon=1e-4, learning_rate_decay=0.5,
-                      mass_init_count=4.0, max_macro_steps_target=15.0,
+                      mass_init_count=4.0, low_rank=nothing, max_macro_steps_target=15.0,
                       adapt_mass=true, adapt_min_micro_steps=true, min_micro_steps=1,
                       divergence_threshold=nothing)
 
@@ -54,7 +54,8 @@ Adaptation of [`WalnutsParameters`](@ref). The defaults follow walnutpie:
 - when `adapt_mass`, the diagonal inverse mass `sqrt(var(θ) / var(∇log p))` from discounted
   moments of the draws and their gradients, where the initial mass counts as
   `mass_init_count` observations and the discount at iteration `t` (from 0) is
-  `1 - 1 / (mass_init_count + t)`;
+  `1 - 1 / (mass_init_count + t)`. With a [`LowRankMassAdaptation`](@ref) as `low_rank`, a
+  [`LowRankInverseMass`](@ref) estimated from windows of draws and gradients instead;
 - when `adapt_min_micro_steps`, the micro steps per macro step: the mean trajectory size
   divided by `max_macro_steps_target`, rounded, and at least `min_micro_steps`.
 
@@ -67,7 +68,7 @@ moves a chain started far from the posterior quickly; follow it with
 Run it with [`Walnuts.init`](@ref), [`Walnuts.step`](@ref) or [`Walnuts.run`](@ref), and read
 the result with [`Walnuts.parameters`](@ref).
 """
-struct WalnutsAdaptation{T}
+struct WalnutsAdaptation{T, L}
     target_accept::T
     step_size_adaptation::Symbol
     learning_rate::T
@@ -75,16 +76,17 @@ struct WalnutsAdaptation{T}
     epsilon::T
     learning_rate_decay::T
     mass_init_count::T
+    low_rank::L
     max_macro_steps_target::T
     adapt_mass::Bool
     adapt_min_micro_steps::Bool
     min_micro_steps::Int
     divergence_threshold::Union{Nothing, T}
-    function WalnutsAdaptation{T}(
+    function WalnutsAdaptation{T, L}(
             target_accept, step_size_adaptation, learning_rate, beta, epsilon,
-            learning_rate_decay, mass_init_count, max_macro_steps_target,
+            learning_rate_decay, mass_init_count, low_rank, max_macro_steps_target,
             adapt_mass, adapt_min_micro_steps, min_micro_steps, divergence_threshold
-        ) where {T}
+        ) where {T, L}
         0 < target_accept < 1 ||
             throw(ArgumentError("target_accept must be in (0, 1), got $target_accept"))
         step_size_adaptation in (:adam, :dual_averaging) || throw(
@@ -98,6 +100,8 @@ struct WalnutsAdaptation{T}
                 "mass_init_count must be finite and positive, got $mass_init_count"
             )
         )
+        isnothing(low_rank) || adapt_mass ||
+            throw(ArgumentError("low_rank needs adapt_mass = true"))
         isfinite(max_macro_steps_target) && max_macro_steps_target > 0 || throw(
             ArgumentError(
                 "max_macro_steps_target must be finite and positive, got $max_macro_steps_target"
@@ -110,9 +114,9 @@ struct WalnutsAdaptation{T}
                 "divergence_threshold must be positive or nothing, got $divergence_threshold"
             )
         )
-        return new{T}(
+        return new{T, L}(
             target_accept, step_size_adaptation, learning_rate, beta, epsilon,
-            learning_rate_decay, mass_init_count, max_macro_steps_target,
+            learning_rate_decay, mass_init_count, low_rank, max_macro_steps_target,
             adapt_mass, adapt_min_micro_steps, min_micro_steps, divergence_threshold
         )
     end
@@ -120,7 +124,7 @@ end
 
 function WalnutsAdaptation(
         target_accept, step_size_adaptation, learning_rate, beta, epsilon,
-        learning_rate_decay, mass_init_count, max_macro_steps_target, adapt_mass,
+        learning_rate_decay, mass_init_count, low_rank, max_macro_steps_target, adapt_mass,
         adapt_min_micro_steps, min_micro_steps, divergence_threshold
     )
     T = float(
@@ -131,9 +135,9 @@ function WalnutsAdaptation(
             typeof(something(divergence_threshold, target_accept))
         )
     )
-    return WalnutsAdaptation{T}(
+    return WalnutsAdaptation{T, typeof(low_rank)}(
         target_accept, step_size_adaptation, learning_rate, beta, epsilon,
-        learning_rate_decay, mass_init_count, max_macro_steps_target, adapt_mass,
+        learning_rate_decay, mass_init_count, low_rank, max_macro_steps_target, adapt_mass,
         adapt_min_micro_steps, min_micro_steps, divergence_threshold
     )
 end
@@ -141,11 +145,11 @@ end
 WalnutsAdaptation(;
     target_accept = 0.8, step_size_adaptation = :adam, learning_rate = 0.05,
     beta = (0.8, 0.9), epsilon = 1.0e-4, learning_rate_decay = 0.5, mass_init_count = 4.0,
-    max_macro_steps_target = 15.0, adapt_mass = true, adapt_min_micro_steps = true,
-    min_micro_steps = 1, divergence_threshold = nothing
+    low_rank = nothing, max_macro_steps_target = 15.0, adapt_mass = true,
+    adapt_min_micro_steps = true, min_micro_steps = 1, divergence_threshold = nothing
 ) = WalnutsAdaptation(
     target_accept, step_size_adaptation, learning_rate, beta, epsilon,
-    learning_rate_decay, mass_init_count, max_macro_steps_target, adapt_mass,
+    learning_rate_decay, mass_init_count, low_rank, max_macro_steps_target, adapt_mass,
     adapt_min_micro_steps, min_micro_steps, divergence_threshold
 )
 
@@ -167,8 +171,8 @@ Base.copy(ms::DiagonalMassState) =
 
 State of a [`WalnutsAdaptation`](@ref): the current position (field `state`, a
 [`WalnutsState`](@ref)), the step-size adapter (`step_size`), the mass estimate (`mass`, a
-[`DiagonalMassState`](@ref)), the running total and count of trajectory sizes, and the number
-of iterations.
+[`DiagonalMassState`](@ref) or [`LowRankMassState`](@ref)), the running total and count of
+trajectory sizes, and the number of iterations.
 """
 struct WalnutsAdaptationState{S <: WalnutsState, A, M, T, I}
     state::S
@@ -247,14 +251,17 @@ fresh_dual_averaging(adapt::WalnutsAdaptation, step_size) =
 
 function fresh_adaptation(adapt::WalnutsAdaptation, state, step_size, inverse_mass)
     T = typeof(adapt.target_accept)
-    mass = fresh_mass(adapt, state.θ, inverse_mass)
+    mass = fresh_mass(something(adapt.low_rank, adapt), state.θ, inverse_mass)
     return WalnutsAdaptationState(state, step_size, mass, T(2), T(1), 0)
 end
 
-fresh_mass(adapt::WalnutsAdaptation, θ, inverse_mass) = DiagonalMassState(
-    discounted_moments(adapt.mass_init_count, zero(inverse_mass), inverse_mass),
-    discounted_moments(adapt.mass_init_count, zero(inverse_mass), inv.(inverse_mass))
-)
+function fresh_mass(adapt::WalnutsAdaptation, θ, inverse_mass)
+    diagonal = mass_diagonal(inverse_mass)
+    return DiagonalMassState(
+        discounted_moments(adapt.mass_init_count, zero(diagonal), diagonal),
+        discounted_moments(adapt.mass_init_count, zero(diagonal), inv.(diagonal))
+    )
+end
 
 function observe_mass(adapt::WalnutsAdaptation, ms::DiagonalMassState, iteration, θ, grad)
     discount = 1 - 1 / (adapt.mass_init_count + iteration)
@@ -265,6 +272,8 @@ end
 
 current_inverse_mass(astate::WalnutsAdaptationState{<:Any, <:Any, <:DiagonalMassState}) =
     sqrt.(variance(astate.mass.draw_moments) ./ variance(astate.mass.score_moments))
+current_inverse_mass(astate::WalnutsAdaptationState{<:Any, <:Any, <:LowRankMassState}) =
+    astate.mass.inverse_mass
 
 step_size(astate::WalnutsAdaptationState) = step_size(astate.step_size)
 
@@ -277,9 +286,7 @@ step_size(astate::WalnutsAdaptationState) = step_size(astate.step_size)
 function min_micro_steps(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState)
     adapt.adapt_min_micro_steps || return adapt.min_micro_steps
     x = astate.trajectory_size_total / astate.trajectory_count / adapt.max_macro_steps_target
-    whole = floor(x)
-    rounded = whole + ifelse(x - whole >= 0.5, one(whole), zero(whole))
-    return max(adapt.min_micro_steps, unsafe_trunc(Int, rounded))
+    return max(adapt.min_micro_steps, unsafe_trunc(Int, round_half_up(x)))
 end
 
 """
@@ -325,7 +332,9 @@ function step(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate::WalnutsA
     step_size_state = after_transition(astate.step_size, kernel_out, info)
     mass = astate.mass
     if adapt.adapt_mass
-        mass = observe_mass(adapt, mass, astate.iteration, state.θ, state.grad)
+        mass = observe_mass(
+            something(adapt.low_rank, adapt), mass, astate.iteration, state.θ, state.grad
+        )
     end
     trajectory_size_total = astate.trajectory_size_total + info.trajectory_size
     astate = WalnutsAdaptationState(
@@ -367,13 +376,14 @@ end
     Walnuts.converged(adapt::WalnutsAdaptation, astates; step_size_tol=0.1, mass_tol=1.0)
 
 Whether chains' adaptations agree, as in walnutpie: every chain's step size is within relative
-distance `step_size_tol` of the geometric mean step size, and every chain's diagonal mass is
-within relative L2 distance `mass_tol` of the elementwise geometric mean mass.
+distance `step_size_tol` of the geometric mean step size, and every chain's diagonal mass (the
+inverse of the diagonal of its inverse mass) is within relative L2 distance `mass_tol` of the
+elementwise geometric mean mass.
 """
 function converged(adapt::WalnutsAdaptation, astates; step_size_tol = 0.1, mass_tol = 1.0)
     params = [parameters(adapt, a) for a in astates]
     log_steps = [log(p.step_size) for p in params]
-    log_masses = [-log.(Array(p.inverse_mass)) for p in params]
+    log_masses = [-log.(Array(mass_diagonal(p.inverse_mass))) for p in params]
     mean_step = exp(sum(log_steps) / length(log_steps))
     mean_mass = exp.(sum(log_masses) ./ length(log_masses))
     step_diff = maximum(abs(exp(s) - mean_step) / mean_step for s in log_steps)
