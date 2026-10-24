@@ -207,14 +207,24 @@ function observe_mass(la::LowRankMassAdaptation, ms::LowRankMassState, draw, θ,
 end
 
 """
+    symmetric_svd(A)
+
+The singular value decomposition of the symmetric part of `A`, which removes roundoff
+asymmetry. On the CPU it uses LAPACK's QR iteration, which converges on ill-conditioned inputs
+where the default divide-and-conquer algorithm can fail.
+"""
+symmetric_svd(A) = svd_robust((A .+ A') ./ 2)
+
+svd_robust(A::StridedMatrix{<:LinearAlgebra.BlasFloat}) = svd(A; alg = LinearAlgebra.QRIteration())
+svd_robust(A) = svd(A)
+
+"""
     symmetric_power(A, p)
 
-`A^p` for a symmetric positive definite `A`, from the singular value decomposition of its
-symmetric part. Symmetrizing removes roundoff asymmetry, on which LAPACK's divide-and-conquer
-SVD can fail to converge when `A` is ill-conditioned.
+`A^p` for a symmetric positive definite `A`, from [`symmetric_svd`](@ref).
 """
 function symmetric_power(A, p)
-    F = svd((A .+ A') ./ 2)
+    F = symmetric_svd(A)
     return (F.U .* reshape(F.S .^ p, 1, :)) * F.U'
 end
 
@@ -267,7 +277,7 @@ function estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start
     draw_cov = draws_projected * draws_projected' ./ la.gamma .+ identity
     grad_cov = grads_projected * grads_projected' ./ la.gamma .+ identity
     mean_cov = spd_mean(draw_cov, grad_cov)
-    F = svd((mean_cov .+ mean_cov') ./ 2)
+    F = symmetric_svd(mean_cov)
     vals, eigvecs = largest_log_eigenvalues(F.S, F.U, la.max_rank)
     kept = (vals .> la.eigval_cutoff) .| (vals .< inv(la.eigval_cutoff))
     vals = ifelse.(kept, clamp.(vals, T(1.0e-20), T(1.0e20)), one(T))
@@ -288,7 +298,7 @@ the largest).
 """
 function span_basis(data, F)
     gram = data' * data
-    E = svd((gram .+ gram') ./ 2)
+    E = symmetric_svd(gram)
     tol = size(data, 2) * eps(F) * maximum(E.S)
     scale = ifelse.(E.S .> tol, inv.(sqrt.(E.S)), zero(E.S))
     return data * (E.U .* reshape(scale, 1, :))

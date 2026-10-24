@@ -1,7 +1,7 @@
 module Walnuts
 
 using GPUArraysCore: @allowscalar
-using LinearAlgebra: dot, norm, svd
+using LinearAlgebra: LinearAlgebra, dot, norm, svd
 using LogDensityProblems: LogDensityOrder, capabilities, dimension, logdensity_and_gradient
 using Optimisers: Optimisers
 using Random: AbstractRNG, randn!
