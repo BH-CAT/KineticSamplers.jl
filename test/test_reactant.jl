@@ -33,7 +33,7 @@ tagged_logp(θ) = -0.5 * sum(abs2, θ) + 1.0e-3 * sum(sin, θ)
 
 chunk_draws(d, n) = ScriptedDraws(
     randn(Xoshiro(1), d, n), rand(Xoshiro(2), Bool, 12n),
-    rand(Xoshiro(3), 1200n)
+    rand(Xoshiro(3), 2400n)
 )
 
 traced(x) = Reactant.to_rarray(x; track_numbers = Number)
@@ -46,18 +46,24 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         ),
         ("funnel", EnzymeTarget(funnel_logp, 10), vcat(-1.0, fill(0.2, 9)), 1.0),
     ]
+    # Longer orbits with more micro steps accumulate more rounding between XLA and Julia.
     configs = [
-        ("defaults", WALNUTS(), 1),
-        ("max_depth = 3", WALNUTS(; max_depth = 3), 1),
-        ("min_micro_steps = 2", WALNUTS(), 2),
+        ("defaults", WALNUTS(), 1, 1.0e-12),
+        ("max_depth = 3", WALNUTS(; max_depth = 3), 1, 1.0e-12),
+        ("min_micro_steps = 2", WALNUTS(), 2, 1.0e-12),
         (
             "max_error = 0.05, max_step_halvings = 2",
-            WALNUTS(; max_error = 0.05, max_step_halvings = 2), 1,
+            WALNUTS(; max_error = 0.05, max_step_halvings = 2), 1, 1.0e-12,
         ),
-        ("generalized U-turn", WALNUTS(; uturn = :generalized), 1),
+        ("generalized U-turn", WALNUTS(; uturn = :generalized), 1, 1.0e-12),
+        (
+            "randomized step selection, min_depth = 2",
+            WALNUTS(; step_selection = :randomized, uturn = :generalized, min_depth = 2), 1,
+            1.0e-6,
+        ),
     ]
     @testset "compiled run matches the CPU: $tname, $cname" for (tname, ℓ, θ0, h) in targets,
-            (cname, alg, m0) in configs
+            (cname, alg, m0, rtol) in configs
         n = 30
         d = length(θ0)
         params = WalnutsParameters(h, ones(d); min_micro_steps = m0)
@@ -73,9 +79,9 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         for name in (:depth, :trajectory_size, :num_macro_steps, :num_grads, :leaf_failed)
             @test Array(getfield(trace, name)) == getfield(expected, name)
         end
-        @test Array(trace.accept_stat) ≈ expected.accept_stat rtol = 1.0e-9
-        @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-12 atol = 1.0e-12
-        @test Array(new_state.θ) ≈ expected_state.θ rtol = 1.0e-12 atol = 1.0e-12
+        @test Array(trace.accept_stat) ≈ expected.accept_stat rtol = max(rtol, 1.0e-9) atol = rtol
+        @test Array(trace.positions) ≈ expected.positions rtol = rtol atol = rtol
+        @test Array(new_state.θ) ≈ expected_state.θ rtol = rtol atol = rtol
         @test Array(args[1].used) == draws_cpu.used
         @test Walnuts.check_draws(args[1]) === args[1]
         @test Array(args[3].θ) == θ_in

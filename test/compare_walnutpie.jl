@@ -148,7 +148,7 @@ end
         driver = build_walnutpie_driver(walnutpie_include; eigen_include)
         cfg = (;
             max_depth = 8, max_step_halvings = 5, min_micro_steps = 1, max_error = 0.5,
-            uturn = :endpoint,
+            uturn = :endpoint, min_depth = 0, step_selection = :deterministic,
         )
         problems = [
             (

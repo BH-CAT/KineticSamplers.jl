@@ -22,7 +22,10 @@ function reference_chain(
 end
 
 function kernel_chain(draws, target, inv_mass, h, cfg, θ, num_transitions, adapter)
-    alg = WALNUTS(cfg.max_error, cfg.max_step_halvings, cfg.max_depth, cfg.uturn)
+    alg = WALNUTS(
+        cfg.max_error, cfg.max_step_halvings, cfg.max_depth, cfg.uturn, cfg.min_depth,
+        cfg.step_selection
+    )
     counting = CountingTarget(target)
     state = Walnuts.init(alg, counting, θ)
     return map(1:num_transitions) do _
@@ -38,14 +41,14 @@ end
 
 config(;
     max_error = 0.5, max_step_halvings = 5, max_depth = 10, min_micro_steps = 1,
-    uturn = :endpoint
-) = (; max_error, max_step_halvings, max_depth, min_micro_steps, uturn)
+    uturn = :endpoint, min_depth = 0, step_selection = :deterministic
+) = (; max_error, max_step_halvings, max_depth, min_micro_steps, uturn, min_depth, step_selection)
 
 scripted_draws(seed, d, num_transitions, cfg) =
     ScriptedDraws(
     randn(Xoshiro(seed), d, num_transitions),
     rand(Xoshiro(seed + 1), Bool, num_transitions * cfg.max_depth),
-    rand(Xoshiro(seed + 2), num_transitions * (2^cfg.max_depth + cfg.max_depth))
+    rand(Xoshiro(seed + 2), num_transitions * (2 * 2^cfg.max_depth + cfg.max_depth))
 )
 
 @testset "iterative kernel" begin
@@ -60,6 +63,12 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test alg.uturn === :endpoint
         @test WALNUTS(; uturn = :generalized).uturn === :generalized
         @test_throws "uturn must be :endpoint or :generalized" WALNUTS(; uturn = :stan)
+        @test alg.min_depth == 0
+        @test_throws "min_depth must be between 0 and max_depth" WALNUTS(; min_depth = 11)
+        @test alg.step_selection === :deterministic
+        @test_throws "step_selection must be :deterministic or :randomized" WALNUTS(;
+            step_selection = :r2p
+        )
         params = WalnutsParameters(0.3, ones(2))
         @test (params.step_size, params.inverse_mass, params.min_micro_steps) == (0.3, ones(2), 1)
         @test_throws "step_size must be finite and positive" WalnutsParameters(0.0, ones(2))
@@ -87,6 +96,13 @@ scripted_draws(seed, d, num_transitions, cfg) =
         ("generalized U-turn", config(; uturn = :generalized)),
         ("generalized U-turn, max_depth = 3", config(; uturn = :generalized, max_depth = 3)),
         ("generalized U-turn, max_error = 0.05", config(; uturn = :generalized, max_error = 0.05)),
+        ("min_depth = 3", config(; min_depth = 3)),
+        ("generalized U-turn, min_depth = 2", config(; uturn = :generalized, min_depth = 2)),
+        ("randomized", config(; step_selection = :randomized)),
+        (
+            "randomized, generalized U-turn, min_depth = 2, max_error = 0.05",
+            config(; step_selection = :randomized, uturn = :generalized, min_depth = 2, max_error = 0.05),
+        ),
     ]
     targets = [
         ("Gaussian", DiagonalGaussian(collect(range(1.0, 10.0; length = 5))), fill(0.5, 5), 0.8),

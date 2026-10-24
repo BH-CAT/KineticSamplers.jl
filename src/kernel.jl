@@ -1,5 +1,6 @@
 """
-    WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10, uturn=:endpoint)
+    WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10, uturn=:endpoint, min_depth=0,
+            step_selection=:deterministic)
 
 The WALNUTS sampler (within-orbit adaptive leapfrog no-U-turn sampler) with these settings,
 which are fixed in a compiled sampling loop:
@@ -10,7 +11,15 @@ which are fixed in a compiled sampling loop:
 - `max_depth`: largest number of trajectory doublings;
 - `uturn`: the no-U-turn criterion, `:endpoint` (walnutpie's: the momentum at either end points
   against the end-to-end displacement) or `:generalized` (Stan's: the momentum at either end
-  points against the summed momenta, checked also across the boundary of each merge).
+  points against the summed momenta, checked also across the boundary of each merge);
+- `min_depth`: the U-turn criterion is not checked for subtrees of depth `min_depth` or less,
+  so every orbit that does not fail spans at least `2^min_depth` macro steps;
+- `step_selection`: how a macro step picks its micro steps. `:deterministic` (walnutpie's, the
+  paper's WALNUTS-D) takes the smallest count within `max_error` and ends the orbit unless the
+  same count would be chosen backward from the end. `:randomized` (the paper's WALNUTS-R2P)
+  takes that count with probability 2/3 or twice it with probability 1/3, and weights each
+  point by the ratio of the backward to the forward probabilities of the counts on its path;
+  the orbit ends only where that ratio is 0.
 
 The step size, inverse mass and micro steps per macro step are [`WalnutsParameters`](@ref),
 which [`WalnutsAdaptation`](@ref) tunes. Sample with [`Walnuts.init`](@ref),
@@ -21,7 +30,11 @@ struct WALNUTS{T}
     max_step_halvings::Int
     max_depth::Int
     uturn::Symbol
-    function WALNUTS{T}(max_error, max_step_halvings, max_depth, uturn) where {T}
+    min_depth::Int
+    step_selection::Symbol
+    function WALNUTS{T}(
+            max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection
+        ) where {T}
         isfinite(max_error) && max_error > 0 ||
             throw(ArgumentError("max_error must be finite and positive, got $max_error"))
         max_step_halvings >= 1 ||
@@ -29,15 +42,29 @@ struct WALNUTS{T}
         max_depth >= 1 || throw(ArgumentError("max_depth must be at least 1, got $max_depth"))
         uturn in (:endpoint, :generalized) ||
             throw(ArgumentError("uturn must be :endpoint or :generalized, got $(repr(uturn))"))
-        return new{T}(max_error, max_step_halvings, max_depth, uturn)
+        0 <= min_depth <= max_depth || throw(
+            ArgumentError("min_depth must be between 0 and max_depth = $max_depth, got $min_depth")
+        )
+        step_selection in (:deterministic, :randomized) || throw(
+            ArgumentError(
+                "step_selection must be :deterministic or :randomized, got $(repr(step_selection))"
+            )
+        )
+        return new{T}(max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection)
     end
 end
 
-WALNUTS(max_error, max_step_halvings, max_depth, uturn = :endpoint) =
-    WALNUTS{typeof(max_error)}(max_error, max_step_halvings, max_depth, uturn)
+WALNUTS(
+    max_error, max_step_halvings, max_depth, uturn = :endpoint, min_depth = 0,
+    step_selection = :deterministic
+) = WALNUTS{typeof(max_error)}(
+    max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection
+)
 
-WALNUTS(; max_error = 0.5, max_step_halvings = 5, max_depth = 10, uturn = :endpoint) =
-    WALNUTS(max_error, max_step_halvings, max_depth, uturn)
+WALNUTS(;
+    max_error = 0.5, max_step_halvings = 5, max_depth = 10, uturn = :endpoint, min_depth = 0,
+    step_selection = :deterministic
+) = WALNUTS(max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection)
 
 """
     WalnutsParameters(step_size, inverse_mass; min_micro_steps=1)
@@ -240,6 +267,105 @@ function macro_step(
 end
 
 """
+    micro_probability(count, smallest, max_num_steps)
+
+The probability that a randomized macro step uses `count` micro steps when `smallest` is the
+smallest count within the energy tolerance: 2/3 for `smallest` and 1/3 for `2 * smallest`, or 1
+for `smallest` when `2 * smallest` exceeds `max_num_steps`. A `smallest` of 0 stands for a
+count larger than `count`.
+"""
+function micro_probability(count, smallest, max_num_steps)
+    two_point = 2 * smallest <= max_num_steps
+    return ifelse(
+        (count == smallest) & (smallest > 0), ifelse(two_point, 2 / 3, 1.0),
+        ifelse((count == 2 * smallest) & (smallest > 0), 1 / 3, 0.0)
+    )
+end
+
+"""
+    macro_step_randomized(ℓ, inv_mass, h, forward, max_error, min_micro_steps,
+                          max_step_halvings, θ, ρ, grad, logp_pos, logp, u)
+
+A randomized macro step (WALNUTS-R2P). Finds the smallest count `min_micro_steps * 2^k`
+within `max_error` (the forward count), uses twice that count instead when `u < 1/3` and it
+is at most `min_micro_steps * 2^(max_step_halvings - 1)`, and finds the smallest count within
+`max_error` integrating backward from the end with negated momentum (the backward count).
+
+Returns `(ok, θ, ρ, grad, logp_pos, logp, α, num_grads, log_ratio)`, where `log_ratio` is the
+log of the backward over the forward probability of the count used (see
+[`micro_probability`](@ref)), and `ok` is false if no forward count passed or that
+probability ratio is 0. `α` is the acceptance statistic of the first attempt.
+"""
+function macro_step_randomized(
+        ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ, ρ, grad,
+        logp_pos, logp, u
+    )
+    signed_h = ifelse(forward, h, -h)
+    max_num_steps = min_micro_steps * 2^(max_step_halvings - 1)
+    num_grads = traced(0)
+    α = traced(zero(logp))
+
+    num_steps = traced(copy(min_micro_steps))
+    found = traced(false)
+    θ_end, ρ_end, grad_end = copy(θ), copy(ρ), copy(grad)
+    logp_pos_end, logp_end = copy(logp_pos), copy(logp)
+    @trace track_numbers = false while !found & (num_steps <= max_num_steps)
+        θ_try, ρ_try, grad_try, logp_pos_try = leapfrog(
+            ℓ, inv_mass, signed_h * (min_micro_steps / num_steps), num_steps, θ, ρ, grad,
+            logp_pos
+        )
+        num_grads += num_steps
+        logp_try = logp_pos_try + logp_momentum(ρ_try, inv_mass)
+        energy_error = abs(logp - logp_try)
+        α_try = exp(-energy_error)
+        α = ifelse(
+            num_steps == min_micro_steps, ifelse(isfinite(α_try), α_try, zero(α_try)), α
+        )
+        found = energy_error <= max_error
+        θ_end = select(found, θ_try, θ_end)
+        ρ_end = select(found, ρ_try, ρ_end)
+        grad_end = select(found, grad_try, grad_end)
+        logp_pos_end = ifelse(found, logp_pos_try, logp_pos_end)
+        logp_end = ifelse(found, logp_try, logp_end)
+        num_steps = ifelse(found, num_steps, 2 * num_steps)
+    end
+    smallest_forward = ifelse(found, num_steps, 0)
+
+    refine = found & (u < 1 / 3) & (2 * smallest_forward <= max_num_steps)
+    count = ifelse(refine, 2 * smallest_forward, smallest_forward)
+    count_within = traced(true)
+    @trace track_numbers = false if refine
+        θ_end, ρ_end, grad_end, logp_pos_end = leapfrog(
+            ℓ, inv_mass, signed_h * (min_micro_steps / count), count, θ, ρ, grad, logp_pos
+        )
+        num_grads += count
+        logp_end = logp_pos_end + logp_momentum(ρ_end, inv_mass)
+        count_within = abs(logp - logp_end) <= max_error
+    end
+
+    # Integrating `count` steps backward retraces the forward steps, so whether `count` is
+    # within tolerance backward is known; only coarser counts are integrated.
+    back_steps = traced(copy(min_micro_steps))
+    back_found = traced(false)
+    @trace track_numbers = false while found & !back_found & (back_steps < count)
+        _, ρ_back, _, logp_pos_back = leapfrog(
+            ℓ, inv_mass, signed_h * (min_micro_steps / back_steps), back_steps, θ_end,
+            -ρ_end, grad_end, logp_pos_end
+        )
+        num_grads += back_steps
+        back_found = abs(logp_end - (logp_pos_back + logp_momentum(ρ_back, inv_mass))) <= max_error
+        back_steps = ifelse(back_found, back_steps, 2 * back_steps)
+    end
+    smallest_backward = ifelse(back_found, back_steps, ifelse(count_within, count, 0))
+
+    p_forward = micro_probability(count, smallest_forward, max_num_steps)
+    p_backward = micro_probability(count, smallest_backward, max_num_steps)
+    ok = found & (p_backward > 0)
+    log_ratio = ifelse(ok, log(p_backward) - log(p_forward), zero(logp))
+    return ok, θ_end, ρ_end, grad_end, logp_pos_end, logp_end, α, num_grads, log_ratio
+end
+
+"""
     transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state, adapter;
                divergence_threshold=nothing)
 
@@ -271,6 +397,7 @@ function transition(
     T = typeof(logp0)
     (; max_error, max_step_halvings, max_depth) = alg
     generalized = alg.uturn === :generalized
+    randomized = alg.step_selection === :randomized && isnothing(divergence_threshold)
 
     # The trajectory's backward and forward ends. The end being extended moves with each leaf.
     θ_bk, ρ_bk, grad_bk = copy(θ0), copy(ρ0), copy(grad0)
@@ -280,6 +407,8 @@ function transition(
     θ_select, grad_select = copy(θ0), copy(grad0)
     logp_pos_select, logp_total = copy(logp_pos0), copy(logp0)
     ρ_sum_total = copy(ρ0)
+    # Log of the product of backward-to-forward count probabilities from the start to each end.
+    log_ratio_bk, log_ratio_fw = traced(zero(T)), traced(zero(T))
     # The momentum at the end of the trajectory that the subtree being built extends.
     ρ_join = copy(ρ0)
     adapter = copy(adapter)
@@ -308,14 +437,27 @@ function transition(
         @trace track_numbers = false if leaf == 0
             forward = draw_direction(draws)
         end
-        ok, θ_new, ρ_new, grad_new, logp_pos_new, logp_new, α, n =
-            macro_step(
-            ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
-            select(forward, θ_fw, θ_bk),
-            select(forward, ρ_fw, ρ_bk), select(forward, grad_fw, grad_bk),
-            ifelse(forward, logp_pos_fw, logp_pos_bk),
-            ifelse(forward, logp_fw, logp_bk), divergence_threshold
+        start = (
+            select(forward, θ_fw, θ_bk), select(forward, ρ_fw, ρ_bk),
+            select(forward, grad_fw, grad_bk), ifelse(forward, logp_pos_fw, logp_pos_bk),
+            ifelse(forward, logp_fw, logp_bk),
         )
+        if randomized
+            ok, θ_new, ρ_new, grad_new, logp_pos_new, logp_new, α, n, log_ratio =
+                macro_step_randomized(
+                ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
+                start..., draw_uniform(draws, T)
+            )
+            log_ratio_new = ifelse(forward, log_ratio_fw, log_ratio_bk) + log_ratio
+            weight_new = logp_new + log_ratio_new
+        else
+            ok, θ_new, ρ_new, grad_new, logp_pos_new, logp_new, α, n = macro_step(
+                ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
+                start..., divergence_threshold
+            )
+            log_ratio_new = zero(T)
+            weight_new = logp_new
+        end
         ρ_join = select(leaf == 0, select(forward, ρ_fw, ρ_bk), ρ_join)
         adapter = update(adapter, α)
         num_macro_steps += 1
@@ -327,7 +469,7 @@ function transition(
         θ_old, ρ_old = copy(θ_new), copy(ρ_new)
         ρ_sum_sub = copy(ρ_new)
         θ_sub_select, grad_sub_select = copy(θ_new), copy(grad_new)
-        logp_pos_sub_select, logp_sub = copy(logp_pos_new), copy(logp_new)
+        logp_pos_sub_select, logp_sub = copy(logp_pos_new), copy(weight_new)
         turned = traced(false)
         level = traced(0)
         width = traced(2)
@@ -337,7 +479,8 @@ function transition(
             θ_left_old = stack_θ_old[:, k]
             ρ_left_old = stack_ρ_old[:, k]
             ρ_left_sum = stack_ρ_sum[:, k]
-            turned = if generalized
+            # A merge that makes a subtree of depth k is checked when k > min_depth.
+            turned = (k > alg.min_depth) & if generalized
                 generalized_uturn(
                     inv_mass, ρ_left_old, stack_ρ_end[:, k], ρ_left_sum, ρ_old, ρ_new, ρ_sum_sub
                 )
@@ -379,7 +522,7 @@ function transition(
         @allowscalar stack_logp[k] = logp_sub
         leaf = ifelse(push_left, leaf + 1, leaf)
 
-        span_turned = if generalized
+        span_turned = (depth + 1 > alg.min_depth) & if generalized
             generalized_uturn(
                 inv_mass, select(forward, ρ_bk, ρ_fw), ρ_join, ρ_sum_total, ρ_old, ρ_new,
                 ρ_sum_sub
@@ -406,11 +549,13 @@ function transition(
         grad_fw = select(forward, grad_new, grad_fw)
         logp_pos_fw = ifelse(forward, logp_pos_new, logp_pos_fw)
         logp_fw = ifelse(forward, logp_new, logp_fw)
+        log_ratio_fw = ifelse(forward, log_ratio_new, log_ratio_fw)
         θ_bk = select(forward, θ_bk, θ_new)
         ρ_bk = select(forward, ρ_bk, ρ_new)
         grad_bk = select(forward, grad_bk, grad_new)
         logp_pos_bk = ifelse(forward, logp_pos_bk, logp_pos_new)
         logp_bk = ifelse(forward, logp_bk, logp_new)
+        log_ratio_bk = ifelse(forward, log_ratio_bk, log_ratio_new)
         depth = ifelse(complete, depth + 1, depth)
         subtree_size = ifelse(complete, 2 * subtree_size, subtree_size)
         leaf = ifelse(complete, 0, leaf)
