@@ -63,6 +63,19 @@ position_step(inv_mass::LowRankInverseMass, step, ρ) = step .* velocity(inv_mas
 logp_momentum(ρ, inv_mass::AbstractVector) = -0.5 * sum(inv_mass .* ρ .^ 2)
 logp_momentum(ρ, inv_mass::LowRankInverseMass) = -0.5 * dot(ρ, velocity(inv_mass, ρ))
 
+# With the velocity `v = Σ ρ` already known; the diagonal form keeps its own arithmetic.
+logp_momentum(ρ, v, inv_mass::AbstractVector) = logp_momentum(ρ, inv_mass)
+logp_momentum(ρ, v, inv_mass::LowRankInverseMass) = -0.5 * dot(ρ, v)
+
+"""
+    momentum_dot(inv_mass, ρ, v, x)
+
+`ρ ⋅ Σ x` for the momentum `ρ` with velocity `v = Σ ρ`: `v ⋅ x` for a low-rank inverse mass,
+which needs no product with `Σ`, and in the diagonal form's own arithmetic otherwise.
+"""
+momentum_dot(inv_mass::AbstractVector, ρ, v, x) = dot(ρ, inv_mass .* x)
+momentum_dot(inv_mass::LowRankInverseMass, ρ, v, x) = dot(v, x)
+
 """
     momentum(inv_mass, z)
 
