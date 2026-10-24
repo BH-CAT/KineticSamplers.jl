@@ -4,7 +4,8 @@
                          desired_energy_var=5e-4, warmup_steps=2.0,
                          trajectory_factor=nothing,
                          window_fraction=0.15, final_fraction=0.15,
-                         mass=nothing, step_size=DualAveraging())
+                         mass=nothing, step_size=DualAveraging(),
+                         restart_step_size=false)
 
 Adaptation of [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref) over
 `num_warmup` iterations, run by [`Walnuts.warmup`](@ref). The step size adapts by
@@ -14,6 +15,8 @@ Adaptation of [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@r
   `desired_energy_var` per dimension.
 The inverse mass adapts by `mass` as for [`WalnutsAdaptation`](@ref), or stays fixed if `mass`
 is an inverse mass. `mass = nothing` is a [`LowRankMassAdaptation`](@ref) over the main phase.
+With `restart_step_size`, the MAMS step-size adapter restarts from the current step size once
+the mass estimate stops changing, as for [`WalnutsAdaptation`](@ref).
 
 First, `opening` iterations of the relaxed WALNUTS opening (see [`WalnutsAdaptation`](@ref))
 move a chain started far away to the posterior and give the initial inverse mass; the
@@ -45,9 +48,11 @@ struct IsokineticAdaptation{T, R, M, F}
     final_fraction::T
     mass::M
     step_size::R
+    restart_step_size::Bool
     function IsokineticAdaptation{T, R, M, F}(
             num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-            trajectory_factor, window_fraction, final_fraction, mass, step_size
+            trajectory_factor, window_fraction, final_fraction, mass, step_size,
+            restart_step_size
         ) where {T, R, M, F}
         isnothing(trajectory) || trajectory in (:autocorrelation, :fixed) || throw(
             ArgumentError(
@@ -80,14 +85,15 @@ struct IsokineticAdaptation{T, R, M, F}
         opening >= 0 || throw(ArgumentError("opening must be nonnegative, got $opening"))
         return new{T, R, M, F}(
             num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-            trajectory_factor, window_fraction, final_fraction, mass, step_size
+            trajectory_factor, window_fraction, final_fraction, mass, step_size,
+            restart_step_size
         )
     end
 end
 
 function IsokineticAdaptation(
         num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-        trajectory_factor, window_fraction, final_fraction, mass, step_size
+        trajectory_factor, window_fraction, final_fraction, mass, step_size, restart_step_size
     )
     T = float(
         promote_type(
@@ -100,7 +106,7 @@ function IsokineticAdaptation(
     end
     return IsokineticAdaptation{T, typeof(step_size), typeof(mass), typeof(trajectory_factor)}(
         num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-        trajectory_factor, window_fraction, final_fraction, mass, step_size
+        trajectory_factor, window_fraction, final_fraction, mass, step_size, restart_step_size
     )
 end
 
@@ -108,10 +114,10 @@ IsokineticAdaptation(;
     num_warmup = 1000, opening = 75, trajectory = nothing, target_accept = 0.9,
     desired_energy_var = 5.0e-4, warmup_steps = 2.0, trajectory_factor = nothing,
     window_fraction = 0.15, final_fraction = 0.15, mass = nothing,
-    step_size = DualAveraging()
+    step_size = DualAveraging(), restart_step_size = false
 ) = IsokineticAdaptation(
     num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-    trajectory_factor, window_fraction, final_fraction, mass, step_size
+    trajectory_factor, window_fraction, final_fraction, mass, step_size, restart_step_size
 )
 
 trajectory_rule(adapt::IsokineticAdaptation, ::MAMS) = something(adapt.trajectory, :fixed)
@@ -199,6 +205,9 @@ function update_energy(adapter::EnergyVarianceAdapter, energy_error, d, diverged
     )
 end
 
+# The energy fit discounts old steps, so it needs no restart.
+restart_at_frozen_mass(adapt, mass, adapter::EnergyVarianceAdapter, iteration) = adapter
+
 update_step_size(::MAMS, adapter::StepSizeAdapter, info, d) = update(adapter, info.accept_prob)
 update_step_size(::MCLMC, adapter::EnergyVarianceAdapter, info, d) =
     update_energy(adapter, info.energy_error, d, info.diverged)
@@ -269,9 +278,9 @@ function step(rng, adapt::IsokineticAdaptation, alg::Isokinetic, ℓ, astate::Is
     state, info = step(rng, alg, ℓ, params, astate.state)
     adapter = update_step_size(alg, astate.step_size, info, length(state.θ))
     kept = alg isa MAMS ? info.accepted : !info.diverged
-    mass = observe_mass(
-        mass_adaptation(adapt, alg), astate.mass, astate.iteration, state.θ, state.grad, kept
-    )
+    mass_adapt = mass_adaptation(adapt, alg)
+    mass = observe_mass(mass_adapt, astate.mass, astate.iteration, state.θ, state.grad, kept)
+    adapter = restart_at_frozen_mass(adapt, mass_adapt, adapter, astate.iteration)
     astate = IsokineticAdaptationState(
         state, adapter, mass, trajectory_length(astate, step_size(adapter)),
         astate.steps_per_length, astate.iteration + 1

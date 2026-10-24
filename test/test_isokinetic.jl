@@ -242,6 +242,26 @@ end
         )
     end
 
+    @testset "MAMS dual averaging restarts once the estimate stops changing" begin
+        ℓ = correlated_target(4)
+        la = Walnuts.LowRankMassAdaptation(100)
+        freeze = la.final_start
+        run_for(adapt, n) = first(
+            Walnuts.run(
+                Xoshiro(22), adapt, MAMS(), ℓ,
+                Walnuts.init(adapt, MAMS(), ℓ, ones(4); rng = Xoshiro(23)), n
+            )
+        )
+        restarting = IsokineticAdaptation(; num_warmup = 100, mass = la, restart_step_size = true)
+        keeping = IsokineticAdaptation(; num_warmup = 100, mass = la)
+        @test !keeping.restart_step_size
+        restarted, kept = run_for(restarting, freeze), run_for(keeping, freeze)
+        @test restarted.step_size.state.t == 0 && kept.step_size.state.t == freeze
+        @test Walnuts.parameters(restarting, restarted).step_size ≈
+            Walnuts.step_size(restarted.step_size)
+        @test run_for(restarting, freeze + 5).step_size.state.t == 5
+    end
+
     @testset "autocorrelation times" begin
         φ = 0.8
         x = zeros(2, 100_000)

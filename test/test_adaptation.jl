@@ -376,6 +376,26 @@
                 @test abs(std(x) - sqrt(cov[k, k])) < 5 * mcse(x; kind = std)
             end
         end
+
+        @testset "dual averaging restarts once the estimate stops changing" begin
+            target = DiagonalGaussian([0.5, 1.0, 2.0])
+            la = Walnuts.LowRankMassAdaptation(100)
+            freeze = la.final_start
+            restarting = simple(;
+                step_size = Walnuts.DualAveraging(), mass = la, restart_step_size = true
+            )
+            keeping = simple(; step_size = Walnuts.DualAveraging(), mass = la)
+            @test !keeping.restart_step_size
+            run_for(adapt, n) = first(
+                Walnuts.run(Xoshiro(15), adapt, alg, target, Walnuts.init(adapt, target, ones(3)), n)
+            )
+            restarted, kept = run_for(restarting, freeze), run_for(keeping, freeze)
+            @test restarted.step_size.state.t == 0 && kept.step_size.state.t == freeze
+            @test Walnuts.step_size(restarted.step_size) == Walnuts.step_size(kept.step_size)
+            @test Walnuts.parameters(restarting, restarted).step_size ≈
+                Walnuts.step_size(restarted.step_size)
+            @test run_for(restarting, freeze + 5).step_size.state.t == 5
+        end
     end
 
     @testset "the defaults adapt from a far start and sample a correlated Gaussian" begin

@@ -124,7 +124,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     @testset "compiled isokinetic adaptation matches the CPU: $tname, $alg, $mass" for
         (tname, ℓ, θ0, h) in targets, alg in isokinetic_algs, mass in (:diagonal, :low_rank)
         low_rank = mass === :low_rank
-        n = low_rank ? 8 : 40
+        n = low_rank ? 10 : 40
         d = length(θ0)
         m = alg isa Walnuts.MAMS ? alg.thin : 1
         # Dual averaging amplifies the rounding differences, as in the WALNUTS adaptation.
