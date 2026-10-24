@@ -1,6 +1,6 @@
 """
-    WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10, uturn=:endpoint, min_depth=0,
-            step_selection=:deterministic)
+    WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10, uturn=:generalized,
+            min_depth=0, step_selection=:deterministic)
 
 The WALNUTS sampler (within-orbit adaptive leapfrog no-U-turn sampler) with these settings,
 which are fixed in a compiled sampling loop:
@@ -9,9 +9,9 @@ which are fixed in a compiled sampling loop:
 - `max_step_halvings`: number of attempts per macro step, each halving the micro step size and
   doubling the number of micro steps;
 - `max_depth`: largest number of trajectory doublings;
-- `uturn`: the no-U-turn criterion, `:endpoint` (walnutpie's: the momentum at either end points
-  against the end-to-end displacement) or `:generalized` (Stan's: the momentum at either end
-  points against the summed momenta, checked also across the boundary of each merge);
+- `uturn`: the no-U-turn criterion, `:generalized` (Stan's: the momentum at either end points
+  against the summed momenta, checked also across the boundary of each merge) or `:endpoint`
+  (walnutpie's: the momentum at either end points against the end-to-end displacement);
 - `min_depth`: the U-turn criterion is not checked for subtrees of depth `min_depth` or less,
   so every orbit that does not fail spans at least `2^min_depth` macro steps;
 - `step_selection`: how a macro step picks its micro steps. `:deterministic` (walnutpie's, the
@@ -55,15 +55,15 @@ struct WALNUTS{T}
 end
 
 WALNUTS(
-    max_error, max_step_halvings, max_depth, uturn = :endpoint, min_depth = 0,
+    max_error, max_step_halvings, max_depth, uturn = :generalized, min_depth = 0,
     step_selection = :deterministic
 ) = WALNUTS{typeof(max_error)}(
     max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection
 )
 
 WALNUTS(;
-    max_error = 0.5, max_step_halvings = 5, max_depth = 10, uturn = :endpoint, min_depth = 0,
-    step_selection = :deterministic
+    max_error = 0.5, max_step_halvings = 5, max_depth = 10, uturn = :generalized,
+    min_depth = 0, step_selection = :deterministic
 ) = WALNUTS(max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection)
 
 """

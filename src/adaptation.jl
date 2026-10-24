@@ -36,23 +36,26 @@ Base.copy(moments::DiscountedMoments) =
     DiscountedMoments(copy(moments.weight), copy(moments.mean), copy(moments.sum_sq_dev))
 
 """
-    WalnutsAdaptation(; target_accept=0.8, step_size=walnutpie's Adam,
+    WalnutsAdaptation(; num_warmup=1000, opening=75, target_accept=0.8,
+                      step_size=DualAveraging(),
                       step_size_update=default_step_size_update(step_size),
-                      mass=DiagonalMassAdaptation(), max_macro_steps_target=15.0,
-                      adapt_min_micro_steps=true, min_micro_steps=1, opening=0,
-                      divergence_threshold=1000.0)
+                      mass=LowRankMassAdaptation(num_warmup - opening),
+                      max_macro_steps_target=15.0, adapt_min_micro_steps=true,
+                      min_micro_steps=1, divergence_threshold=1000.0)
 
-Adaptation of [`WalnutsParameters`](@ref). The defaults follow walnutpie:
+Adaptation of [`WalnutsParameters`](@ref) over `num_warmup` iterations (the default mass
+adaptation is scheduled for them):
 
 - the logarithm of the step size by the Optimisers.jl rule `step_size` with gradient
   `target_accept - α` (see [`StepSizeAdapter`](@ref)). With `step_size_update = :macro_step`,
   `α` is the acceptance statistic of each macro step; with `:transition`, it is the mean over
-  a transition's macro steps, or 0 if a macro step failed. The default rule is walnutpie's,
-  `Decayed(Optimisers.Adam(0.05, (0.8, 0.9), 1e-4); power = 0.5)`, updated per macro step;
-  [`DualAveraging`](@ref) is updated per transition by default;
-- the inverse mass by `mass`: walnutpie's diagonal estimate ([`DiagonalMassAdaptation`](@ref))
-  or nutpie's low-rank estimate ([`LowRankMassAdaptation`](@ref)). An inverse mass (a vector
-  holding its diagonal, or a [`LowRankInverseMass`](@ref)) as `mass` stays fixed;
+  a transition's macro steps, or 0 if a macro step failed. The default is Stan's
+  [`DualAveraging`](@ref), updated per transition; walnutpie's is
+  [`walnutpie_step_size_rule`](@ref), updated per macro step;
+- the inverse mass by `mass`: nutpie's low-rank estimate ([`LowRankMassAdaptation`](@ref),
+  the default) or walnutpie's diagonal estimate ([`DiagonalMassAdaptation`](@ref)). An
+  inverse mass (a vector holding its diagonal, or a [`LowRankInverseMass`](@ref)) as `mass`
+  stays fixed;
 - when `adapt_min_micro_steps`, the micro steps per macro step: the mean trajectory size
   divided by `max_macro_steps_target`, rounded, and at least `min_micro_steps`.
 
@@ -61,6 +64,9 @@ drops by more than `divergence_threshold`, without a reversibility check, and th
 statistic is `min(1, exp(-ΔH))`. This moves a chain started far from the posterior, where no
 step halving meets `max_error`. After the opening, the adaptation restarts (see
 [`Walnuts.restart`](@ref)) from the position, step size and inverse mass reached.
+
+walnutpie's adaptation is `WalnutsAdaptation(; opening = 0, step_size =
+walnutpie_step_size_rule(), mass = DiagonalMassAdaptation(; skip_unmoved = false))`.
 
 Run it with [`Walnuts.init`](@ref), [`Walnuts.step`](@ref) or [`Walnuts.run`](@ref), and read
 the result with [`Walnuts.parameters`](@ref).
@@ -149,10 +155,10 @@ default_step_size_update(rule) = :macro_step
 default_step_size_update(::DualAveraging) = :transition
 
 WalnutsAdaptation(;
-    target_accept = 0.8, step_size = walnutpie_step_size_rule(),
-    step_size_update = default_step_size_update(step_size), mass = DiagonalMassAdaptation(),
-    max_macro_steps_target = 15.0, adapt_min_micro_steps = true, min_micro_steps = 1,
-    opening = 0, divergence_threshold = 1000.0
+    num_warmup = 1000, opening = 75, target_accept = 0.8, step_size = DualAveraging(),
+    step_size_update = default_step_size_update(step_size),
+    mass = LowRankMassAdaptation(num_warmup - opening), max_macro_steps_target = 15.0,
+    adapt_min_micro_steps = true, min_micro_steps = 1, divergence_threshold = 1000.0
 ) = WalnutsAdaptation(
     target_accept, step_size, step_size_update, mass, max_macro_steps_target,
     adapt_min_micro_steps, min_micro_steps, opening, divergence_threshold

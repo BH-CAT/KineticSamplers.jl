@@ -1,14 +1,23 @@
 @testset "adaptation" begin
     alg = WALNUTS()
-    adapt = WalnutsAdaptation()
+    # walnutpie's adaptation, without an opening, for the tests of the mechanics.
+    simple(; kwargs...) = WalnutsAdaptation(;
+        opening = 0, step_size = Walnuts.walnutpie_step_size_rule(),
+        mass = Walnuts.DiagonalMassAdaptation(), kwargs...
+    )
+    adapt = simple()
 
     @testset "WalnutsAdaptation" begin
-        @test adapt.mass == Walnuts.DiagonalMassAdaptation(4.0)
-        @test adapt.max_macro_steps_target == 15.0
-        @test adapt.target_accept == 0.8
-        @test adapt.step_size == Walnuts.walnutpie_step_size_rule()
+        defaults = WalnutsAdaptation()
+        @test defaults.opening == 75
+        @test defaults.step_size == Walnuts.DualAveraging()
+        @test defaults.step_size_update === :transition
+        @test defaults.mass == Walnuts.LowRankMassAdaptation(925)
+        @test WalnutsAdaptation(; num_warmup = 500).mass == Walnuts.LowRankMassAdaptation(425)
+        @test defaults.max_macro_steps_target == 15.0
+        @test defaults.target_accept == 0.8
+        @test defaults.adapt_min_micro_steps && defaults.min_micro_steps == 1
         @test adapt.step_size_update === :macro_step
-        @test adapt.adapt_min_micro_steps && adapt.min_micro_steps == 1
         @test WalnutsAdaptation(;
             target_accept = 0.9f0, max_macro_steps_target = 15.0f0,
             divergence_threshold = 1000.0f0
@@ -55,7 +64,7 @@
         @test strict.state.θ == θ0
 
         # Adam's small steps shrink the step size too slowly to leave the start.
-        with_opening = WalnutsAdaptation(; opening = 75, step_size = Walnuts.DualAveraging())
+        with_opening = simple(; opening = 75, step_size = Walnuts.DualAveraging())
         ostate = Walnuts.init(with_opening, target, θ0)
         @test ostate isa Walnuts.OpeningState && ostate.remaining == 75
         astate, trace = Walnuts.run(Xoshiro(5), with_opening, alg, target, ostate, 100)
@@ -137,7 +146,7 @@
     @testset "an inverse mass as mass stays fixed" begin
         target = DiagonalGaussian([1.0, 2.0, 3.0])
         inverse_mass = [0.5, 0.25, 0.125]
-        fixed = WalnutsAdaptation(; mass = inverse_mass)
+        fixed = simple(; mass = inverse_mass)
         astate, _ = Walnuts.run(
             Xoshiro(4), fixed, alg, target,
             Walnuts.init(fixed, target, zeros(3); step_size = 0.5), 50
@@ -166,17 +175,17 @@
         @test Walnuts.min_micro_steps(adapt, with_sizes(22.5, 1.0)) == 2
         @test Walnuts.min_micro_steps(adapt, with_sizes(100.0, 2.0)) == 3
         @test Walnuts.min_micro_steps(
-            WalnutsAdaptation(; min_micro_steps = 4),
+            simple(; min_micro_steps = 4),
             with_sizes(2.0, 1.0)
         ) == 4
-        no_adapt = WalnutsAdaptation(; adapt_min_micro_steps = false)
+        no_adapt = simple(; adapt_min_micro_steps = false)
         @test Walnuts.min_micro_steps(no_adapt, with_sizes(100.0, 1.0)) == 1
     end
 
     @testset "dual averaging" begin
         scales = [0.1, 1.0, 10.0]
         target = DiagonalGaussian(scales)
-        dual = WalnutsAdaptation(; step_size = Walnuts.DualAveraging())
+        dual = simple(; step_size = Walnuts.DualAveraging())
         @test dual.step_size_update === :transition
         astate, _ = Walnuts.run(
             Xoshiro(2), dual, alg, target, Walnuts.init(dual, target, ones(3)), 500
@@ -340,7 +349,7 @@
             cov = basis * Diagonal([100.0, 25.0, 1.0, 1.0, 0.04, 0.01]) * basis'
             target = CorrelatedGaussian(fill(2.0, d), cov)
             n = 1000
-            low_rank = WalnutsAdaptation(;
+            low_rank = simple(;
                 step_size = Walnuts.DualAveraging(), mass = Walnuts.LowRankMassAdaptation(n)
             )
             astate, _ = Walnuts.run(
@@ -358,6 +367,29 @@
                 @test abs(mean(x) - 2.0) < 5 * mcse(x)
                 @test abs(std(x) - sqrt(cov[k, k])) < 5 * mcse(x; kind = std)
             end
+        end
+    end
+
+    @testset "the defaults adapt from a far start and sample a correlated Gaussian" begin
+        d = 6
+        rng = Xoshiro(21)
+        basis = Matrix(qr(randn(rng, d, d)).Q)
+        cov = basis * Diagonal([400.0, 25.0, 1.0, 1.0, 0.01, 1.0e-4]) * basis'
+        target = CorrelatedGaussian(fill(-3.0, d), cov)
+        defaults = WalnutsAdaptation()
+        astate, _ = Walnuts.run(
+            Xoshiro(22), defaults, WALNUTS(), target,
+            Walnuts.init(defaults, target, fill(50.0, d)), 1000
+        )
+        params = Walnuts.parameters(defaults, astate)
+        precision_in_metric = dense_inverse_mass(params.inverse_mass) * inv(cov)
+        @test all(x -> 0.5 < x < 2, real.(eigvals(precision_in_metric)))
+        _, trace = Walnuts.run(Xoshiro(23), WALNUTS(), target, params, astate.state, 4000)
+        draws = permutedims(trace.positions)
+        for k in 1:d
+            x = draws[:, k]
+            @test abs(mean(x) + 3.0) < 5 * mcse(x)
+            @test abs(std(x) - sqrt(cov[k, k])) < 5 * mcse(x; kind = std)
         end
     end
 

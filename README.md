@@ -38,11 +38,11 @@ LogDensityProblems.logdensity_and_gradient(ℓ::Gaussian, θ) =
     (LogDensityProblems.logdensity(ℓ, θ), -θ ./ ℓ.scales .^ 2)
 
 ℓ = Gaussian([0.1, 1.0, 10.0])
-alg = WALNUTS()                # max_error = 0.5, max_depth = 10, ...
-adapt = WalnutsAdaptation()    # target_accept = 0.8, ...
+alg = WALNUTS()                                # max_error = 0.5, max_depth = 10, ...
+adapt = WalnutsAdaptation(; num_warmup = 1000)  # target_accept = 0.8, ...
 rng = Xoshiro(1)
 
-astate, _ = Walnuts.run(rng, adapt, alg, ℓ, Walnuts.init(adapt, ℓ, ones(3)), 500)
+astate, _ = Walnuts.run(rng, adapt, alg, ℓ, Walnuts.init(adapt, ℓ, ones(3)), 1000)
 params = Walnuts.parameters(adapt, astate)
 state, trace = Walnuts.run(rng, alg, ℓ, params, astate.state, 1000)
 ```
@@ -51,43 +51,36 @@ state, trace = Walnuts.run(rng, alg, ℓ, params, astate.state, 1000)
 trajectory size, number of macro steps and gradients, mean acceptance statistic and leaf
 failure of each transition. `Walnuts.step` takes a single transition or adaptation iteration.
 
-## Options
+## Defaults and options
 
-The defaults follow walnutpie. Other choices:
+The defaults are the settings that did best on posteriordb posteriors with reference draws:
 
-- `WALNUTS(; uturn = :generalized)` uses Stan's U-turn criterion (summed momenta, also
-  checked across each merge) instead of walnutpie's end-to-end displacement;
-  `min_depth` skips the U-turn criterion for subtrees up to that depth; and
-  `step_selection = :randomized` is the paper's WALNUTS-R2P, which picks the micro-step count
-  at random between the smallest that passes and twice that, weights the orbit points
-  accordingly, and so ends fewer orbits than walnutpie's reversibility check.
-- `WalnutsAdaptation(; step_size)` takes the Optimisers.jl rule that adapts the log step
-  size; the default is walnutpie's Adam with a `1/√t` learning-rate decay
-  (`Walnuts.Decayed(Optimisers.Adam(0.05, (0.8, 0.9), 1e-4); power = 0.5)`), updated once per
-  macro step. `Walnuts.DualAveraging()` is Stan's dual averaging, updated once per transition
-  (a transition with a failed macro step counts as acceptance 0); `step_size_update`
-  (`:macro_step` or `:transition`) overrides how often a rule is updated.
-- `WalnutsAdaptation(; mass)` takes the mass adaptation: the default
-  `Walnuts.DiagonalMassAdaptation()` is walnutpie's diagonal estimate;
-  `Walnuts.LowRankMassAdaptation(n)` adapts a `LowRankInverseMass` (a diagonal scaling with a
-  low-rank correction) over `n` iterations with nutpie's windowed estimator, where
-  `max_rank`, `max_window` and `update_every` bound its cost in high dimensions; and an
-  inverse mass (a vector holding its diagonal, or a `LowRankInverseMass`) stays fixed.
-- `WalnutsAdaptation(; opening = 75)` relaxes the macro steps of the first 75 adaptation
-  iterations (no energy tolerance or reversibility check, only a bound
-  `divergence_threshold` on the drop in the joint log density) and then restarts the
-  adaptation. This moves chains started far from the posterior, where a fixed energy
-  tolerance cannot be met:
+- `WALNUTS(; uturn = :generalized)`: Stan's U-turn criterion (summed momenta, also checked
+  across each merge). `uturn = :endpoint` is walnutpie's end-to-end displacement. `min_depth`
+  skips the criterion for subtrees up to that depth, and `step_selection = :randomized` is
+  the paper's WALNUTS-R2P, which picks the micro-step count at random between the smallest
+  that passes and twice that, weights the orbit points accordingly, and so ends fewer orbits
+  than walnutpie's reversibility check.
+- `WalnutsAdaptation(; opening = 75)`: the first 75 adaptation iterations relax the macro
+  steps (no energy tolerance or reversibility check, only a bound `divergence_threshold` on
+  the drop in the joint log density), then the adaptation restarts. This moves chains started
+  far from the posterior, where a fixed energy tolerance cannot be met.
+- `step_size = Walnuts.DualAveraging()`: the Optimisers.jl rule that adapts the log step size,
+  here Stan's dual averaging, updated once per transition (a transition with a failed macro
+  step counts as acceptance 0). Any Optimisers.jl rule works; walnutpie's is
+  `Walnuts.walnutpie_step_size_rule()`, Adam with a `1/√t` learning-rate decay, updated once
+  per macro step. `step_size_update` (`:macro_step` or `:transition`) overrides how often.
+- `mass = Walnuts.LowRankMassAdaptation(num_warmup - opening)`: a `LowRankInverseMass` (a
+  diagonal scaling with a low-rank correction) from nutpie's windowed estimator; `max_rank`,
+  `max_window` and `update_every` bound its cost in high dimensions.
+  `Walnuts.DiagonalMassAdaptation()` is walnutpie's diagonal estimate, and an inverse mass
+  (a vector holding its diagonal, or a `LowRankInverseMass`) stays fixed. Both estimators skip
+  draws that did not move from the start of their orbit, as nutpie does
+  (`skip_unmoved = false` uses every draw, as walnutpie does).
 
-```julia
-alg = WALNUTS(; uturn = :generalized)
-adapt = WalnutsAdaptation(;
-    opening = 75, step_size = Walnuts.DualAveraging(),
-    mass = Walnuts.LowRankMassAdaptation(925)
-)
-astate, _ = Walnuts.run(rng, adapt, alg, ℓ, Walnuts.init(adapt, ℓ, ones(3)), 1000)
-params = Walnuts.parameters(adapt, astate)
-```
+walnutpie's sampler is `WALNUTS(; uturn = :endpoint)` with
+`WalnutsAdaptation(; opening = 0, step_size = Walnuts.walnutpie_step_size_rule(),
+mass = Walnuts.DiagonalMassAdaptation(; skip_unmoved = false))`.
 
 Under Reactant, pass a `Reactant.ReactantRNG`, convert the parameters and states with
 `Reactant.to_rarray(x; track_numbers=Number)`, and compile `Walnuts.run` with `@compile`.

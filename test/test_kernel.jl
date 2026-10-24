@@ -60,7 +60,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test_throws "max_error must be finite and positive" WALNUTS(; max_error = Inf)
         @test_throws "max_step_halvings must be at least 1" WALNUTS(; max_step_halvings = 0)
         @test_throws "max_depth must be at least 1" WALNUTS(; max_depth = 0)
-        @test alg.uturn === :endpoint
+        @test alg.uturn === :generalized
         @test WALNUTS(; uturn = :generalized).uturn === :generalized
         @test_throws "uturn must be :endpoint or :generalized" WALNUTS(; uturn = :stan)
         @test alg.min_depth == 0
