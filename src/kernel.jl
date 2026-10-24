@@ -30,7 +30,7 @@ end
 WALNUTS(max_error, max_step_halvings, max_depth) =
     WALNUTS{typeof(max_error)}(max_error, max_step_halvings, max_depth)
 
-WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10) =
+WALNUTS(; max_error = 0.5, max_step_halvings = 5, max_depth = 10) =
     WALNUTS(max_error, max_step_halvings, max_depth)
 
 """
@@ -39,13 +39,13 @@ WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10) =
 The tuned parameters of a WALNUTS transition: the macro step size, the diagonal inverse mass,
 and the number of micro steps in the first attempt of each macro step.
 """
-struct WalnutsParameters{T,V,I}
+struct WalnutsParameters{T, V, I}
     step_size::T
     inverse_mass::V
     min_micro_steps::I
 end
 
-function WalnutsParameters(step_size, inverse_mass; min_micro_steps=1)
+function WalnutsParameters(step_size, inverse_mass; min_micro_steps = 1)
     step_size isa Real && !(isfinite(step_size) && step_size > 0) &&
         throw(ArgumentError("step_size must be finite and positive, got $step_size"))
     min_micro_steps isa Integer && min_micro_steps < 1 &&
@@ -58,7 +58,7 @@ end
 
 A position `θ` with its log density `logp` and the gradient `grad` of the log density.
 """
-struct WalnutsState{V,T}
+struct WalnutsState{V, T}
     θ::V
     logp::T
     grad::V
@@ -74,11 +74,17 @@ init(::WALNUTS, ℓ, θ) = log_density_state(ℓ, θ)
 
 function log_density_state(ℓ, θ)
     order = capabilities(ℓ)
-    order isa LogDensityOrder && order >= LogDensityOrder(1) || throw(ArgumentError(
-        "the log density must implement LogDensityProblems with gradients, but its " *
-        "capabilities are $order"))
-    dimension(ℓ) == length(θ) || throw(DimensionMismatch(
-        "the log density has dimension $(dimension(ℓ)) but θ has length $(length(θ))"))
+    order isa LogDensityOrder && order >= LogDensityOrder(1) || throw(
+        ArgumentError(
+            "the log density must implement LogDensityProblems with gradients, but its " *
+                "capabilities are $order"
+        )
+    )
+    dimension(ℓ) == length(θ) || throw(
+        DimensionMismatch(
+            "the log density has dimension $(dimension(ℓ)) but θ has length $(length(θ))"
+        )
+    )
     logp, grad = logdensity_and_gradient(ℓ, θ)
     return WalnutsState(θ, logp, grad)
 end
@@ -151,8 +157,10 @@ Returns `(ok, θ, ρ, grad, logp_pos, logp, α, num_grads)` where `ok` is false 
 passed or the passing count was not reversible (the returned state is then meaningless), and
 `α` is the acceptance statistic of the first attempt.
 """
-function macro_step(ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ,
-                    ρ, grad, logp_pos, logp)
+function macro_step(
+        ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ,
+        ρ, grad, logp_pos, logp
+    )
     signed_h = ifelse(forward, h, -h)
     max_num_steps = min_micro_steps * 2^(max_step_halvings - 1)
     num_steps = traced(copy(min_micro_steps))
@@ -188,13 +196,19 @@ function macro_step(ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_s
         # not have chosen this count, so the step is not reversible.
         succeeded = !coarser_exists & ifelse(searching, within, !within)
         failed = ifelse(searching, !within & (num_steps == max_num_steps), within)
-        phase = ifelse(succeeded, SUCCEEDED,
-                       ifelse(failed, FAILED, ifelse(found, REVERSING, phase)))
-        num_steps = ifelse(phase == REVERSING, num_steps ÷ 2,
-                           ifelse(phase == SEARCHING, 2 * num_steps, num_steps))
+        phase = ifelse(
+            succeeded, SUCCEEDED,
+            ifelse(failed, FAILED, ifelse(found, REVERSING, phase))
+        )
+        num_steps = ifelse(
+            phase == REVERSING, num_steps ÷ 2,
+            ifelse(phase == SEARCHING, 2 * num_steps, num_steps)
+        )
     end
-    return (phase == SUCCEEDED, θ_start, -ρ_start, grad_start, logp_pos_start, logp_start, α,
-            num_grads)
+    return (
+        phase == SUCCEEDED, θ_start, -ρ_start, grad_start, logp_pos_start, logp_start, α,
+        num_grads,
+    )
 end
 
 """
@@ -210,12 +224,17 @@ Returns `(state′, adapter′, info)` with `info` fields `depth` (doublings kep
 `trajectory_size` (`2^depth`), `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance
 statistic over macro steps) and `leaf_failed` (whether a macro step failed).
 """
-function transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state::WalnutsState,
-                    adapter)
+function transition(
+        draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state::WalnutsState,
+        adapter
+    )
     θ0, grad0, logp_pos0 = state.θ, state.grad, state.logp
-    axes(θ0) == axes(grad0) == axes(inv_mass) || throw(DimensionMismatch(
-        "θ, grad and inv_mass must have the same axes: " *
-        "$(axes(θ0)), $(axes(grad0)), $(axes(inv_mass))"))
+    axes(θ0) == axes(grad0) == axes(inv_mass) || throw(
+        DimensionMismatch(
+            "θ, grad and inv_mass must have the same axes: " *
+                "$(axes(θ0)), $(axes(grad0)), $(axes(inv_mass))"
+        )
+    )
     chol_mass = inv.(sqrt.(inv_mass))
     ρ0 = chol_mass .* draw_momentum(draws, θ0)
     logp0 = logp_pos0 + logp_momentum(ρ0, inv_mass)
@@ -254,11 +273,13 @@ function transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, stat
             forward = draw_direction(draws)
         end
         ok, θ_new, ρ_new, grad_new, logp_pos_new, logp_new, α, n =
-            macro_step(ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
-                       select(forward, θ_fw, θ_bk),
-                       select(forward, ρ_fw, ρ_bk), select(forward, grad_fw, grad_bk),
-                       ifelse(forward, logp_pos_fw, logp_pos_bk),
-                       ifelse(forward, logp_fw, logp_bk))
+            macro_step(
+            ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
+            select(forward, θ_fw, θ_bk),
+            select(forward, ρ_fw, ρ_bk), select(forward, grad_fw, grad_bk),
+            ifelse(forward, logp_pos_fw, logp_pos_bk),
+            ifelse(forward, logp_fw, logp_bk)
+        )
         adapter = update(adapter, α)
         num_macro_steps += 1
         num_grads += n
@@ -273,7 +294,7 @@ function transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, stat
         level = traced(0)
         width = traced(2)
         @trace track_numbers = false while ok & !turned & (level < depth) &
-                                           (rem(leaf + 1, width) == 0)
+                (rem(leaf + 1, width) == 0)
             k = level + 1
             θ_left_old = stack_θ_old[:, k]
             ρ_left_old = stack_ρ_old[:, k]
@@ -287,8 +308,10 @@ function transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, stat
             take_left = merging & !(log(u) < logp_sub - logp_merged)
             θ_sub_select = select(take_left, stack_θ_select[:, k], θ_sub_select)
             grad_sub_select = select(take_left, stack_grad_select[:, k], grad_sub_select)
-            logp_pos_sub_select = ifelse(take_left, @allowscalar(stack_logp_pos_select[k]),
-                                         logp_pos_sub_select)
+            logp_pos_sub_select = ifelse(
+                take_left, @allowscalar(stack_logp_pos_select[k]),
+                logp_pos_sub_select
+            )
             logp_sub = ifelse(merging, logp_merged, logp_sub)
             θ_old = select(merging, θ_left_old, θ_old)
             ρ_old = select(merging, ρ_left_old, ρ_old)
@@ -308,8 +331,10 @@ function transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, stat
         @allowscalar stack_logp[k] = logp_sub
         leaf = ifelse(push_left, leaf + 1, leaf)
 
-        span_turned = uturn(forward, inv_mass, select(forward, θ_bk, θ_fw),
-                            select(forward, ρ_bk, ρ_fw), θ_new, ρ_new)
+        span_turned = uturn(
+            forward, inv_mass, select(forward, θ_bk, θ_fw),
+            select(forward, ρ_bk, ρ_fw), θ_new, ρ_new
+        )
         u = one(logp_total)
         @trace track_numbers = false if complete
             u = draw_uniform(draws, T)
@@ -336,8 +361,10 @@ function transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, stat
         done = !ok | turned | (complete & (span_turned | (depth == max_depth)))
     end
 
-    info = (; depth, trajectory_size=subtree_size, num_macro_steps, num_grads,
-            accept_stat=sum_accept / num_macro_steps, leaf_failed)
+    info = (;
+        depth, trajectory_size = subtree_size, num_macro_steps, num_grads,
+        accept_stat = sum_accept / num_macro_steps, leaf_failed,
+    )
     return WalnutsState(θ_select, logp_pos_select, grad_select), adapter, info
 end
 
@@ -353,8 +380,10 @@ Returns `(state′, info)`; `info` has fields `depth` (doublings kept), `traject
 macro steps) and `leaf_failed` (whether a macro step failed).
 """
 function step(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState)
-    state, _, info = transition(rng, alg, ℓ, params.inverse_mass, params.step_size,
-                                params.min_micro_steps, state, NoAdaptation())
+    state, _, info = transition(
+        rng, alg, ℓ, params.inverse_mass, params.step_size,
+        params.min_micro_steps, state, NoAdaptation()
+    )
     return state, info
 end
 
@@ -366,8 +395,10 @@ end
 Returns `(state′, trace)`: `trace.positions` has one column per transition, and the other
 fields of `trace` are vectors of the `info` fields of [`Walnuts.step`](@ref).
 """
-function run(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState,
-             n::Integer)
+function run(
+        rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState,
+        n::Integer
+    )
     θ = state.θ
     transitions = Base.OneTo(n)
     positions = similar(θ, (axes(θ, 1), transitions))
@@ -383,9 +414,11 @@ function run(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsSt
 end
 
 info_vectors(θ, indices) =
-    (; depth=similar(θ, Int, indices), trajectory_size=similar(θ, Int, indices),
-     num_macro_steps=similar(θ, Int, indices), num_grads=similar(θ, Int, indices),
-     accept_stat=similar(θ, indices), leaf_failed=similar(θ, Bool, indices))
+    (;
+    depth = similar(θ, Int, indices), trajectory_size = similar(θ, Int, indices),
+    num_macro_steps = similar(θ, Int, indices), num_grads = similar(θ, Int, indices),
+    accept_stat = similar(θ, indices), leaf_failed = similar(θ, Bool, indices),
+)
 
 function record!(trace, i, θ, info)
     trace.positions[:, i] = θ

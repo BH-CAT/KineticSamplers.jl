@@ -1,8 +1,10 @@
 """
 Step sizes from walnutpie's `adam.hpp` update, one per acceptance statistic in `alphas`.
 """
-function walnutpie_adam_step_sizes(step_size, alphas; target_accept=0.8, learning_rate=0.05,
-                                   β1=0.8, β2=0.9, ε=1e-4, learning_rate_decay=0.5)
+function walnutpie_adam_step_sizes(
+        step_size, alphas; target_accept = 0.8, learning_rate = 0.05,
+        β1 = 0.8, β2 = 0.9, ε = 1.0e-4, learning_rate_decay = 0.5
+    )
     log_step_size, m, v, t, β1_power, β2_power = log(step_size), 0.0, 0.0, 0.0, 1.0, 1.0
     return map(alphas) do α
         t += 1
@@ -25,7 +27,7 @@ end
         adam = Walnuts.update(adam, α)
         Walnuts.step_size(adam)
     end
-    @test step_sizes ≈ walnutpie_adam_step_sizes(0.7, alphas) rtol = 1e-12
+    @test step_sizes ≈ walnutpie_adam_step_sizes(0.7, alphas) rtol = 1.0e-12
 
     initial = AdamStepSize(0.7)
     Walnuts.update(initial, 0.1)

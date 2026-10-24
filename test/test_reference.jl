@@ -14,7 +14,7 @@ function first_passing_count(target, inv_mass, h, cfg, θ, ρ, grad, logp)
             RW.leapfrog(target, inv_mass, step, num_steps, θ, ρ, grad)
         logp_end = logp_pos + RW.logp_momentum(ρ_end, inv_mass)
         abs(logp_end - logp) <= cfg.max_error &&
-            return (; num_steps, θ=θ_end, ρ=ρ_end, grad=grad_end, logp=logp_end)
+            return (; num_steps, θ = θ_end, ρ = ρ_end, grad = grad_end, logp = logp_end)
         num_steps *= 2
         step /= 2
     end
@@ -41,7 +41,7 @@ function run_chain(target, θ, step, cfg, num_draws; seed)
 end
 
 @testset "reference WALNUTS" begin
-    cfg = (; max_depth=10, max_step_halvings=5, min_micro_steps=1, max_error=0.5)
+    cfg = (; max_depth = 10, max_step_halvings = 5, min_micro_steps = 1, max_error = 0.5)
 
     @testset "macro step succeeds exactly when reversible, and inverts" begin
         d = 10
@@ -62,8 +62,10 @@ end
                 @test step === nothing
                 continue
             end
-            reverse = first_passing_count(Funnel(d), inv_mass, h, cfg, forward.θ, -forward.ρ,
-                                          forward.grad, forward.logp)
+            reverse = first_passing_count(
+                Funnel(d), inv_mass, h, cfg, forward.θ, -forward.ρ,
+                forward.grad, forward.logp
+            )
             reversible = reverse !== nothing && reverse.num_steps == forward.num_steps
             @test (step !== nothing) == reversible
             reversible || (num_irreversible += 1; continue)
@@ -73,17 +75,17 @@ end
             end_span = RW.initial_span(step.θ, step.ρ, step.grad, step.logp_pos, step.logp)
             back = RW.macro_step(Funnel(d), inv_mass, h, false, cfg, end_span, _ -> nothing)
             @test back.num_steps == step.num_steps
-            @test back.θ ≈ θ rtol = 1e-8 atol = 1e-10
-            @test back.ρ ≈ ρ rtol = 1e-8 atol = 1e-10
+            @test back.θ ≈ θ rtol = 1.0e-8 atol = 1.0e-10
+            @test back.ρ ≈ ρ rtol = 1.0e-8 atol = 1.0e-10
         end
         @test num_succeeded > 100
         @test num_irreversible > 10
     end
 
     @testset "large max_error takes one micro step per macro step" begin
-        loose = merge(cfg, (; max_error=1000.0))
-        target = DiagonalGaussian(collect(range(1.0, 3.0; length=10)))
-        _, num_grads, num_macro_steps = run_chain(target, zeros(10), 0.3, loose, 200; seed=2)
+        loose = merge(cfg, (; max_error = 1000.0))
+        target = DiagonalGaussian(collect(range(1.0, 3.0; length = 10)))
+        _, num_grads, num_macro_steps = run_chain(target, zeros(10), 0.3, loose, 200; seed = 2)
         @test num_grads == num_macro_steps
     end
 
@@ -105,10 +107,13 @@ end
             ("standard normal, d = 1", DiagonalGaussian(ones(1)), zeros(1), 0.8, 2000),
             ("standard normal, d = 10", DiagonalGaussian(ones(10)), zeros(10), 0.6, 2000),
             ("standard normal, d = 100", DiagonalGaussian(ones(100)), zeros(100), 0.4, 1000),
-            ("Gaussian, condition number 1e4",
-             DiagonalGaussian(exp10.(range(0, 2; length=10))), zeros(10), 0.8, 2000),
-            ("funnel, d = 10", Funnel(10), zeros(10), 0.2, 40000))
-        draws, _, _ = run_chain(target, θ0, step, cfg, num_draws; seed=7)
+            (
+                "Gaussian, condition number 1e4",
+                DiagonalGaussian(exp10.(range(0, 2; length = 10))), zeros(10), 0.8, 2000,
+            ),
+            ("funnel, d = 10", Funnel(10), zeros(10), 0.2, 40000),
+        )
+        draws, _, _ = run_chain(target, θ0, step, cfg, num_draws; seed = 7)
         variances = target isa Funnel ? [9.0] : abs2.(target.scales)
         for j in eachindex(variances)
             x = draws[:, j]

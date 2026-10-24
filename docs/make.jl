@@ -1,23 +1,23 @@
 using Walnuts
 using Documenter
 
-DocMeta.setdocmeta!(Walnuts, :DocTestSetup, :(using Walnuts); recursive=true)
+DocMeta.setdocmeta!(Walnuts, :DocTestSetup, :(using Walnuts); recursive = true)
 
 makedocs(;
-    modules=[Walnuts],
-    authors="Paul Tiede <ptiede91@gmail.com> and contributors",
-    sitename="Walnuts.jl",
-    format=Documenter.HTML(;
-        canonical="https://ptiede.github.io/Walnuts.jl",
-        edit_link="main",
-        assets=String[],
+    modules = [Walnuts],
+    authors = "Paul Tiede <ptiede91@gmail.com> and contributors",
+    sitename = "Walnuts.jl",
+    format = Documenter.HTML(;
+        canonical = "https://ptiede.github.io/Walnuts.jl",
+        edit_link = "main",
+        assets = String[],
     ),
-    pages=[
+    pages = [
         "Home" => "index.md",
     ],
 )
 
 deploydocs(;
-    repo="github.com/ptiede/Walnuts.jl",
-    devbranch="main",
+    repo = "github.com/ptiede/Walnuts.jl",
+    devbranch = "main",
 )

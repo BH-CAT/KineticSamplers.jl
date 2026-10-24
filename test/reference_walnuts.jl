@@ -9,7 +9,7 @@ module ReferenceWalnuts
 using LinearAlgebra: dot
 using Walnuts: draw_momentum, draw_direction, draw_uniform
 
-struct Span{V,T}
+struct Span{V, T}
     θ_bk::V
     ρ_bk::V
     grad_bk::V
@@ -59,8 +59,10 @@ function within_tolerance(logp_grad, inv_mass, step, num_steps, max_error, logp,
     return abs(logp_pos + logp_momentum(ρ, inv_mass) - logp) <= max_error
 end
 
-function reversible(logp_grad, inv_mass, step, num_steps, min_micro_steps, max_error,
-                    logp, θ, ρ, grad)
+function reversible(
+        logp_grad, inv_mass, step, num_steps, min_micro_steps, max_error,
+        logp, θ, ρ, grad
+    )
     num_steps == 1 && return true
     while num_steps >= 2 * min_micro_steps
         num_steps ÷= 2
@@ -93,10 +95,14 @@ function macro_step(logp_grad, inv_mass, step, forward::Bool, cfg, span, adapt)
             adapt(isfinite(min_accept) ? min_accept : zero(min_accept))
         end
         if abs(logp - logp_next) <= cfg.max_error
-            reversible(logp_grad, inv_mass, step, num_steps, cfg.min_micro_steps,
-                       cfg.max_error, logp_next, θ_next, ρ_next, grad_next) || return nothing
-            return (; θ=θ_next, ρ=ρ_next, grad=grad_next, logp_pos=logp_pos_next,
-                    logp=logp_next, num_steps)
+            reversible(
+                logp_grad, inv_mass, step, num_steps, cfg.min_micro_steps,
+                cfg.max_error, logp_next, θ_next, ρ_next, grad_next
+            ) || return nothing
+            return (;
+                θ = θ_next, ρ = ρ_next, grad = grad_next, logp_pos = logp_pos_next,
+                logp = logp_next, num_steps,
+            )
         end
         num_steps *= 2
         step *= 0.5
@@ -111,9 +117,11 @@ function combine(draws, metropolis::Bool, forward::Bool, span_old, span_new)
     update = log(draw_uniform(draws, typeof(logp_total))) < update_logprob
     selected = update ? span_new : span_old
     span_bk, span_fw = forward ? (span_old, span_new) : (span_new, span_old)
-    return Span(span_bk.θ_bk, span_bk.ρ_bk, span_bk.grad_bk, span_bk.logp_bk,
-                span_fw.θ_fw, span_fw.ρ_fw, span_fw.grad_fw, span_fw.logp_fw,
-                selected.θ_select, selected.grad_select, selected.logp_pos_select, logp_total)
+    return Span(
+        span_bk.θ_bk, span_bk.ρ_bk, span_bk.grad_bk, span_bk.logp_bk,
+        span_fw.θ_fw, span_fw.ρ_fw, span_fw.grad_fw, span_fw.logp_fw,
+        selected.θ_select, selected.grad_select, selected.logp_pos_select, logp_total
+    )
 end
 
 function build_leaf(logp_grad, span, inv_mass, step, forward, cfg, adapt)
@@ -124,11 +132,15 @@ end
 
 function build_span(draws, logp_grad, inv_mass, step, depth, forward, cfg, last_span, adapt)
     depth == 0 && return build_leaf(logp_grad, last_span, inv_mass, step, forward, cfg, adapt)
-    subspan1 = build_span(draws, logp_grad, inv_mass, step, depth - 1, forward, cfg,
-                          last_span, adapt)
+    subspan1 = build_span(
+        draws, logp_grad, inv_mass, step, depth - 1, forward, cfg,
+        last_span, adapt
+    )
     subspan1 === nothing && return nothing
-    subspan2 = build_span(draws, logp_grad, inv_mass, step, depth - 1, forward, cfg,
-                          subspan1, adapt)
+    subspan2 = build_span(
+        draws, logp_grad, inv_mass, step, depth - 1, forward, cfg,
+        subspan1, adapt
+    )
     subspan2 === nothing && return nothing
     uturn(forward, subspan1, subspan2, inv_mass) && return nothing
     return combine(draws, false, forward, subspan1, subspan2)
@@ -157,7 +169,7 @@ function transition(draws, logp_grad, inv_mass, step, cfg, θ, grad, logp_pos, a
         depth += 1
         combined_uturn && break
     end
-    return (; θ=span.θ_select, grad=span.grad_select, logp=span.logp_pos_select, depth)
+    return (; θ = span.θ_select, grad = span.grad_select, logp = span.logp_pos_select, depth)
 end
 
 end

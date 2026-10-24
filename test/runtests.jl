@@ -1,6 +1,6 @@
 using Walnuts
 using Walnuts: ScriptedDraws, AdamStepSize, WALNUTS, WalnutsParameters, WalnutsState,
-               WalnutsAdaptation
+    WalnutsAdaptation
 using MCMCDiagnosticTools: mcse
 using Statistics: mean
 using Test

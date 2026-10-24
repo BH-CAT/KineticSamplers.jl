@@ -10,7 +10,7 @@ A source of pre-drawn random values for a sampler, consumed in order:
 Running out of any of the three streams throws an error. Under Reactant compilation the
 check cannot run inside the compiled program; call [`check_draws`](@ref) on the result instead.
 """
-struct ScriptedDraws{N<:AbstractMatrix,D<:AbstractVector,U<:AbstractVector,C<:AbstractVector}
+struct ScriptedDraws{N <: AbstractMatrix, D <: AbstractVector, U <: AbstractVector, C <: AbstractVector}
     normals::N
     directions::D
     uniforms::U
@@ -50,9 +50,12 @@ Return a vector of independent standard normal draws with the same axes as `θ`.
 draw_momentum(rng::AbstractRNG, θ) = randn!(rng, similar(θ, float(eltype(θ))))
 
 function draw_momentum(source::ScriptedDraws, θ)
-    size(source.normals, 1) == length(θ) || throw(DimensionMismatch(
-        "ScriptedDraws: momentum draws have length $(size(source.normals, 1)) " *
-        "but θ has length $(length(θ))"))
+    size(source.normals, 1) == length(θ) || throw(
+        DimensionMismatch(
+            "ScriptedDraws: momentum draws have length $(size(source.normals, 1)) " *
+                "but θ has length $(length(θ))"
+        )
+    )
     k = next_index!(source, 1, size(source.normals, 2), "momentum")
     column = source.normals[:, firstindex(source.normals, 2) + k - 1]
     return copyto!(similar(θ, eltype(column)), column)

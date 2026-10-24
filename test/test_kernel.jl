@@ -23,39 +23,46 @@ function kernel_chain(draws, target, inv_mass, h, cfg, θ, num_transitions, adap
     return map(1:num_transitions) do _
         step = adapter isa AdamStepSize ? Walnuts.step_size(adapter) : h
         counting.num_grads[] = 0
-        state, adapter, stats = Walnuts.transition(draws, alg, counting, inv_mass, step,
-                                                   cfg.min_micro_steps, state, adapter)
-        (; state.θ, state.grad, state.logp, stats, adapter, counted_grads=counting.num_grads[])
+        state, adapter, stats = Walnuts.transition(
+            draws, alg, counting, inv_mass, step,
+            cfg.min_micro_steps, state, adapter
+        )
+        (; state.θ, state.grad, state.logp, stats, adapter, counted_grads = counting.num_grads[])
     end
 end
 
-config(; max_error=0.5, max_step_halvings=5, max_depth=10, min_micro_steps=1) =
+config(; max_error = 0.5, max_step_halvings = 5, max_depth = 10, min_micro_steps = 1) =
     (; max_error, max_step_halvings, max_depth, min_micro_steps)
 
 scripted_draws(seed, d, num_transitions, cfg) =
-    ScriptedDraws(randn(Xoshiro(seed), d, num_transitions),
-                  rand(Xoshiro(seed + 1), Bool, num_transitions * cfg.max_depth),
-                  rand(Xoshiro(seed + 2), num_transitions * (2^cfg.max_depth + cfg.max_depth)))
+    ScriptedDraws(
+    randn(Xoshiro(seed), d, num_transitions),
+    rand(Xoshiro(seed + 1), Bool, num_transitions * cfg.max_depth),
+    rand(Xoshiro(seed + 2), num_transitions * (2^cfg.max_depth + cfg.max_depth))
+)
 
 @testset "iterative kernel" begin
     @testset "WALNUTS and WalnutsParameters" begin
         alg = WALNUTS()
         @test (alg.max_error, alg.max_step_halvings, alg.max_depth) == (0.5, 5, 10)
-        @test WALNUTS(; max_error=0.25f0).max_error === 0.25f0
-        @test_throws "max_error must be finite and positive" WALNUTS(; max_error=0.0)
-        @test_throws "max_error must be finite and positive" WALNUTS(; max_error=Inf)
-        @test_throws "max_step_halvings must be at least 1" WALNUTS(; max_step_halvings=0)
-        @test_throws "max_depth must be at least 1" WALNUTS(; max_depth=0)
+        @test WALNUTS(; max_error = 0.25f0).max_error === 0.25f0
+        @test_throws "max_error must be finite and positive" WALNUTS(; max_error = 0.0)
+        @test_throws "max_error must be finite and positive" WALNUTS(; max_error = Inf)
+        @test_throws "max_step_halvings must be at least 1" WALNUTS(; max_step_halvings = 0)
+        @test_throws "max_depth must be at least 1" WALNUTS(; max_depth = 0)
         params = WalnutsParameters(0.3, ones(2))
         @test (params.step_size, params.inverse_mass, params.min_micro_steps) == (0.3, ones(2), 1)
         @test_throws "step_size must be finite and positive" WalnutsParameters(0.0, ones(2))
-        @test_throws "min_micro_steps must be at least 1" WalnutsParameters(0.3, ones(2);
-                                                                            min_micro_steps=0)
+        @test_throws "min_micro_steps must be at least 1" WalnutsParameters(
+            0.3, ones(2);
+            min_micro_steps = 0
+        )
     end
 
     @testset "init checks the log density" begin
         @test_throws "must implement LogDensityProblems with gradients" Walnuts.init(
-            WALNUTS(), θ -> -sum(abs2, θ), zeros(2))
+            WALNUTS(), θ -> -sum(abs2, θ), zeros(2)
+        )
         @test_throws DimensionMismatch Walnuts.init(WALNUTS(), Funnel(3), zeros(2))
         state = Walnuts.init(WALNUTS(), Funnel(3), [0.5, 1.0, -1.0])
         @test (state.logp, state.grad) == Funnel(3)([0.5, 1.0, -1.0])
@@ -63,18 +70,18 @@ scripted_draws(seed, d, num_transitions, cfg) =
 
     configs = [
         ("defaults", config()),
-        ("max_depth = 3", config(; max_depth=3)),
-        ("min_micro_steps = 2", config(; min_micro_steps=2)),
-        ("max_error = 0.05", config(; max_error=0.05)),
-        ("max_step_halvings = 2", config(; max_step_halvings=2)),
+        ("max_depth = 3", config(; max_depth = 3)),
+        ("min_micro_steps = 2", config(; min_micro_steps = 2)),
+        ("max_error = 0.05", config(; max_error = 0.05)),
+        ("max_step_halvings = 2", config(; max_step_halvings = 2)),
     ]
     targets = [
-        ("Gaussian", DiagonalGaussian(collect(range(1.0, 10.0; length=5))), fill(0.5, 5), 0.8),
+        ("Gaussian", DiagonalGaussian(collect(range(1.0, 10.0; length = 5))), fill(0.5, 5), 0.8),
         ("funnel, d = 5", Funnel(5), [2.0, 0.1, -0.2, 0.3, 0.05], 0.6),
         ("funnel, d = 10", Funnel(10), vcat(-1.0, fill(0.2, 9)), 1.0),
     ]
     @testset "matches the reference: $tname, $cname, $(adapt ? "Adam" : "fixed step"), $source" for
-            (tname, target, θ0, h) in targets, (cname, cfg) in configs, adapt in (false, true),
+        (tname, target, θ0, h) in targets, (cname, cfg) in configs, adapt in (false, true),
             source in (:scripted, :rng)
         num_transitions = 150
         d = length(θ0)
@@ -86,10 +93,14 @@ scripted_draws(seed, d, num_transitions, cfg) =
         else
             draws_ref, draws_kernel = Xoshiro(5), Xoshiro(5)
         end
-        expected = reference_chain(draws_ref, target, inv_mass, h, cfg, θ0, num_transitions,
-                                   adapter)
-        actual = kernel_chain(draws_kernel, target, inv_mass, h, cfg, θ0, num_transitions,
-                              adapter)
+        expected = reference_chain(
+            draws_ref, target, inv_mass, h, cfg, θ0, num_transitions,
+            adapter
+        )
+        actual = kernel_chain(
+            draws_kernel, target, inv_mass, h, cfg, θ0, num_transitions,
+            adapter
+        )
         @test all(a.θ == e.θ for (a, e) in zip(actual, expected))
         @test all(a.grad == e.grad for (a, e) in zip(actual, expected))
         @test all(a.logp == e.logp for (a, e) in zip(actual, expected))
@@ -97,8 +108,10 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test all(a.stats.num_macro_steps == e.num_macro_steps for (a, e) in zip(actual, expected))
         @test all(a.stats.num_grads == a.counted_grads for a in actual)
         if adapt
-            @test all(a.adapter.log_step_size == e.adapter.log_step_size
-                      for (a, e) in zip(actual, expected))
+            @test all(
+                a.adapter.log_step_size == e.adapter.log_step_size
+                    for (a, e) in zip(actual, expected)
+            )
         end
         if source === :scripted
             @test draws_kernel.used == draws_ref.used
@@ -109,12 +122,16 @@ scripted_draws(seed, d, num_transitions, cfg) =
 
     @testset "configurations reach each kind of stop" begin
         θ0 = [2.0, 0.1, -0.2, 0.3, 0.05]
-        shallow = kernel_chain(Xoshiro(1), Funnel(5), ones(5), 0.6, config(; max_depth=3), θ0,
-                               300, Walnuts.NoAdaptation())
+        shallow = kernel_chain(
+            Xoshiro(1), Funnel(5), ones(5), 0.6, config(; max_depth = 3), θ0,
+            300, Walnuts.NoAdaptation()
+        )
         @test any(a.stats.depth == 3 for a in shallow)
-        tight = kernel_chain(Xoshiro(1), Funnel(5), ones(5), 0.6,
-                             config(; max_error=0.05, max_step_halvings=2), θ0, 300,
-                             Walnuts.NoAdaptation())
+        tight = kernel_chain(
+            Xoshiro(1), Funnel(5), ones(5), 0.6,
+            config(; max_error = 0.05, max_step_halvings = 2), θ0, 300,
+            Walnuts.NoAdaptation()
+        )
         @test any(a.stats.leaf_failed for a in tight)
         @test any(!a.stats.leaf_failed for a in tight)
     end
@@ -122,15 +139,17 @@ scripted_draws(seed, d, num_transitions, cfg) =
     @testset "Walnuts.run equals repeated Walnuts.step" begin
         θ0 = [2.0, 0.1, -0.2, 0.3, 0.05]
         alg = WALNUTS()
-        params = WalnutsParameters(0.6, ones(5); min_micro_steps=2)
+        params = WalnutsParameters(0.6, ones(5); min_micro_steps = 2)
         stepped = Walnuts.init(alg, Funnel(5), θ0)
         rng = Xoshiro(4)
         infos = map(1:40) do _
             stepped, info = Walnuts.step(rng, alg, Funnel(5), params, stepped)
             (; stepped.θ, info)
         end
-        state, trace = Walnuts.run(Xoshiro(4), alg, Funnel(5), params,
-                                   Walnuts.init(alg, Funnel(5), θ0), 40)
+        state, trace = Walnuts.run(
+            Xoshiro(4), alg, Funnel(5), params,
+            Walnuts.init(alg, Funnel(5), θ0), 40
+        )
         @test trace.positions == reduce(hcat, [s.θ for s in infos])
         for name in keys(infos[1].info)
             @test getfield(trace, name) == [getfield(s.info, name) for s in infos]
@@ -139,18 +158,24 @@ scripted_draws(seed, d, num_transitions, cfg) =
     end
 
     @testset "arbitrary axes" begin
-        scales = collect(range(1.0, 3.0; length=5))
+        scales = collect(range(1.0, 3.0; length = 5))
         cfg = config()
-        plain = kernel_chain(Xoshiro(9), DiagonalGaussian(scales), ones(5), 0.7, cfg, zeros(5),
-                             50, Walnuts.NoAdaptation())
+        plain = kernel_chain(
+            Xoshiro(9), DiagonalGaussian(scales), ones(5), 0.7, cfg, zeros(5),
+            50, Walnuts.NoAdaptation()
+        )
         offset(v) = OffsetArray(v, -2:2)
-        shifted = kernel_chain(Xoshiro(9), DiagonalGaussian(offset(scales)), offset(ones(5)), 0.7,
-                               cfg, offset(zeros(5)), 50, Walnuts.NoAdaptation())
+        shifted = kernel_chain(
+            Xoshiro(9), DiagonalGaussian(offset(scales)), offset(ones(5)), 0.7,
+            cfg, offset(zeros(5)), 50, Walnuts.NoAdaptation()
+        )
         @test all(axes(s.θ) == (-2:2,) && axes(s.grad) == (-2:2,) for s in shifted)
         @test all(parent(s.θ) == p.θ for (s, p) in zip(shifted, plain))
 
         state = Walnuts.init(WALNUTS(), DiagonalGaussian(scales), zeros(5))
-        @test_throws DimensionMismatch Walnuts.step(Xoshiro(1), WALNUTS(), DiagonalGaussian(scales),
-                                                    WalnutsParameters(0.7, ones(4)), state)
+        @test_throws DimensionMismatch Walnuts.step(
+            Xoshiro(1), WALNUTS(), DiagonalGaussian(scales),
+            WalnutsParameters(0.7, ones(4)), state
+        )
     end
 end

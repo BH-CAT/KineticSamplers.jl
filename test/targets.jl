@@ -58,7 +58,7 @@ CountingTarget(target) = CountingTarget(target, Ref(0))
 LogDensityProblems.dimension(counting::CountingTarget) =
     LogDensityProblems.dimension(counting.target)
 
-const CallableTarget = Union{DiagonalGaussian,Funnel,CountingTarget}
+const CallableTarget = Union{DiagonalGaussian, Funnel, CountingTarget}
 
 LogDensityProblems.capabilities(::Type{<:CallableTarget}) = LogDensityProblems.LogDensityOrder{1}()
 LogDensityProblems.logdensity(target::CallableTarget, θ) = first(target(θ))
