@@ -134,18 +134,21 @@ function stiff_correction(stiff, inverse_mass, draws, grads, start, count, capac
     fallback = fill!(similar(draws, d), 1)
     starting(v, alternative) = select(norm(v) > 0, v, alternative)
 
-    # The loops over draws are plain loops, unrolled under Reactant, which misorders the
-    # variables captured by a traced loop nested in another (and traces `map` over a range).
-    ritz_at(i) = lanczos_top(
-        op, (stds, vecs, vals, draws[:, held(i)], no_restriction),
-        starting(whitened_grad(i), fallback), steps, k
-    )
-    ritz = [ritz_at(1)]
-    for i in 2:m
-        push!(ritz, ritz_at(i))
+    # One traced loop over the draws, so the Hessian-vector product is traced once; its results
+    # fill the arrays by masked updates.
+    block = reshape((Base.OneTo(k * m) .- 1) .÷ k .+ 1, 1, :)
+    λ = fill!(similar(draws, k * m), 0)
+    V = fill!(similar(draws, (d, k * m)), 0)
+    i = traced(1)
+    @trace track_numbers = false while i <= m
+        top_vals, top_vecs = lanczos_top(
+            op, (stds, vecs, vals, draws[:, held(i)], no_restriction),
+            starting(whitened_grad(i), fallback), steps, k
+        )
+        λ = λ .+ vec(block .== i) .* repeat(top_vals, m)
+        V = V .+ (block .== i) .* repeat(top_vecs, 1, m)
+        i += 1
     end
-    λ = reduce(vcat, first.(ritz))
-    V = reduce(hcat, last.(ritz))
     W = span_basis(V, T)
     # Each draw's Ritz vectors are orthonormal and lie in the span W, so its Hessian on W is
     # C_i diag(λ_i) C_iᵀ with orthonormal C_i = Wᵀ V_i, and the mean of the powers is one product.
@@ -157,16 +160,15 @@ function stiff_correction(stiff, inverse_mass, draws, grads, start, count, capac
     stiff_vecs = W * E.U[:, 1:k]
 
     outside(v) = v .- W * (W' * v)
-    function bulk_at(i)
+    bulk = fill!(similar(draws, m), 0)
+    i = traced(1)
+    @trace track_numbers = false while i <= m
         start_out = starting(outside(whitened_grad(i)), outside(fallback))
         top_out, _ = lanczos_top(
             op, (stds, vecs, vals, draws[:, held(i)], W), start_out, steps, 1
         )
-        return @allowscalar top_out[1]
-    end
-    bulk = [bulk_at(1)]
-    for i in 2:m
-        push!(bulk, bulk_at(i))
+        bulk = bulk .+ (Base.OneTo(m) .== i) .* sum(top_out)
+        i += 1
     end
     cap = stiff.level * power_mean(bulk, stiff.power)
     shrink = ifelse.(ψ .> cap, cap ./ ψ, one(T))
