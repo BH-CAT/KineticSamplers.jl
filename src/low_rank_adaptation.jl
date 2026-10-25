@@ -335,16 +335,19 @@ as_eltype(::Type{T}, x) where {T} = T.(x)
 """
     span_basis(data, F)
 
-Orthonormal columns spanning the columns of `data`, from the eigendecomposition of its Gram
-matrix, with zero columns for its null space (eigenvalues below `size(data, 2) * eps(F)` times
-the largest).
+Orthonormal columns spanning the columns of `data`, one per column of `data`: the left singular
+vectors of its thin singular value decomposition, with zero columns for singular values below
+`size(data, 2) * eps(F)` times the largest and for columns beyond the dimension. The
+decomposition of `data` itself keeps nearly parallel columns accurate, where one from its Gram
+matrix would square their condition number.
 """
 function span_basis(data, F)
-    gram = data' * data
-    E = symmetric_svd(gram)
+    E = svd_robust(data)
     tol = size(data, 2) * eps(F) * maximum(E.S)
-    scale = ifelse.(E.S .> tol, inv.(sqrt.(E.S)), zero(E.S))
-    return data * (E.U .* reshape(scale, 1, :))
+    basis = E.U .* reshape(E.S .> tol, 1, :)
+    missing_columns = size(data, 2) - size(basis, 2)
+    missing_columns > 0 || return basis
+    return hcat(basis, fill!(similar(basis, (size(basis, 1), missing_columns)), 0))
 end
 
 """

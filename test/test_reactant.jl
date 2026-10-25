@@ -284,7 +284,9 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         )
         compiled = (@compile estimate(args...))(args...)
         concrete = LowRankInverseMass(Array(compiled.stds), Array(compiled.vecs), Array(compiled.vals))
-        @test dense_inverse_mass(concrete) ≈ dense_inverse_mass(expected) rtol = 1.0e-6
+        # As above, XLA's and LAPACK's decompositions of the ill-conditioned covariances agree
+        # only to about 1e-5.
+        @test dense_inverse_mass(concrete) ≈ dense_inverse_mass(expected) rtol = 1.0e-4
     end
 
     # The Gaussian keeps the estimates well conditioned; on the funnel, the first estimates

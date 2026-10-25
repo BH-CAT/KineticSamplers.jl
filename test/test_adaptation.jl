@@ -283,6 +283,18 @@
                 nutpie_low_rank(draws, grads, la.gamma, 2.0; max_rank) rtol = 1.0e-4
         end
 
+        @testset "span_basis stays orthonormal for nearly parallel columns" begin
+            base = normalize(randn(Xoshiro(14), 2000))
+            data = reduce(hcat, (normalize(base .+ 1.0e-8 .* randn(Xoshiro(i), 2000)) for i in 1:8))
+            W = Walnuts.span_basis(data, Float64)
+            @test size(W) == size(data)
+            @test W' * W ≈ I atol = 1.0e-12
+            @test data ≈ W * (W' * data) atol = 1.0e-12
+            wide = Walnuts.span_basis(randn(Xoshiro(15), 3, 5), Float64)
+            @test size(wide) == (3, 5)
+            @test wide' * wide ≈ Diagonal([1, 1, 1, 0, 0]) atol = 1.0e-12
+        end
+
         @testset "spd_mean is accurate for ill-conditioned matrices" begin
             Q = Matrix(qr(randn(Xoshiro(3), 8, 8)).Q)
             b = Symmetric(Q * Diagonal(10.0 .^ range(0, 12; length = 8)) * Q')
