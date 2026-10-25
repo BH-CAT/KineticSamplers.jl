@@ -1,6 +1,7 @@
 """
     WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10, uturn=:generalized,
-            min_depth=0, step_selection=:deterministic, record_failures=false)
+            min_depth=0, step_selection=:deterministic, record_failures=false,
+            dynamics=:euclidean)
 
 The WALNUTS sampler (within-orbit adaptive leapfrog no-U-turn sampler) with these settings,
 which are fixed in a compiled sampling loop:
@@ -23,22 +24,29 @@ which are fixed in a compiled sampling loop:
 - `record_failures`: when true, each transition's `info` also holds `failure_θ`, `failure_ρ`
   and `failure_step`, the position, momentum and signed macro step size at the start of the
   macro step that failed, or NaN if none failed. [`Walnuts.replay_failure`](@ref) repeats that
-  macro step.
+  macro step;
+- `dynamics`: `:euclidean` (Hamiltonian dynamics with the Gaussian kinetic energy of the inverse
+  mass, integrated by leapfrog) or `:isokinetic` (the isokinetic dynamics of [`MAMS`](@ref),
+  whose velocity has unit length in the coordinates whitened by the inverse mass, integrated by
+  the isokinetic leapfrog). Isokinetic step sizes are distances in the whitened coordinates,
+  about `√d` times the Euclidean ones, and need at least 2 dimensions.
 
 The step size, inverse mass and micro steps per macro step are [`WalnutsParameters`](@ref),
 which [`WalnutsAdaptation`](@ref) tunes. Sample with [`Walnuts.init`](@ref),
 [`Walnuts.step`](@ref) and [`Walnuts.run`](@ref).
 """
-struct WALNUTS{T, R}
+struct WALNUTS{T, R, D}
     max_error::T
     max_step_halvings::Int
     max_depth::Int
     uturn::Symbol
     min_depth::Int
     step_selection::Symbol
-    function WALNUTS{T, R}(
-            max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection
-        ) where {T, R}
+    dynamics::D
+    function WALNUTS{T, R, D}(
+            max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection,
+            dynamics
+        ) where {T, R, D}
         R isa Bool || throw(ArgumentError("record_failures must be a Bool, got $(repr(R))"))
         isfinite(max_error) && max_error > 0 ||
             throw(ArgumentError("max_error must be finite and positive, got $max_error"))
@@ -50,30 +58,108 @@ struct WALNUTS{T, R}
         0 <= min_depth <= max_depth || throw(
             ArgumentError("min_depth must be between 0 and max_depth = $max_depth, got $min_depth")
         )
+        dynamics isa Union{EuclideanDynamics, IsokineticDynamics} || throw(
+            ArgumentError("dynamics must be EuclideanDynamics or IsokineticDynamics, got $dynamics")
+        )
         step_selection in (:deterministic, :randomized) || throw(
             ArgumentError(
                 "step_selection must be :deterministic or :randomized, got $(repr(step_selection))"
             )
         )
-        return new{T, R}(
-            max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection
+        return new{T, R, D}(
+            max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection,
+            dynamics
         )
     end
 end
 
-WALNUTS(
-    max_error, max_step_halvings, max_depth, uturn = :generalized, min_depth = 0,
-    step_selection = :deterministic, record_failures = false
-) = WALNUTS{typeof(max_error), record_failures}(
-    max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection
-)
+function WALNUTS(
+        max_error, max_step_halvings, max_depth, uturn = :generalized, min_depth = 0,
+        step_selection = :deterministic, record_failures = false, dynamics = :euclidean
+    )
+    dynamics = walnuts_dynamics(dynamics)
+    return WALNUTS{typeof(max_error), record_failures, typeof(dynamics)}(
+        max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection, dynamics
+    )
+end
 
 WALNUTS(;
     max_error = 0.5, max_step_halvings = 5, max_depth = 10, uturn = :generalized,
-    min_depth = 0, step_selection = :deterministic, record_failures = false
+    min_depth = 0, step_selection = :deterministic, record_failures = false,
+    dynamics = :euclidean
 ) = WALNUTS(
-    max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection, record_failures
+    max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection, record_failures,
+    dynamics
 )
+
+"""
+    EuclideanDynamics()
+
+Hamiltonian dynamics with the Gaussian kinetic energy of the inverse mass (see [`WALNUTS`](@ref)).
+"""
+struct EuclideanDynamics end
+
+"""
+    IsokineticDynamics()
+
+The isokinetic dynamics of [`MAMS`](@ref) in a [`WALNUTS`](@ref) orbit. A state's momentum is
+`L⁻ᵀ u` for its unit velocity `u` in the whitened coordinates (see [`whitened`](@ref)), so the
+U-turn checks compare whitened velocities, and its joint log density is the log density minus
+the kinetic energy gained since the start of the orbit.
+"""
+struct IsokineticDynamics end
+
+walnuts_dynamics(dynamics::Union{EuclideanDynamics, IsokineticDynamics}) = dynamics
+
+function walnuts_dynamics(dynamics)
+    dynamics === :euclidean && return EuclideanDynamics()
+    dynamics === :isokinetic && return IsokineticDynamics()
+    throw(ArgumentError("dynamics must be :euclidean or :isokinetic, got $(repr(dynamics))"))
+end
+
+"""
+    start_momentum(dynamics, inv_mass, z)
+
+The momentum at the start of an orbit, from the standard normal `z`.
+"""
+start_momentum(::EuclideanDynamics, inv_mass, z) = momentum(inv_mass, z)
+start_momentum(::IsokineticDynamics, inv_mass, z) = momentum(inv_mass, unit_vector(z))
+
+"""
+    logp_kinetic(dynamics, ρ, v, inv_mass)
+
+The kinetic term of the joint log density at the start of an orbit.
+"""
+logp_kinetic(::EuclideanDynamics, ρ, v, inv_mass) = logp_momentum(ρ, v, inv_mass)
+logp_kinetic(::IsokineticDynamics, ρ, v, inv_mass) = zero(eltype(ρ))
+
+"""
+    integrate(dynamics, ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos, logp)
+
+`num_steps` steps of size `step` of `dynamics` from `(θ, ρ)`, where `logp_pos` and `logp` are
+the log density and the joint log density there. Returns the end's position, momentum,
+gradient, log density, velocity `Σ ρ` and joint log density.
+"""
+function integrate(::EuclideanDynamics, ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos, logp)
+    θ, ρ, grad, logp_pos, v = leapfrog(ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos)
+    return θ, ρ, grad, logp_pos, v, logp_pos + logp_momentum(ρ, v, inv_mass)
+end
+
+function integrate(::IsokineticDynamics, ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos, logp)
+    state = IsokineticState(copy(θ), unit_vector(whitened(inv_mass, ρ)), copy(logp_pos), copy(grad))
+    kinetic_change = traced(zero(logp))
+    n = traced(0)
+    @trace track_numbers = false while n < num_steps
+        state, k = isokinetic_step(ISOKINETIC_LEAPFROG, ℓ, inv_mass, state, step)
+        kinetic_change += k
+        n += 1
+    end
+    (; θ, u) = state
+    return θ, momentum(inv_mass, u), state.grad, state.logp, unwhitened(inv_mass, u),
+        logp + (state.logp - logp_pos) - kinetic_change
+end
+
+const ISOKINETIC_LEAPFROG = (; integrator = :leapfrog)
 
 record_failures(::WALNUTS{T, R}) where {T, R} = R
 
@@ -211,10 +297,10 @@ end
 const SEARCHING, REVERSING, SUCCEEDED, FAILED = 0, 1, 2, 3
 
 """
-    macro_step(ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ, ρ,
-               v, grad, logp_pos, logp, divergence_threshold)
+    macro_step(dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps,
+               max_step_halvings, θ, ρ, v, grad, logp_pos, logp, divergence_threshold)
 
-One macro step of size `h` from `(θ, ρ)` in direction `forward`, where `v = Σ ρ` is the
+One macro step of `dynamics` of size `h` from `(θ, ρ)` in direction `forward`, where `v = Σ ρ` is the
 velocity, and `logp_pos` and `logp` are the log density and the joint log density at the start. Tries
 `min_micro_steps * 2^k` micro steps of size `h / 2^k` for `k = 0, 1, …, max_step_halvings - 1`
 until the joint log density changes by at most `max_error`, then checks from the end state with
@@ -229,7 +315,7 @@ passed or the passing count was not reversible (the returned state is then meani
 relaxed).
 """
 function macro_step(
-        ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ,
+        dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ,
         ρ, v, grad, logp_pos, logp, divergence_threshold
     )
     relaxed = !isnothing(divergence_threshold)
@@ -244,10 +330,11 @@ function macro_step(
     logp_pos_start, logp_start = copy(logp_pos), copy(logp)
     @trace track_numbers = false while phase < SUCCEEDED
         step = signed_h * (min_micro_steps / num_steps)
-        θ_try, ρ_try, grad_try, logp_pos_try, v_try =
-            leapfrog(ℓ, inv_mass, step, num_steps, θ_start, ρ_start, grad_start, logp_pos_start)
+        θ_try, ρ_try, grad_try, logp_pos_try, v_try, logp_try = integrate(
+            dynamics, ℓ, inv_mass, step, num_steps, θ_start, ρ_start, grad_start,
+            logp_pos_start, logp_start
+        )
         num_grads += num_steps
-        logp_try = logp_pos_try + logp_momentum(ρ_try, v_try, inv_mass)
         energy_error = abs(logp_start - logp_try)
         within = relaxed ? logp_start - logp_try <= divergence_threshold :
             energy_error <= max_error
@@ -303,7 +390,7 @@ function micro_probability(count, smallest, max_num_steps)
 end
 
 """
-    macro_step_randomized(ℓ, inv_mass, h, forward, max_error, min_micro_steps,
+    macro_step_randomized(dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps,
                           max_step_halvings, θ, ρ, v, grad, logp_pos, logp, u)
 
 A randomized macro step (WALNUTS-R2P). Finds the smallest count `min_micro_steps * 2^k`
@@ -317,8 +404,8 @@ log of the backward over the forward probability of the count used (see
 probability ratio is 0. `α` is the acceptance statistic of the first attempt.
 """
 function macro_step_randomized(
-        ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ, ρ, v, grad,
-        logp_pos, logp, u
+        dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ, ρ,
+        v, grad, logp_pos, logp, u
     )
     signed_h = ifelse(forward, h, -h)
     max_num_steps = min_micro_steps * 2^(max_step_halvings - 1)
@@ -330,12 +417,11 @@ function macro_step_randomized(
     θ_end, ρ_end, v_end, grad_end = copy(θ), copy(ρ), copy(v), copy(grad)
     logp_pos_end, logp_end = copy(logp_pos), copy(logp)
     @trace track_numbers = false while !found & (num_steps <= max_num_steps)
-        θ_try, ρ_try, grad_try, logp_pos_try, v_try = leapfrog(
-            ℓ, inv_mass, signed_h * (min_micro_steps / num_steps), num_steps, θ, ρ, grad,
-            logp_pos
+        θ_try, ρ_try, grad_try, logp_pos_try, v_try, logp_try = integrate(
+            dynamics, ℓ, inv_mass, signed_h * (min_micro_steps / num_steps), num_steps, θ, ρ,
+            grad, logp_pos, logp
         )
         num_grads += num_steps
-        logp_try = logp_pos_try + logp_momentum(ρ_try, v_try, inv_mass)
         energy_error = abs(logp - logp_try)
         α_try = exp(-energy_error)
         α = ifelse(
@@ -356,11 +442,11 @@ function macro_step_randomized(
     count = ifelse(refine, 2 * smallest_forward, smallest_forward)
     count_within = traced(true)
     @trace track_numbers = false if refine
-        θ_end, ρ_end, grad_end, logp_pos_end, v_end = leapfrog(
-            ℓ, inv_mass, signed_h * (min_micro_steps / count), count, θ, ρ, grad, logp_pos
+        θ_end, ρ_end, grad_end, logp_pos_end, v_end, logp_end = integrate(
+            dynamics, ℓ, inv_mass, signed_h * (min_micro_steps / count), count, θ, ρ, grad,
+            logp_pos, logp
         )
         num_grads += count
-        logp_end = logp_pos_end + logp_momentum(ρ_end, v_end, inv_mass)
         count_within = abs(logp - logp_end) <= max_error
     end
 
@@ -369,13 +455,12 @@ function macro_step_randomized(
     back_steps = traced(copy(min_micro_steps))
     back_found = traced(false)
     @trace track_numbers = false while found & !back_found & (back_steps < count)
-        _, ρ_back, _, logp_pos_back, v_back = leapfrog(
-            ℓ, inv_mass, signed_h * (min_micro_steps / back_steps), back_steps, θ_end,
-            -ρ_end, grad_end, logp_pos_end
-        )
+        logp_back = integrate(
+            dynamics, ℓ, inv_mass, signed_h * (min_micro_steps / back_steps), back_steps,
+            θ_end, -ρ_end, grad_end, logp_pos_end, logp_end
+        )[6]
         num_grads += back_steps
-        back_found =
-            abs(logp_end - (logp_pos_back + logp_momentum(ρ_back, v_back, inv_mass))) <= max_error
+        back_found = abs(logp_end - logp_back) <= max_error
         back_steps = ifelse(back_found, back_steps, 2 * back_steps)
     end
     smallest_backward = ifelse(back_found, back_steps, ifelse(count_within, count, 0))
@@ -414,10 +499,14 @@ function transition(
                 "$(axes(θ0)), $(axes(grad0)), $(mass_axes(inv_mass))"
         )
     )
-    ρ0 = momentum(inv_mass, draw_momentum(draws, θ0))
+    dynamics = alg.dynamics
+    dynamics isa IsokineticDynamics && length(θ0) < 2 && throw(
+        ArgumentError("isokinetic dynamics need at least 2 dimensions, got $(length(θ0))")
+    )
+    ρ0 = start_momentum(dynamics, inv_mass, draw_momentum(draws, θ0))
     # Each momentum travels with its velocity `Σ ρ`, which the U-turn checks reuse.
     v0 = velocity(inv_mass, ρ0)
-    logp0 = logp_pos0 + logp_momentum(ρ0, v0, inv_mass)
+    logp0 = logp_pos0 + logp_kinetic(dynamics, ρ0, v0, inv_mass)
     T = typeof(logp0)
     (; max_error, max_step_halvings, max_depth) = alg
     generalized = alg.uturn === :generalized
@@ -476,14 +565,14 @@ function transition(
         if randomized
             ok, θ_new, ρ_new, v_new, grad_new, logp_pos_new, logp_new, α, n, log_ratio =
                 macro_step_randomized(
-                ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
+                dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
                 start..., draw_uniform(draws, T)
             )
             log_ratio_new = ifelse(forward, log_ratio_fw, log_ratio_bk) + log_ratio
             weight_new = logp_new + log_ratio_new
         else
             ok, θ_new, ρ_new, v_new, grad_new, logp_pos_new, logp_new, α, n = macro_step(
-                ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
+                dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
                 start..., divergence_threshold
             )
             log_ratio_new = zero(T)
@@ -651,19 +740,19 @@ function replay_failure(
     alg.step_selection === :deterministic || throw(
         ArgumentError("replay_failure needs step_selection = :deterministic")
     )
-    inv_mass, m = params.inverse_mass, params.min_micro_steps
+    inv_mass, m, dynamics = params.inverse_mass, params.min_micro_steps, alg.dynamics
     logp_pos, grad = logdensity_and_gradient(ℓ, θ)
-    logp = logp_pos + logp_momentum(ρ, inv_mass)
+    v = velocity(inv_mass, ρ)
+    logp = logp_pos + logp_kinetic(dynamics, ρ, v, inv_mass)
     ok = first(
         macro_step(
-            ℓ, inv_mass, abs(step), step > 0, alg.max_error, m, alg.max_step_halvings, θ, ρ,
-            velocity(inv_mass, ρ), grad, logp_pos, logp, divergence_threshold
+            dynamics, ℓ, inv_mass, abs(step), step > 0, alg.max_error, m,
+            alg.max_step_halvings, θ, ρ, v, grad, logp_pos, logp, divergence_threshold
         )
     )
     num_steps = [m * 2^k for k in 0:(alg.max_step_halvings - 1)]
     energy_change = map(num_steps) do n
-        _, ρ_end, _, logp_pos_end = leapfrog(ℓ, inv_mass, step * m / n, n, θ, ρ, grad, logp_pos)
-        logp_pos_end + logp_momentum(ρ_end, inv_mass) - logp
+        integrate(dynamics, ℓ, inv_mass, step * m / n, n, θ, ρ, grad, logp_pos, logp)[6] - logp
     end
     return (; ok, num_steps, energy_change)
 end

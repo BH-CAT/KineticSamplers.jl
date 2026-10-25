@@ -63,6 +63,11 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             WALNUTS(; step_selection = :randomized, uturn = :generalized, min_depth = 2), 1,
             1.0e-6,
         ),
+        ("isokinetic", WALNUTS(; dynamics = :isokinetic), 1, 1.0e-10),
+        (
+            "isokinetic, randomized step selection",
+            WALNUTS(; dynamics = :isokinetic, step_selection = :randomized), 1, 1.0e-6,
+        ),
     ]
     @testset "compiled run matches the CPU: $tname, $cname" for (tname, ℓ, θ0, h) in targets,
             (cname, alg, m0, rtol) in configs
@@ -180,15 +185,16 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         end
     end
 
-    @testset "compiled run with a low-rank inverse mass matches the CPU: $tname, $uturn" for
-        (tname, ℓ, θ0, h) in targets, uturn in (:endpoint, :generalized)
+    @testset "compiled run with a low-rank inverse mass matches the CPU: $tname, $uturn, $dynamics" for
+        (tname, ℓ, θ0, h) in targets, uturn in (:endpoint, :generalized),
+            dynamics in (:euclidean, :isokinetic)
         n = 30
         d = length(θ0)
         rng = Xoshiro(8)
         vecs = Matrix(qr(randn(rng, d, 2)).Q)
         inv_mass = LowRankInverseMass(exp.(0.2 .* randn(rng, d)), vecs, [4.0, 0.3])
         params = WalnutsParameters(h, inv_mass)
-        alg = WALNUTS(; uturn)
+        alg = WALNUTS(; uturn, dynamics)
         state = Walnuts.init(alg, ℓ, θ0)
         expected_state, expected = Walnuts.run(chunk_draws(d, n), alg, ℓ, params, state, n)
 

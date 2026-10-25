@@ -215,6 +215,47 @@ scripted_draws(seed, d, num_transitions, cfg) =
         end
     end
 
+    @testset "isokinetic dynamics" begin
+        @test WALNUTS().dynamics isa Walnuts.EuclideanDynamics
+        @test WALNUTS(; dynamics = :isokinetic).dynamics isa Walnuts.IsokineticDynamics
+        @test_throws "dynamics must be :euclidean or :isokinetic" WALNUTS(; dynamics = :esh)
+        alg = WALNUTS(; dynamics = :isokinetic)
+        @test_throws "isokinetic dynamics need at least 2 dimensions" Walnuts.step(
+            Xoshiro(1), alg, DiagonalGaussian([1.0]), WalnutsParameters(0.5, [1.0]),
+            Walnuts.init(alg, DiagonalGaussian([1.0]), [0.0])
+        )
+    end
+
+    d_iso = 6
+    B_iso = randn(Xoshiro(12), d_iso, d_iso)
+    cov_iso = B_iso * B_iso' ./ d_iso + 0.1I
+    low_rank_iso = LowRankInverseMass(
+        sqrt.(diag(cov_iso)), Matrix(qr(randn(Xoshiro(13), d_iso, 2)).Q), [3.0, 0.5]
+    )
+    iso_cases = [
+        ("generalized U-turn", WALNUTS(; dynamics = :isokinetic), diag(cov_iso)),
+        ("endpoint U-turn", WALNUTS(; dynamics = :isokinetic, uturn = :endpoint), diag(cov_iso)),
+        (
+            "randomized step selection",
+            WALNUTS(; dynamics = :isokinetic, step_selection = :randomized), diag(cov_iso),
+        ),
+        ("step halvings", WALNUTS(; dynamics = :isokinetic, max_error = 0.05), diag(cov_iso)),
+        ("low-rank inverse mass", WALNUTS(; dynamics = :isokinetic), low_rank_iso),
+    ]
+    @testset "isokinetic dynamics sample a correlated Gaussian: $name" for (name, alg, inv_mass) in
+        iso_cases
+        target = CorrelatedGaussian(fill(1.0, d_iso), cov_iso)
+        params = WalnutsParameters(0.5 * sqrt(d_iso), inv_mass)
+        _, trace = Walnuts.run(
+            Xoshiro(14), alg, target, params, Walnuts.init(alg, target, zeros(d_iso)), 20_000
+        )
+        for k in 1:d_iso
+            x = trace.positions[k, 1001:end]
+            @test abs((mean(x) - 1) / mcse(x)) < 5
+            @test abs((mean(abs2, x .- 1) - cov_iso[k, k]) / mcse(abs2.(x .- 1))) < 5
+        end
+    end
+
     @testset "configurations reach each kind of stop" begin
         θ0 = [2.0, 0.1, -0.2, 0.3, 0.05]
         shallow = kernel_chain(

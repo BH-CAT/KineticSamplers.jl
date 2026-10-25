@@ -444,21 +444,35 @@
         end
     end
 
-    @testset "the defaults adapt from a far start and sample a correlated Gaussian" begin
+    @testset "the defaults adapt from a far start and sample a correlated Gaussian: $dynamics" for
+        dynamics in (:euclidean, :isokinetic)
         d = 6
         rng = Xoshiro(21)
         basis = Matrix(qr(randn(rng, d, d)).Q)
         cov = basis * Diagonal([400.0, 25.0, 1.0, 1.0, 0.01, 1.0e-4]) * basis'
         target = CorrelatedGaussian(fill(-3.0, d), cov)
         defaults = WalnutsAdaptation()
-        astate, _ = Walnuts.run(
-            Xoshiro(22), defaults, WALNUTS(), target,
+        alg = WALNUTS(; dynamics)
+        astate, wtrace = Walnuts.run(
+            Xoshiro(22), defaults, alg, target,
             Walnuts.init(defaults, target, fill(50.0, d)), 1000
         )
         params = Walnuts.parameters(defaults, astate)
         precision_in_metric = dense_inverse_mass(params.inverse_mass) * inv(cov)
         @test all(x -> 0.5 < x < 2, real.(eigvals(precision_in_metric)))
-        _, trace = Walnuts.run(Xoshiro(23), WALNUTS(), target, params, astate.state, 4000)
+        if dynamics === :isokinetic
+            # The Euclidean opening's step size is scaled by √d when the isokinetic phase starts.
+            opening_end = Walnuts.step_size(
+                first(
+                    Walnuts.run(
+                        Xoshiro(22), defaults, WALNUTS(), target,
+                        Walnuts.init(defaults, target, fill(50.0, d)), defaults.opening
+                    )
+                ).step_size
+            )
+            @test wtrace.step_size[defaults.opening + 1] ≈ sqrt(d) * opening_end
+        end
+        _, trace = Walnuts.run(Xoshiro(23), alg, target, params, astate.state, 4000)
         draws = permutedims(trace.positions)
         for k in 1:d
             x = draws[:, k]

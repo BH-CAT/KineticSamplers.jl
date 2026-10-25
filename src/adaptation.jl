@@ -65,8 +65,11 @@ adaptation is scheduled for them):
 The first `opening` iterations are relaxed: a macro step passes unless the joint log density
 drops by more than `divergence_threshold`, without a reversibility check, and the step-size
 statistic is `min(1, exp(-ΔH))`. This moves a chain started far from the posterior, where no
-step halving meets `max_error`. After the opening, the adaptation restarts (see
-[`Walnuts.restart`](@ref)) from the position, step size and inverse mass reached.
+step halving meets `max_error`. The opening uses Euclidean dynamics whatever the `dynamics` of
+the [`WALNUTS`](@ref) sampler. After it, the adaptation restarts (see
+[`Walnuts.restart`](@ref)) from the position, step size and inverse mass reached, with the step
+size scaled by `√d` for isokinetic dynamics; the initial step size is therefore a Euclidean one
+when `opening > 0`.
 
 With `restart_step_size`, the step-size adapter restarts from the current step size once the
 mass estimate stops changing (the last `final_fraction` of a [`LowRankMassAdaptation`](@ref)),
@@ -481,10 +484,43 @@ step(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate::WalnutsAdaptation
     adaptation_step(rng, adapt, alg, ℓ, astate, nothing)
 
 function step(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, os::OpeningState)
-    astate, info = adaptation_step(rng, adapt, alg, ℓ, os.astate, adapt.divergence_threshold)
+    astate, info = adaptation_step(
+        rng, adapt, opening_algorithm(alg), ℓ, os.astate, adapt.divergence_threshold
+    )
     remaining = os.remaining - 1
     remaining > 0 && return OpeningState(astate, remaining), info
-    return restart(adapt, astate), info
+    return end_opening(adapt, alg, astate), info
+end
+
+"""
+The opening runs Euclidean dynamics, which move a chain started far from the posterior where
+isokinetic steps fail: `alg` with Euclidean dynamics.
+"""
+opening_algorithm(alg::WALNUTS{T, R, EuclideanDynamics}) where {T, R} = alg
+opening_algorithm(alg::WALNUTS{T, R}) where {T, R} = WALNUTS{T, R, EuclideanDynamics}(
+    alg.max_error, alg.max_step_halvings, alg.max_depth, alg.uturn, alg.min_depth,
+    alg.step_selection, EuclideanDynamics()
+)
+
+"""
+The adaptation restarted after the opening for `alg`. An isokinetic step is a distance in the
+whitened coordinates, about `√d` times a Euclidean step, so the step size is scaled by `√d`.
+"""
+end_opening(adapt, alg::WALNUTS{T, R, EuclideanDynamics}, astate) where {T, R} =
+    restart(adapt, astate)
+
+function end_opening(adapt, alg::WALNUTS, astate)
+    adapter = astate.step_size
+    log_scale = log(sqrt(oftype(float(adapt.target_accept), length(astate.state.θ))))
+    scaled = StepSizeAdapter(
+        adapter.log_step_size .+ log_scale, adapter.rule, adapter.state, adapter.target_accept
+    )
+    return restart(
+        adapt, WalnutsAdaptationState(
+            astate.state, scaled, astate.mass, astate.trajectory_size_total,
+            astate.trajectory_count, astate.iteration
+        )
+    )
 end
 
 function adaptation_step(rng, adapt, alg, ℓ, astate, divergence_threshold)
@@ -547,12 +583,13 @@ function run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, os::OpeningState,
         )
     )
     trace = adaptation_trace(adapt, alg, os.astate.state.θ, n)
-    astate, i = record_steps!(
-        trace, adaptation_advance(rng, adapt, alg, ℓ, adapt.divergence_threshold),
-        copy(os.astate), traced(0), copy(os.remaining)
+    opening = adaptation_advance(
+        rng, adapt, opening_algorithm(alg), ℓ, adapt.divergence_threshold
     )
+    astate, i = record_steps!(trace, opening, copy(os.astate), traced(0), copy(os.remaining))
     astate, _ = record_steps!(
-        trace, adaptation_advance(rng, adapt, alg, ℓ, nothing), restart(adapt, astate), i, n
+        trace, adaptation_advance(rng, adapt, alg, ℓ, nothing), end_opening(adapt, alg, astate),
+        i, n
     )
     return astate, trace
 end
