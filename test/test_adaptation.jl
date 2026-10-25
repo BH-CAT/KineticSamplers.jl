@@ -504,6 +504,27 @@
                 nutpie_low_rank(draws[:, held], grads[:, held], la.gamma, 2.0) rtol = 1.0e-4
         end
 
+        @testset "record_every keeps every k-th draw" begin
+            d, n, k = 2, 600, 3
+            every = Walnuts.LowRankMassAdaptation(n; record_every = k, skip_unmoved = false)
+            @test_throws "record_every must be at least 1" Walnuts.LowRankMassAdaptation(
+                n; record_every = 0
+            )
+            @test every.capacity < Walnuts.LowRankMassAdaptation(n).capacity
+            ms = Walnuts.fresh_mass(every, zeros(d), ones(d))
+            for draw in 0:(n - 1)
+                # The first coordinate records the draw number.
+                ms = Walnuts.observe_mass(
+                    every, ms, draw, [Float64(draw), randn(Xoshiro(draw), 1)[1]], randn(d), true
+                )
+            end
+            columns = [rem(ms.start + j, every.capacity) + 1 for j in 0:(ms.count - 1)]
+            held = Int.(ms.draws[1, columns])
+            @test all(==(0), rem.(held, k))
+            @test diff(held) == fill(k, ms.count - 1)
+            @test last(held) < every.final_start
+        end
+
         @testset "adapts to a correlated Gaussian and then samples it" begin
             d = 6
             rng = Xoshiro(12)

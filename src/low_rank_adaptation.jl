@@ -2,7 +2,8 @@
     LowRankMassAdaptation(num_warmup; gamma=1e-5, eigval_cutoff=2.0, early_fraction=0.3,
                           final_fraction=0.15, early_switch=10, first_window=80,
                           window_growth=1.5, max_window=nothing, update_every=1,
-                          max_rank=nothing, skip_unmoved=true, stiff=nothing)
+                          max_rank=nothing, skip_unmoved=true, record_every=1,
+                          stiff=nothing)
 
 Adaptation of a [`LowRankInverseMass`](@ref) over `num_warmup` iterations, as in nutpie:
 
@@ -24,8 +25,10 @@ Adaptation of a [`LowRankInverseMass`](@ref) over `num_warmup` iterations, as in
 `max_window = nothing` leaves the windows unbounded, `update_every = nothing` estimates only
 at switches, and `max_rank = nothing` keeps every direction. With `skip_unmoved`, as in
 nutpie, the windows skip a draw that is the starting point of its transition, or within four
-macro steps of it when a macro step failed. The draws and gradients live in
-fixed-size buffers, so the estimate traces.
+macro steps of it when a macro step failed. With `record_every = k`, only every `k`-th draw
+joins the windows, so a window of the same size spans `k` times more of the chain; window sizes
+count the draws held. The draws and gradients live in fixed-size buffers, so the estimate
+traces.
 
 With `stiff = StiffDirections(hvp; ...)`, each estimate from a fraction of warmup on also
 shrinks the inverse mass along stiff directions found from Hessian-vector products at held
@@ -45,6 +48,7 @@ struct LowRankMassAdaptation{T, S}
     update_every::Int
     max_rank::Int
     skip_unmoved::Bool
+    record_every::Int
     stiff::S
     capacity::Int
 end
@@ -53,7 +57,7 @@ function LowRankMassAdaptation(
         num_warmup::Integer; gamma = 1.0e-5, eigval_cutoff = 2.0, early_fraction = 0.3,
         final_fraction = 0.15, early_switch = 10, first_window = 80, window_growth = 1.5,
         max_window = nothing, update_every = 1, max_rank = nothing, skip_unmoved = true,
-        stiff = nothing
+        record_every = 1, stiff = nothing
     )
     num_warmup >= 1 || throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
     gamma > 0 || throw(ArgumentError("gamma must be positive, got $gamma"))
@@ -73,6 +77,8 @@ function LowRankMassAdaptation(
         isnothing(value) || value >= 1 ||
             throw(ArgumentError("$name must be at least 1 or nothing, got $value"))
     end
+    record_every >= 1 ||
+        throw(ArgumentError("record_every must be at least 1, got $record_every"))
     stiff isa Union{Nothing, StiffDirections} ||
         throw(ArgumentError("stiff must be nothing or a StiffDirections, got $stiff"))
     unbounded(x) = something(x, typemax(Int))
@@ -82,7 +88,7 @@ function LowRankMassAdaptation(
     settings = (
         num_warmup, gamma, eigval_cutoff, early_end, final_start, early_switch, first_window,
         window_growth, unbounded(max_window), unbounded(update_every), unbounded(max_rank),
-        skip_unmoved, stiff,
+        skip_unmoved, record_every, stiff,
     )
     capacity = window_capacity(LowRankMassAdaptation{T, typeof(stiff)}(settings..., 0))
     return LowRankMassAdaptation{T, typeof(stiff)}(settings..., capacity)
@@ -93,30 +99,31 @@ round_half_up(x) = (whole = floor(x); whole + ifelse(x - whole >= 0.5, one(whole
 """
     window_update(la::LowRankMassAdaptation, draw, count, split, window, kept=true)
 
-The window bookkeeping for draw number `draw` (from 0), which joins the windows if `kept`:
-`count` draws are kept, the first `split` of them in the foreground, and `window` is the
-current main-phase window size. Returns whether the windows are adapting (`adapting`), the
-number of draws held once the draw is added
-(`held`), whether the windows switch, how many draws to drop from the front, and the new
-`count`, `split` and `window`.
+The window bookkeeping for draw number `draw` (from 0), which joins the windows if `kept` and
+it is one of every `la.record_every` draws: `count` draws are kept, the first `split` of them
+in the foreground, and `window` is the current main-phase window size. Returns whether the
+windows are adapting (`adapting`), whether the draw joins them (`added`), the number of draws
+held once it is added (`held`), whether the windows switch, how many draws to drop from the
+front, and the new `count`, `split` and `window`.
 """
 function window_update(la::LowRankMassAdaptation, draw, count, split, window, kept = true)
     adapting = draw < la.final_start
     early = draw < la.early_end
     window = ifelse(draw == la.early_end, min(max(window, count - split), la.max_window), window)
-    count = count + ifelse(adapting & kept, 1, 0)
+    added = adapting & kept & (rem(draw, la.record_every) == 0)
+    count = count + ifelse(added, 1, 0)
     held = count
     background = count - split
     switch_after = ifelse(early, la.early_switch, window)
     grown = max(window + 1, unsafe_trunc(Int, round_half_up(window * la.window_growth)))
     next_window = ifelse(early, la.early_switch, min(grown, la.max_window))
-    late = next_window + draw > la.final_start
+    late = next_window * la.record_every + draw > la.final_start
     switching = adapting & (background >= switch_after) & (!late | (background >= la.max_window))
     dropped = ifelse(switching, split, 0)
     count = count - dropped
     split = ifelse(switching, count, split)
     window = ifelse(switching & !early, next_window, window)
-    return (; adapting, held, switching, dropped, count, split, window)
+    return (; adapting, added, held, switching, dropped, count, split, window)
 end
 
 """
@@ -197,13 +204,13 @@ Base.copy(ms::LowRankMassState) = LowRankMassState(
 function observe_mass(la::LowRankMassAdaptation, ms::LowRankMassState, draw, θ, grad, kept)
     capacity = la.capacity
     keep = kept | !la.skip_unmoved
-    (; adapting, switching, dropped, count, split, window) =
+    (; adapting, added, switching, dropped, count, split, window) =
         window_update(la, draw, ms.count, ms.split, ms.window, keep)
     slot = rem(ms.start + ms.count, capacity) + 1
     # The buffers are updated in place: copying d × capacity arrays per draw is too costly.
     draws, grads = ms.draws, ms.grads
-    draws[:, slot] = select(adapting & keep, θ, draws[:, slot])
-    grads[:, slot] = select(adapting & keep, grad, grads[:, slot])
+    draws[:, slot] = select(added, θ, draws[:, slot])
+    grads[:, slot] = select(added, grad, grads[:, slot])
     start = rem(ms.start + dropped, capacity)
     estimating = adapting & (count >= 3) & (switching | (draw - ms.last_update >= la.update_every))
     last_update = ifelse(estimating, draw, ms.last_update)
