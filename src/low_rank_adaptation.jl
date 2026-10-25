@@ -219,25 +219,26 @@ svd_robust(A::StridedMatrix{<:LinearAlgebra.BlasFloat}) = svd(A; alg = LinearAlg
 svd_robust(A) = svd(A)
 
 """
-    symmetric_power(A, p)
-
-`A^p` for a symmetric positive definite `A`, from [`symmetric_svd`](@ref).
-"""
-function symmetric_power(A, p)
-    F = symmetric_svd(A)
-    return (F.U .* reshape(F.S .^ p, 1, :)) * F.U'
-end
-
-"""
     spd_mean(a, b)
 
 The geometric mean of the symmetric positive definite matrices `a` and `b⁻¹`: the symmetric
-positive definite `x` with `x b x = a`.
+positive definite `x` with `x b x = a`. With the Cholesky factors `b = UᵀU` and `a = LLᵀ` and
+the singular value decomposition `U L = W S Vᵀ`, it is `x = U⁻¹ W S Wᵀ U⁻ᵀ`. This stays
+accurate when `a` and `b` are ill-conditioned, unlike forming `b^(±1/2)` from their
+eigenvalues, which loses the directions where `b` is small to roundoff.
 """
 function spd_mean(a, b)
-    b_half = symmetric_power(b, 0.5)
-    b_inv_half = symmetric_power(b, -0.5)
-    return b_inv_half * symmetric_power(b_half * a * b_half, 0.5) * b_inv_half
+    U = cholesky_upper(b)
+    F = svd_robust(U * cholesky_upper(a)')
+    Z = LinearAlgebra.UpperTriangular(U) \ F.U
+    return (Z .* reshape(F.S, 1, :)) * Z'
+end
+
+# The upper triangular `U` with `A = UᵀU`, as a plain matrix: Reactant's Cholesky
+# factorization has `factors` but no `U` property.
+function cholesky_upper(A)
+    C = LinearAlgebra.cholesky(LinearAlgebra.Symmetric(A))
+    return LinearAlgebra.triu(C.uplo == 'U' ? C.factors : C.factors')
 end
 
 """

@@ -5,7 +5,7 @@ using LinearAlgebra: Diagonal, I, Symmetric, dot, eigen, eigvals, qr, svd
 using MCMCDiagnosticTools: mcse
 using Statistics: mean, std, var
 using Test
-using Random: Xoshiro, randn, rand
+using Random: Xoshiro, randn, rand, randperm
 
 include("targets.jl")
 include("reference_walnuts.jl")

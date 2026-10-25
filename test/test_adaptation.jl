@@ -277,18 +277,44 @@
             )
             @test size(estimate.vecs, 2) == Walnuts.low_rank_dimension(la, d)
             max_rank = something(get(caps, :max_rank, nothing), d)
-            # γ = 1e-5 makes the covariances ill-conditioned, so the two routes to their
-            # square roots differ in the sixth digit.
+            # γ = 1e-5 makes the covariances ill-conditioned, and the reference forms their
+            # square roots from eigenvalues, which agrees to about the sixth digit.
             @test dense_inverse_mass(estimate) ≈
                 nutpie_low_rank(draws, grads, la.gamma, 2.0; max_rank) rtol = 1.0e-4
         end
 
-        @testset "symmetric_power uses the symmetric part" begin
-            B = randn(Xoshiro(3), 4, 4)
-            A = B * B' + I
-            skew = 1.0e-3 .* (B .- B')
-            @test Walnuts.symmetric_power(A .+ skew, 0.5) ≈ Walnuts.symmetric_power(A, 0.5)
-            @test Walnuts.symmetric_power(A, 0.5)^2 ≈ A
+        @testset "spd_mean is accurate for ill-conditioned matrices" begin
+            Q = Matrix(qr(randn(Xoshiro(3), 8, 8)).Q)
+            b = Symmetric(Q * Diagonal(10.0 .^ range(0, 12; length = 8)) * Q')
+            @test Walnuts.spd_mean(b, b) ≈ I atol = 1.0e-8
+            @test Walnuts.spd_mean(4 .* b, b) ≈ 2I atol = 1.0e-8
+            B = randn(Xoshiro(4), 8, 8)
+            a = Symmetric(B * B' + I)
+            x = Walnuts.spd_mean(a, b)
+            @test x ≈ x'
+            # The product amplifies roundoff in x by b's condition number.
+            @test x * b * x ≈ a rtol = 1.0e-5
+        end
+
+        @testset "few draws in many dimensions add no spurious directions" begin
+            # An exact Gaussian with exact gradients; its low-rank directions (variance 10)
+            # are below what 60 draws can resolve in 10⁴ dimensions.
+            d, n = 10_000, 60
+            rng = Xoshiro(5)
+            s = exp.(range(log(0.01), 0; length = d))[randperm(rng, d)]
+            U = Matrix(qr(randn(rng, d, 5)).Q)
+            z = randn(rng, d, n)
+            draws = s .* (z .+ U * ((sqrt(10.0) - 1) .* (U' * z)))
+            y = draws ./ s
+            grads = -(y .+ U * ((1 / 10 - 1) .* (U' * y))) ./ s
+            la = Walnuts.LowRankMassAdaptation(200; max_window = 50)
+            draw_buffer, grad_buffer = zeros(d, la.capacity), zeros(d, la.capacity)
+            draw_buffer[:, 1:n], grad_buffer[:, 1:n] = draws, grads
+            previous = Walnuts.initial_low_rank(la, ones(d), zeros(d))
+            estimate = Walnuts.estimate_low_rank(
+                la, draw_buffer, grad_buffer, collect(1:la.capacity), 0, n, previous
+            )
+            @test estimate.vals == ones(length(estimate.vals))
         end
 
         @testset "a coordinate that does not vary keeps the previous estimate" begin
