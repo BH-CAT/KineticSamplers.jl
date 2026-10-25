@@ -317,6 +317,26 @@
             @test estimate.vals == ones(length(estimate.vals))
         end
 
+        @testset "Float32 draws give the Float64 estimate" begin
+            d, n = 2000, 60
+            rng = Xoshiro(6)
+            U = Matrix(qr(randn(rng, d, 3)).Q)
+            z = randn(rng, d, n)
+            draws = z .+ U * (9 .* (U' * z))
+            grads = -(draws .+ U * ((1 / 100 - 1) .* (U' * draws)))
+            la = Walnuts.LowRankMassAdaptation(200; max_window = 60)
+            estimate(T) = Walnuts.estimate_low_rank(
+                la, T.(hcat(draws, zeros(d, la.capacity - n))),
+                T.(hcat(grads, zeros(d, la.capacity - n))), collect(1:la.capacity), 0, n,
+                Walnuts.initial_low_rank(la, ones(T, d), zeros(T, d))
+            )
+            single, double = estimate(Float32), estimate(Float64)
+            @test eltype(single.vecs) === Float32
+            @test count(!=(1), double.vals) >= 3
+            @test single.vals ≈ double.vals rtol = 1.0e-3
+            @test single.stds ≈ double.stds rtol = 1.0e-3
+        end
+
         @testset "a coordinate that does not vary keeps the previous estimate" begin
             d, n = 4, 6
             la = Walnuts.LowRankMassAdaptation(100)

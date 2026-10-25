@@ -249,7 +249,11 @@ ring of columns starting at column `start + 1` (`slots` holds the column numbers
 `previous` if the estimate is not finite, as when a coordinate of the kept draws does not vary.
 """
 function estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start, count, previous)
-    T = eltype(draws)
+    # The identity in XXᵀ/γ + I is about γ / ‖X‖² of XXᵀ, below Float32 resolution, so the
+    # estimate is computed in at least Float64 and returned in the element type of `draws`.
+    S = eltype(draws)
+    T = promote_type(S, Float64)
+    draws, grads = as_eltype(T, draws), as_eltype(T, grads)
     capacity = la.capacity
     weights = ifelse.(rem.(slots .- 1 .- start .+ capacity, capacity) .< count, one(T), zero(T))
     n = T(count)
@@ -269,7 +273,7 @@ function estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start
     if full_space(la, size(draws, 1))
         draws_projected, grads_projected = draws_scaled, grads_scaled
     else
-        basis = span_basis(hcat(draws_scaled, grads_scaled), typeof(la.gamma))
+        basis = span_basis(hcat(draws_scaled, grads_scaled), T)
         draws_projected = basis' * draws_scaled
         grads_projected = basis' * grads_scaled
     end
@@ -278,17 +282,21 @@ function estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start
     draw_cov = draws_projected * draws_projected' ./ la.gamma .+ identity
     grad_cov = grads_projected * grads_projected' ./ la.gamma .+ identity
     mean_cov = spd_mean(draw_cov, grad_cov)
-    F = symmetric_svd(mean_cov)
-    vals, eigvecs = largest_log_eigenvalues(F.S, F.U, la.max_rank)
+    E = symmetric_svd(mean_cov)
+    vals, eigvecs = largest_log_eigenvalues(E.S, E.U, la.max_rank)
     kept = (vals .> la.eigval_cutoff) .| (vals .< inv(la.eigval_cutoff))
     vals = ifelse.(kept, clamp.(vals, T(1.0e-20), T(1.0e20)), one(T))
     vecs = full_space(la, size(draws, 1)) ? eigvecs : basis * eigvecs
     finite = isfinite(sum(raw_stds) + sum(vals) + sum(vecs))
     return LowRankInverseMass(
-        select(finite, stds, previous.stds), select(finite, vecs, previous.vecs),
-        select(finite, vals, previous.vals)
+        select(finite, as_eltype(S, stds), previous.stds),
+        select(finite, as_eltype(S, vecs), previous.vecs),
+        select(finite, as_eltype(S, vals), previous.vals)
     )
 end
+
+as_eltype(::Type{T}, x::AbstractArray{T}) where {T} = x
+as_eltype(::Type{T}, x) where {T} = T.(x)
 
 """
     span_basis(data, F)
