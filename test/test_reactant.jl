@@ -322,6 +322,34 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test dense_inverse_mass(concrete) ≈ dense_inverse_mass(expected_params.inverse_mass) rtol = rtol
     end
 
+    @testset "compiled history adaptation matches the CPU" begin
+        (_, ℓ, θ0, h) = first(targets)
+        d, n = length(θ0), 40
+        alg = WALNUTS(; uturn = :generalized)
+        # A small store, so that it halves, and frequent fits from few draws.
+        mass = Walnuts.HistoryMassAdaptation(
+            n; record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
+            capacity = 8, first_fit = 5, early_every = 3, late_every = 4
+        )
+        adapt = WalnutsAdaptation(;
+            opening = 0, step_size = Walnuts.walnutpie_step_size_rule(), mass
+        )
+        astate = Walnuts.init(adapt, ℓ, θ0; step_size = h)
+        expected_astate, expected = Walnuts.run(chunk_draws(d, n), adapt, alg, ℓ, astate, n)
+        @test expected_astate.mass.stride > 1
+        tune(draws, astate) = Walnuts.run(draws, adapt, alg, ℓ, astate, n)
+        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(astate))
+        new_astate, trace = (@compile tune(args...))(args...)
+        @test Array(new_astate.mass.records) == expected_astate.mass.records
+        @test new_astate.mass.stride == expected_astate.mass.stride
+        # XLA's and LAPACK's decompositions of estimates from a few draws agree to about 1e-5.
+        @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-4 atol = 1.0e-4
+        inv_mass = Walnuts.parameters(adapt, new_astate).inverse_mass
+        concrete = LowRankInverseMass(Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals))
+        @test dense_inverse_mass(concrete) ≈
+            dense_inverse_mass(Walnuts.parameters(adapt, expected_astate).inverse_mass) rtol = 1.0e-4
+    end
+
     @testset "compiled adaptation with an opening matches the CPU: $mname" for (mname, mass) in
         [("diagonal", Walnuts.DiagonalMassAdaptation()), ("low-rank", Walnuts.LowRankMassAdaptation(20))]
         (_, ℓ, θ0, h) = first(targets)

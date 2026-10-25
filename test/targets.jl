@@ -162,13 +162,17 @@ function nutpie_window_counts(num_tune; good = trues(num_tune))
 end
 
 """
-    nutpie_low_rank(draws, grads, gamma, eigval_cutoff; max_rank=size(draws, 1))
+    nutpie_low_rank(draws, grads, gamma, eigval_cutoff; max_rank=size(draws, 1),
+                    max_wide=max_rank)
 
 The dense inverse mass that nutpie's low-rank update (`compute_update` in nuts-rs) estimates
 from the draws and gradients in the columns of `draws` and `grads`, keeping at most
-`max_rank` of its directions, those with the largest `|log λ|`.
+`max_rank` of its directions, those with the largest `|log λ|`, of which at most `max_wide`
+have `λ > 1`.
 """
-function nutpie_low_rank(draws, grads, gamma, eigval_cutoff; max_rank = size(draws, 1))
+function nutpie_low_rank(
+        draws, grads, gamma, eigval_cutoff; max_rank = size(draws, 1), max_wide = max_rank
+    )
     n = size(draws, 2)
     draws_centered = draws .- sum(draws; dims = 2) ./ n
     grads_centered = grads .- sum(grads; dims = 2) ./ n
@@ -186,7 +190,9 @@ function nutpie_low_rank(draws, grads, gamma, eigval_cutoff; max_rank = size(dra
     mean_cov = Symmetric(grad_inv_half * sqrt(Symmetric(grad_half * draw_cov * grad_half)) * grad_inv_half)
     F = eigen(mean_cov)
     kept = findall((F.values .> eigval_cutoff) .| (F.values .< 1 / eigval_cutoff))
-    kept = kept[sortperm(abs.(log.(F.values[kept])); rev = true)][1:min(end, max_rank)]
+    kept = kept[sortperm(abs.(log.(F.values[kept])); rev = true)]
+    kept = kept[(F.values[kept] .< 1) .| (cumsum(F.values[kept] .> 1) .<= max_wide)]
+    kept = kept[1:min(end, max_rank)]
     vecs = basis * F.vectors[:, kept]
     D = Diagonal(stds)
     return D * (I + vecs * Diagonal(clamp.(F.values[kept], 1.0e-20, 1.0e20) .- 1) * vecs') * D
@@ -200,4 +206,30 @@ The dense matrix of a `LowRankInverseMass`.
 function dense_inverse_mass(inv_mass)
     D = Diagonal(inv_mass.stds)
     return D * (I + inv_mass.vecs * Diagonal(inv_mass.vals .- 1) * inv_mass.vecs') * D
+end
+
+"""
+    comrade_store(num_warmup, recorded; discard, min_draws, capacity)
+
+The record numbers that Comrade's `FisherAdaptation` store holds, and its stride, after each of
+`num_warmup` iterations, where `recorded[i]` is whether iteration `i` is a record.
+"""
+function comrade_store(num_warmup, recorded; discard, min_draws, capacity)
+    records, nrecords, stride = Int[], 0, 1
+    return map(1:num_warmup) do done
+        if recorded[done]
+            nrecords += 1
+            nrecords % stride == 0 && push!(records, nrecords)
+            cut = max(
+                round(Int, min(0.2, 3 / max(nrecords, 1)) * nrecords), floor(Int, discard * nrecords)
+            ) + 1
+            ndrop = min(count(<(cut), records), length(records) - min_draws)
+            ndrop > 0 && deleteat!(records, 1:ndrop)
+            while length(records) > capacity
+                keepat!(records, reverse(lastindex(records):-2:firstindex(records)))
+                stride *= 2
+            end
+        end
+        (copy(records), stride)
+    end
 end

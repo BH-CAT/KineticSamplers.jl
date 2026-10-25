@@ -2,8 +2,8 @@
     LowRankMassAdaptation(num_warmup; gamma=1e-5, eigval_cutoff=2.0, early_fraction=0.3,
                           final_fraction=0.15, early_switch=10, first_window=80,
                           window_growth=1.5, max_window=nothing, update_every=1,
-                          max_rank=nothing, skip_unmoved=true, record_every=1,
-                          stiff=nothing)
+                          max_rank=nothing, max_wide=nothing, skip_unmoved=true,
+                          record_every=1, stiff=nothing)
 
 Adaptation of a [`LowRankInverseMass`](@ref) over `num_warmup` iterations, as in nutpie:
 
@@ -20,10 +20,10 @@ Adaptation of a [`LowRankInverseMass`](@ref) over `num_warmup` iterations, as in
   the regularized draw covariance and inverse gradient covariance (with `gamma` weighting the
   identity against the summed outer products). Its eigenvalues between `1 / eigval_cutoff`
   and `eigval_cutoff` are set to 1, and at most `max_rank` directions, those with the
-  largest `|log λ|`, are kept.
+  largest `|log λ|`, are kept, of which at most `max_wide` have `λ > 1`.
 
 `max_window = nothing` leaves the windows unbounded, `update_every = nothing` estimates only
-at switches, and `max_rank = nothing` keeps every direction. With `skip_unmoved`, as in
+at switches, and `max_rank = nothing` and `max_wide = nothing` keep every direction. With `skip_unmoved`, as in
 nutpie, the windows skip a draw that is the starting point of its transition, or within four
 macro steps of it when a macro step failed. With `record_every = k`, only every `k`-th draw
 joins the windows, so a window of the same size spans `k` times more of the chain; window sizes
@@ -47,6 +47,7 @@ struct LowRankMassAdaptation{T, S}
     max_window::Int
     update_every::Int
     max_rank::Int
+    max_wide::Int
     skip_unmoved::Bool
     record_every::Int
     stiff::S
@@ -56,8 +57,8 @@ end
 function LowRankMassAdaptation(
         num_warmup::Integer; gamma = 1.0e-5, eigval_cutoff = 2.0, early_fraction = 0.3,
         final_fraction = 0.15, early_switch = 10, first_window = 80, window_growth = 1.5,
-        max_window = nothing, update_every = 1, max_rank = nothing, skip_unmoved = true,
-        record_every = 1, stiff = nothing
+        max_window = nothing, update_every = 1, max_rank = nothing, max_wide = nothing,
+        skip_unmoved = true, record_every = 1, stiff = nothing
     )
     num_warmup >= 1 || throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
     gamma > 0 || throw(ArgumentError("gamma must be positive, got $gamma"))
@@ -77,22 +78,29 @@ function LowRankMassAdaptation(
         isnothing(value) || value >= 1 ||
             throw(ArgumentError("$name must be at least 1 or nothing, got $value"))
     end
+    check_max_wide(max_wide)
     record_every >= 1 ||
         throw(ArgumentError("record_every must be at least 1, got $record_every"))
-    stiff isa Union{Nothing, StiffDirections} ||
-        throw(ArgumentError("stiff must be nothing or a StiffDirections, got $stiff"))
-    unbounded(x) = something(x, typemax(Int))
+    check_stiff(stiff)
     T = float(promote_type(typeof(gamma), typeof(eigval_cutoff), typeof(window_growth)))
     early_end = unsafe_trunc(Int, early_fraction * num_warmup)
     final_start = num_warmup - unsafe_trunc(Int, final_fraction * num_warmup)
     settings = (
         num_warmup, gamma, eigval_cutoff, early_end, final_start, early_switch, first_window,
         window_growth, unbounded(max_window), unbounded(update_every), unbounded(max_rank),
-        skip_unmoved, record_every, stiff,
+        unbounded(max_wide), skip_unmoved, record_every, stiff,
     )
     capacity = window_capacity(LowRankMassAdaptation{T, typeof(stiff)}(settings..., 0))
     return LowRankMassAdaptation{T, typeof(stiff)}(settings..., capacity)
 end
+
+unbounded(x) = something(x, typemax(Int))
+
+check_max_wide(max_wide) = isnothing(max_wide) || max_wide >= 0 ||
+    throw(ArgumentError("max_wide must be nonnegative or nothing, got $max_wide"))
+
+check_stiff(stiff) = stiff isa Union{Nothing, StiffDirections} ||
+    throw(ArgumentError("stiff must be nothing or a StiffDirections, got $stiff"))
 
 round_half_up(x) = (whole = floor(x); whole + ifelse(x - whole >= 0.5, one(whole), zero(whole)))
 
@@ -160,12 +168,16 @@ struct LowRankMassState{M, S, I, L}
     inverse_mass::L
 end
 
-# With at most 2 * capacity draws and gradients, a smaller dimension is estimated in full.
-full_space(la::LowRankMassAdaptation, d) = d <= 2 * la.capacity
+# The number of draws an estimate can use.
+estimate_columns(la::LowRankMassAdaptation) = la.capacity
+
+# With at most 2 * estimate_columns(la) draws and gradients, a smaller dimension is estimated in
+# full.
+full_space(la, d) = d <= 2 * estimate_columns(la)
 
 # The columns of the estimate from the draws, followed by those of the stiff directions.
-draw_rank(la::LowRankMassAdaptation, d) = min(full_space(la, d) ? d : 2 * la.capacity, la.max_rank)
-low_rank_dimension(la::LowRankMassAdaptation, d) = draw_rank(la, d) + stiff_slots(la.stiff)
+draw_rank(la, d) = min(full_space(la, d) ? d : 2 * estimate_columns(la), la.max_rank)
+low_rank_dimension(la, d) = draw_rank(la, d) + stiff_slots(la.stiff)
 
 function fresh_mass(la::LowRankMassAdaptation, θ, inverse_mass)
     Base.require_one_based_indexing(θ)
@@ -179,14 +191,14 @@ function fresh_mass(la::LowRankMassAdaptation, θ, inverse_mass)
     )
 end
 
-function initial_low_rank(la::LowRankMassAdaptation, inverse_mass::AbstractVector, θ)
+function initial_low_rank(la, inverse_mass::AbstractVector, θ)
     m = low_rank_dimension(la, length(θ))
     vecs = fill!(similar(θ, eltype(inverse_mass), (length(θ), m)), 0)
     vals = fill!(similar(θ, eltype(inverse_mass), m), 1)
     return LowRankInverseMass(sqrt.(inverse_mass), vecs, vals)
 end
 
-function initial_low_rank(la::LowRankMassAdaptation, inverse_mass::LowRankInverseMass, θ)
+function initial_low_rank(la, inverse_mass::LowRankInverseMass, θ)
     size(inverse_mass.vecs, 2) == low_rank_dimension(la, length(θ)) || throw(
         DimensionMismatch(
             "a LowRankInverseMass of rank $(size(inverse_mass.vecs, 2)) cannot start an " *
@@ -266,19 +278,31 @@ end
 
 The [`LowRankInverseMass`](@ref) estimated at warmup draw `draw` from the `count` draws and
 gradients held in the ring of columns starting at column `start + 1` (`slots` holds the column
-numbers), or `previous` if the estimate is not finite, as when a coordinate of the kept draws
-does not vary.
+numbers); see [`fit_low_rank`](@ref).
 """
 function estimate_low_rank(
         la::LowRankMassAdaptation, draws, grads, slots, start, count, previous, draw = 0
     )
+    offsets = rem.(slots .- 1 .- start .+ la.capacity, la.capacity)
+    positions = ifelse.(offsets .< count, offsets .+ 1, 0)
+    return fit_low_rank(la, draws, grads, positions, count, previous, draw)
+end
+
+"""
+    fit_low_rank(la, draws, grads, positions, count, previous, draw)
+
+The [`LowRankInverseMass`](@ref) estimated by the adaptation `la` at warmup draw `draw` from
+the `count` columns of `draws` and `grads` with a nonzero entry in `positions`, which numbers
+them `1:count` in the order they were drawn, or `previous` if the estimate is not finite, as
+when a coordinate of the draws does not vary.
+"""
+function fit_low_rank(la, draws, grads, positions, count, previous, draw)
     # The identity in XXᵀ/γ + I is about γ / ‖X‖² of XXᵀ, below Float32 resolution, so the
     # estimate is computed in at least Float64 and returned in the element type of `draws`.
     S = eltype(draws)
     T = promote_type(S, Float64)
     draws, grads = as_eltype(T, draws), as_eltype(T, grads)
-    capacity = la.capacity
-    weights = ifelse.(rem.(slots .- 1 .- start .+ capacity, capacity) .< count, one(T), zero(T))
+    weights = ifelse.(positions .> 0, one(T), zero(T))
     n = T(count)
     row_weights = reshape(weights, 1, :)
     draws_centered = (draws .- (draws * weights) ./ n) .* row_weights
@@ -306,12 +330,13 @@ function estimate_low_rank(
     grad_cov = grads_projected * grads_projected' ./ la.gamma .+ identity
     mean_cov = spd_mean(draw_cov, grad_cov)
     E = symmetric_svd(mean_cov)
-    vals, eigvecs = largest_log_eigenvalues(E.S, E.U, la.max_rank)
+    vals, eigvecs = largest_log_eigenvalues(E.S, E.U, la.max_rank, la.max_wide)
     kept = (vals .> la.eigval_cutoff) .| (vals .< inv(la.eigval_cutoff))
     vals = ifelse.(kept, clamp.(vals, T(1.0e-20), T(1.0e20)), one(T))
     vecs = full_space(la, size(draws, 1)) ? eigvecs : basis * eigvecs
     vecs, vals = with_stiff(
-        la.stiff, la, LowRankInverseMass(stds, vecs, vals), draws, grads, start, count, draw, S
+        la.stiff, la, LowRankInverseMass(stds, vecs, vals), draws, grads, positions, count,
+        draw, S
     )
     finite = isfinite(sum(raw_stds) + sum(vals) + sum(vecs))
     return LowRankInverseMass(
@@ -321,17 +346,15 @@ function estimate_low_rank(
     )
 end
 
-with_stiff(::Nothing, la, inverse_mass, draws, grads, start, count, draw, S) =
+with_stiff(::Nothing, la, inverse_mass, draws, grads, positions, count, draw, S) =
     inverse_mass.vecs, inverse_mass.vals
 
-function with_stiff(stiff::StiffDirections, la, inverse_mass, draws, grads, start, count, draw, S)
+function with_stiff(stiff::StiffDirections, la, inverse_mass, draws, grads, positions, count, draw, S)
     k = stiff.directions
     vecs = hcat(inverse_mass.vecs, fill!(similar(inverse_mass.vecs, (size(draws, 1), k)), 0))
     vals = vcat(inverse_mass.vals, fill!(similar(inverse_mass.vals, k), 1))
     @trace track_numbers = false if draw >= stiff.from * la.num_warmup
-        vecs, vals = stiff_correction(
-            stiff, inverse_mass, draws, grads, start, count, la.capacity, S
-        )
+        vecs, vals = stiff_correction(stiff, inverse_mass, draws, grads, positions, count, S)
     end
     return vecs, vals
 end
@@ -358,18 +381,22 @@ function span_basis(data, F)
 end
 
 """
-    largest_log_eigenvalues(vals, vecs, max_rank)
+    largest_log_eigenvalues(vals, vecs, max_rank, max_wide=max_rank)
 
 The eigenvalues `vals` (in decreasing order) and eigenvectors `vecs` reduced to the
-`max_rank` with the largest `|log λ|`: the largest `a` and the smallest `max_rank - a`.
+`max_rank` with the largest `|log λ|`, of which at most `max_wide` have `λ > 1`: the largest
+`a ≤ max_wide` and the smallest `max_rank - a`. A value above 1 beyond the largest `max_wide`
+becomes 1.
 """
-function largest_log_eigenvalues(vals, vecs, max_rank)
+function largest_log_eigenvalues(vals, vecs, max_rank, max_wide = max_rank)
     m = length(vals)
-    max_rank >= m && return vals, vecs
-    r = max_rank
+    max_rank >= m && max_wide >= m && return vals, vecs
+    r = min(max_rank, m)
     # λᵢ comes before λⱼ (j from the end) when log λᵢ ≥ -log λⱼ; both sequences decrease.
-    from_top = sum(ifelse.(vals[1:r] .* vals[(m - r + 1):m] .>= 1, 1, 0))
+    from_top = min(sum(ifelse.(vals[1:r] .* vals[(m - r + 1):m] .>= 1, 1, 0)), max_wide)
     picks = collect(1:r)
     picks = ifelse.(picks .<= from_top, picks, picks .+ (m - r))
-    return vals[picks], vecs[:, picks]
+    picked = vals[picks]
+    picked = ifelse.((picked .<= 1) .| (picks .<= max_wide), picked, one(eltype(picked)))
+    return picked, vecs[:, picks]
 end

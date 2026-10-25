@@ -55,7 +55,9 @@ adaptation is scheduled for them):
   [`DualAveraging`](@ref), updated per transition; walnutpie's is
   [`walnutpie_step_size_rule`](@ref), updated per macro step;
 - the inverse mass by `mass`: nutpie's low-rank estimate ([`LowRankMassAdaptation`](@ref),
-  the default) or walnutpie's diagonal estimate ([`DiagonalMassAdaptation`](@ref)). An
+  the default), the same estimate from the recent warmup history
+  ([`HistoryMassAdaptation`](@ref)), or walnutpie's diagonal estimate
+  ([`DiagonalMassAdaptation`](@ref)). An
   inverse mass (a vector holding its diagonal, or a [`LowRankInverseMass`](@ref)) as `mass`
   stays fixed;
 - when `adapt_min_micro_steps`, the micro steps per macro step: the mean trajectory size
@@ -72,7 +74,8 @@ size scaled by `√d` for isokinetic dynamics; the initial step size is therefor
 when `opening > 0`.
 
 With `restart_step_size`, the step-size adapter restarts from the current step size once the
-mass estimate stops changing (the last `final_fraction` of a [`LowRankMassAdaptation`](@ref)),
+mass estimate stops changing (the last `final_fraction` of a [`LowRankMassAdaptation`](@ref),
+or after the last fit of a [`HistoryMassAdaptation`](@ref)),
 as Stan restarts dual averaging after each metric update, so the adapted step size reflects
 only the final inverse mass. This helps when the estimate changes late in warmup; when it
 settles early, the shorter average tends to give a smaller step size than needed.
@@ -234,7 +237,8 @@ Base.copy(ms::DiagonalMassState) =
 
 State of a [`WalnutsAdaptation`](@ref): the current position (field `state`, a
 [`WalnutsState`](@ref)), the step-size adapter (`step_size`), the mass estimate (`mass`, a
-[`DiagonalMassState`](@ref), a [`LowRankMassState`](@ref), or a fixed inverse mass), the
+[`DiagonalMassState`](@ref), a [`LowRankMassState`](@ref), a [`HistoryMassState`](@ref), or
+a fixed inverse mass), the
 running total and count of
 trajectory sizes, and the number of iterations.
 """
@@ -323,7 +327,8 @@ function fresh_mass(adapt::DiagonalMassAdaptation, θ, inverse_mass)
     )
 end
 
-const MassAdaptation = Union{DiagonalMassAdaptation, LowRankMassAdaptation}
+const MassAdaptation =
+    Union{DiagonalMassAdaptation, LowRankMassAdaptation, HistoryMassAdaptation}
 const InverseMass = Union{AbstractVector, LowRankInverseMass}
 
 positive(x) = all(v -> isfinite(v) && v > 0, x)
@@ -334,8 +339,8 @@ check_target_accept(target_accept) = 0 < target_accept < 1 ||
 function check_mass(mass)
     mass isa Union{MassAdaptation, InverseMass} || throw(
         ArgumentError(
-            "mass must be a DiagonalMassAdaptation, a LowRankMassAdaptation or an " *
-                "inverse mass, got $mass"
+            "mass must be a DiagonalMassAdaptation, a LowRankMassAdaptation, a " *
+                "HistoryMassAdaptation or an inverse mass, got $mass"
         )
     )
     mass isa InverseMass && check_inverse_mass(mass)

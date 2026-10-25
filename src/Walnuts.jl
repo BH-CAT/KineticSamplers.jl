@@ -15,6 +15,7 @@ include("isokinetic.jl")
 include("sampling.jl")
 include("stiff_directions.jl")
 include("low_rank_adaptation.jl")
+include("history_adaptation.jl")
 include("adaptation.jl")
 include("isokinetic_adaptation.jl")
 

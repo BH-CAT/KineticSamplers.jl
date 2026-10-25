@@ -32,7 +32,7 @@
         @test_throws "init_count must be finite and positive" Walnuts.DiagonalMassAdaptation(;
             init_count = 0
         )
-        @test_throws "mass must be a DiagonalMassAdaptation, a LowRankMassAdaptation or an inverse mass" WalnutsAdaptation(;
+        @test_throws "mass must be a DiagonalMassAdaptation, a LowRankMassAdaptation, a HistoryMassAdaptation or an inverse mass" WalnutsAdaptation(;
             mass = :diagonal
         )
         @test_throws "max_macro_steps_target must be finite and positive" WalnutsAdaptation(;
@@ -570,6 +570,143 @@
             @test Walnuts.parameters(restarting, restarted).step_size ≈
                 Walnuts.step_size(restarted.step_size)
             @test run_for(restarting, freeze + 5).step_size.state.t == 5
+        end
+    end
+
+    @testset "HistoryMassAdaptation" begin
+        @testset "construction and schedule" begin
+            ha = Walnuts.HistoryMassAdaptation(3000)
+            @test ha.capacity == 512
+            @test ha.early_end == 900 && ha.last_fit == 2550
+            comrade = sort!(unique(vcat(collect(100:10:900), collect(900:80:2550))))
+            @test findall(done -> Walnuts.fit_due(ha, done), 1:3000) == comrade
+            @test Walnuts.mass_freeze_iteration(ha) == 2499
+            # The late fits start at round(early_fraction num_warmup) even before first_fit.
+            @test Walnuts.mass_freeze_iteration(Walnuts.HistoryMassAdaptation(50)) == 14
+            @test isnothing(Walnuts.mass_freeze_iteration(Walnuts.HistoryMassAdaptation(1)))
+            @test Walnuts.low_rank_dimension(ha, 10_000) == 384
+            @test Walnuts.low_rank_dimension(
+                Walnuts.HistoryMassAdaptation(3000; max_rank = 100, stiff = Walnuts.StiffDirections((x, v) -> v)), 10_000
+            ) == 108
+            @test_throws "discard must be in [0, 1)" Walnuts.HistoryMassAdaptation(100; discard = 1)
+            @test_throws "min_draws must be at least 4" Walnuts.HistoryMassAdaptation(
+                100; min_draws = 3
+            )
+            @test_throws "max_fit_draws must be at least min_draws" Walnuts.HistoryMassAdaptation(
+                100; max_fit_draws = 10
+            )
+            @test_throws "capacity must be at least max_fit_draws" Walnuts.HistoryMassAdaptation(
+                100; capacity = 100
+            )
+            @test_throws "max_wide must be nonnegative or nothing" Walnuts.HistoryMassAdaptation(
+                100; max_wide = -1
+            )
+            @test_throws "late_every must be at least 1" Walnuts.HistoryMassAdaptation(
+                100; late_every = 0
+            )
+            @test_throws "mass must be a DiagonalMassAdaptation" WalnutsAdaptation(;
+                mass = :history
+            )
+            @test WalnutsAdaptation(; mass = ha).mass === ha
+        end
+
+        @testset "the store follows Comrade's, skip_unmoved = $skip" for skip in (true, false)
+            d, n = 2, 1500
+            settings = (; discard = 0.5, min_draws = 12, capacity = 40)
+            ha = Walnuts.HistoryMassAdaptation(
+                n; settings..., max_fit_draws = 20, record_every = 3, skip_unmoved = skip
+            )
+            moved = rand(Xoshiro(3), n) .< 0.7
+            recorded = [(moved[done] || !skip) && rem(done, 3) == 0 && done <= ha.last_fit for done in 1:n]
+            expected = comrade_store(n, recorded; settings...)
+            record_done = findall(recorded)
+            ms = Walnuts.fresh_mass(ha, zeros(d), ones(d))
+            agree = map(1:n) do done
+                # The first coordinate records the iteration.
+                θ = [Float64(done), randn(Xoshiro(done))]
+                ms = Walnuts.observe_mass(ha, ms, done - 1, θ, randn(Xoshiro(-done), d), moved[done])
+                stored = ms.records .> 0
+                order = sortperm(ms.records[stored])
+                records, stride = expected[done]
+                ms.records[stored][order] == records && ms.stride == stride &&
+                    ms.draws[1, stored][order] == record_done[records]
+            end
+            @test all(agree)
+            @test last(expected)[2] > 1
+        end
+
+        @testset "each fit uses the stored draws thinned evenly" begin
+            d, n = 3, 400
+            ha = Walnuts.HistoryMassAdaptation(
+                n; max_fit_draws = 25, record_every = 1, skip_unmoved = false, first_fit = 60,
+                early_every = 20, late_every = 50
+            )
+            rng = Xoshiro(5)
+            scale = [3.0, 1.0, 0.2]
+            draws = scale .* randn(rng, d, n)
+            grads = -draws ./ scale .^ 2 .+ 0.1 .* randn(rng, d, n)
+            ms = Walnuts.fresh_mass(ha, zeros(d), ones(d))
+            for done in 1:n
+                ms = Walnuts.observe_mass(
+                    ha, ms, done - 1, draws[:, done], grads[:, done], true
+                )
+                Walnuts.fit_due(ha, done) || continue
+                stored = sort(ms.records[ms.records .> 0])
+                selection = unique(round.(Int, range(1, length(stored); length = min(25, length(stored)))))
+                used = stored[selection]
+                @test dense_inverse_mass(ms.inverse_mass) ≈
+                    nutpie_low_rank(draws[:, used], grads[:, used], ha.gamma, 2.0) rtol = 1.0e-6
+            end
+            @test ms.nrecords == ha.last_fit
+        end
+
+        @testset "max_wide keeps the widest directions" begin
+            vals = [50.0, 20.0, 9.0, 4.0, 1.0, 0.3, 0.01]
+            vecs = Matrix(1.0I, 7, 7)
+            picked, picked_vecs = Walnuts.largest_log_eigenvalues(vals, vecs, 4, 2)
+            @test picked == [50.0, 20.0, 0.3, 0.01]
+            @test picked_vecs == vecs[:, [1, 2, 6, 7]]
+            picked, _ = Walnuts.largest_log_eigenvalues(vals, vecs, 7, 1)
+            @test picked == [50.0, 1.0, 1.0, 1.0, 1.0, 0.3, 0.01]
+            @test Walnuts.largest_log_eigenvalues(vals, vecs, 7, 7) == (vals, vecs)
+            d, n = 5, 40
+            rng = Xoshiro(6)
+            scale = [10.0, 5.0, 3.0, 1.0, 0.1]
+            draws = scale .* randn(rng, d, n)
+            grads = -draws ./ scale .^ 2
+            la = Walnuts.LowRankMassAdaptation(100; max_wide = 1)
+            estimate = Walnuts.fit_low_rank(
+                la, draws, grads, collect(1:n), n, Walnuts.initial_low_rank(la, ones(d), zeros(d)), 0
+            )
+            @test dense_inverse_mass(estimate) ≈
+                nutpie_low_rank(draws, grads, la.gamma, 2.0; max_wide = 1) rtol = 1.0e-6
+        end
+
+        @testset "adapts to a correlated Gaussian and then samples it" begin
+            d = 6
+            rng = Xoshiro(12)
+            basis = Matrix(qr(randn(rng, d, d)).Q)
+            cov = basis * Diagonal([100.0, 25.0, 1.0, 1.0, 0.04, 0.01]) * basis'
+            target = CorrelatedGaussian(fill(2.0, d), cov)
+            n = 1000
+            history = simple(;
+                step_size = Walnuts.DualAveraging(), mass = Walnuts.HistoryMassAdaptation(n),
+                restart_step_size = true
+            )
+            astate, _ = Walnuts.run(
+                Xoshiro(13), history, alg, target, Walnuts.init(history, target, zeros(d)), n
+            )
+            @test astate.step_size.state.t == n - Walnuts.mass_freeze_iteration(history.mass) - 1
+            params = Walnuts.parameters(history, astate)
+            precision_in_metric = dense_inverse_mass(params.inverse_mass) * inv(cov)
+            @test all(x -> 0.5 < x < 2, real.(eigvals(precision_in_metric)))
+            _, trace = Walnuts.run(Xoshiro(14), alg, target, params, astate.state, 4000)
+            draws = permutedims(trace.positions)
+            for k in 1:d
+                x = draws[:, k]
+                @test abs(mean(x) - 2.0) < 5 * mcse(x)
+                @test abs(std(x) - sqrt(cov[k, k])) < 5 * mcse(x; kind = std)
+            end
         end
     end
 

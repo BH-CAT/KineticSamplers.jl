@@ -115,21 +115,22 @@ end
 power_mean(x, p) = (sum(v -> max(v, zero(v))^p, x) / length(x))^(1 / p)
 
 """
-    stiff_correction(stiff, inverse_mass, draws, grads, start, count, capacity, S)
+    stiff_correction(stiff, inverse_mass, draws, grads, positions, count, S)
 
 The directions and eigenvalues of `inverse_mass` with the stiff directions of `stiff` (see
-[`StiffDirections`](@ref)) found at the held draws (`count` columns of `draws` and `grads` in a
-ring starting at column `start + 1`). The Hessian-vector product sees vectors of element type
-`S`.
+[`StiffDirections`](@ref)) found at the held draws (the `count` columns of `draws` and `grads`
+that `positions` numbers `1:count`, see [`fit_low_rank`](@ref)). The Hessian-vector product
+sees vectors of element type `S`.
 """
-function stiff_correction(stiff, inverse_mass, draws, grads, start, count, capacity, S)
+function stiff_correction(stiff, inverse_mass, draws, grads, positions, count, S)
     T = eltype(draws)
     d = size(draws, 1)
     m, k, steps = stiff.draws, stiff.directions, stiff.steps
     op = WhitenedHessian{S, T}(stiff.hvp)
     (; stds, vecs, vals) = inverse_mass
     no_restriction = fill!(similar(draws, (d, 0)), 0)
-    held(i) = rem(start + ((i - 1) * (count - 1)) ÷ max(m - 1, 1), capacity) + 1
+    columns = Base.OneTo(size(draws, 2))
+    held(i) = sum(columns .* (positions .== ((i - 1) * (count - 1)) ÷ max(m - 1, 1) + 1))
     whitened_grad(i) = whitened(inverse_mass, grads[:, held(i)])
     fallback = fill!(similar(draws, d), 1)
     starting(v, alternative) = select(norm(v) > 0, v, alternative)
