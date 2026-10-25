@@ -100,8 +100,31 @@ end
 
 LogDensityProblems.dimension(target::SteppedGaussian) = target.d
 
+"""
+    StiffGaussian(directions, curvature)
+
+Zero-mean Gaussian with precision `I + (curvature - 1) U Uᵀ` for the orthonormal columns `U` of
+`directions`. Calling it on `θ` returns `(log density, gradient)`; it also implements
+LogDensityProblems, and `precision(target, v)` is its Hessian of the negative log density
+times `v`.
+"""
+struct StiffGaussian{M, T}
+    directions::M
+    curvature::T
+end
+
+precision(target::StiffGaussian, v) =
+    v .+ target.directions * ((target.curvature - 1) .* (target.directions' * v))
+
+function (target::StiffGaussian)(θ)
+    grad = -precision(target, θ)
+    return 0.5 * dot(θ, grad), grad
+end
+
+LogDensityProblems.dimension(target::StiffGaussian) = size(target.directions, 1)
+
 const CallableTarget = Union{
-    DiagonalGaussian, CorrelatedGaussian, Funnel, CountingTarget, SteppedGaussian,
+    DiagonalGaussian, CorrelatedGaussian, Funnel, CountingTarget, SteppedGaussian, StiffGaussian,
 }
 
 LogDensityProblems.capabilities(::Type{<:CallableTarget}) = LogDensityProblems.LogDensityOrder{1}()

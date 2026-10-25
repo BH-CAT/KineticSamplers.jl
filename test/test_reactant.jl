@@ -262,6 +262,31 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             dense_inverse_mass(estimate(draws, grads, collect(1:la.capacity), previous)) rtol = rtol
     end
 
+    @testset "compiled estimate with stiff directions matches the CPU" begin
+        d, n = 200, 20
+        rng = Xoshiro(5)
+        U = Matrix(qr(randn(rng, d, 3)).Q)
+        precision(v) = v .+ U * (9 .* (U' * v))
+        stiff = Walnuts.StiffDirections((x, v) -> precision(v); draws = 4, steps = 12, from = 0.5)
+        la = Walnuts.LowRankMassAdaptation(100; max_window = n, max_rank = 4, stiff)
+        draws = zeros(d, la.capacity)
+        grads = zeros(d, la.capacity)
+        z = randn(rng, d, n)
+        draws[:, 1:n] = z .+ U * ((1 / sqrt(10) - 1) .* (U' * z))
+        grads[:, 1:n] = -precision(draws[:, 1:n])
+        previous = Walnuts.initial_low_rank(la, ones(d), zeros(d))
+        estimate(draws, grads, slots, previous, draw) =
+            Walnuts.estimate_low_rank(la, draws, grads, slots, 0, n, previous, draw)
+        expected = estimate(draws, grads, collect(1:la.capacity), previous, 80)
+        @test count(<(0.2), expected.vals) == 3
+        args = (
+            Reactant.to_rarray.((draws, grads, collect(1:la.capacity), previous))..., traced(80),
+        )
+        compiled = (@compile estimate(args...))(args...)
+        concrete = LowRankInverseMass(Array(compiled.stds), Array(compiled.vecs), Array(compiled.vals))
+        @test dense_inverse_mass(concrete) ≈ dense_inverse_mass(expected) rtol = 1.0e-6
+    end
+
     # The Gaussian keeps the estimates well conditioned; on the funnel, the first estimates
     # from a few draws agree between XLA's and LAPACK's decompositions only to about 1e-4.
     # Dual averaging's early updates multiply the rounding differences between XLA's and

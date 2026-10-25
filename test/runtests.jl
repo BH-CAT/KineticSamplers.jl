@@ -1,7 +1,7 @@
 using Walnuts
 using Walnuts: ScriptedDraws, StepSizeAdapter, WALNUTS, WalnutsParameters, WalnutsState,
     WalnutsAdaptation, LowRankInverseMass
-using LinearAlgebra: Diagonal, I, Symmetric, diag, dot, eigen, eigvals, qr, svd
+using LinearAlgebra: Diagonal, I, Symmetric, diag, dot, eigen, eigvals, normalize, qr, svd
 using MCMCDiagnosticTools: mcse
 using Statistics: mean, std, var
 using Test

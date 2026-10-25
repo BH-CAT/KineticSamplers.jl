@@ -2,7 +2,7 @@
     LowRankMassAdaptation(num_warmup; gamma=1e-5, eigval_cutoff=2.0, early_fraction=0.3,
                           final_fraction=0.15, early_switch=10, first_window=80,
                           window_growth=1.5, max_window=nothing, update_every=1,
-                          max_rank=nothing, skip_unmoved=true)
+                          max_rank=nothing, skip_unmoved=true, stiff=nothing)
 
 Adaptation of a [`LowRankInverseMass`](@ref) over `num_warmup` iterations, as in nutpie:
 
@@ -26,8 +26,13 @@ at switches, and `max_rank = nothing` keeps every direction. With `skip_unmoved`
 nutpie, the windows skip a draw that is the starting point of its transition, or within four
 macro steps of it when a macro step failed. The draws and gradients live in
 fixed-size buffers, so the estimate traces.
+
+With `stiff = StiffDirections(hvp; ...)`, each estimate from a fraction of warmup on also
+shrinks the inverse mass along stiff directions found from Hessian-vector products at held
+draws (see [`StiffDirections`](@ref)); they take `stiff.directions` more columns of the
+[`LowRankInverseMass`](@ref).
 """
-struct LowRankMassAdaptation{T}
+struct LowRankMassAdaptation{T, S}
     num_warmup::Int
     gamma::T
     eigval_cutoff::T
@@ -40,13 +45,15 @@ struct LowRankMassAdaptation{T}
     update_every::Int
     max_rank::Int
     skip_unmoved::Bool
+    stiff::S
     capacity::Int
 end
 
 function LowRankMassAdaptation(
         num_warmup::Integer; gamma = 1.0e-5, eigval_cutoff = 2.0, early_fraction = 0.3,
         final_fraction = 0.15, early_switch = 10, first_window = 80, window_growth = 1.5,
-        max_window = nothing, update_every = 1, max_rank = nothing, skip_unmoved = true
+        max_window = nothing, update_every = 1, max_rank = nothing, skip_unmoved = true,
+        stiff = nothing
     )
     num_warmup >= 1 || throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
     gamma > 0 || throw(ArgumentError("gamma must be positive, got $gamma"))
@@ -66,6 +73,8 @@ function LowRankMassAdaptation(
         isnothing(value) || value >= 1 ||
             throw(ArgumentError("$name must be at least 1 or nothing, got $value"))
     end
+    stiff isa Union{Nothing, StiffDirections} ||
+        throw(ArgumentError("stiff must be nothing or a StiffDirections, got $stiff"))
     unbounded(x) = something(x, typemax(Int))
     T = float(promote_type(typeof(gamma), typeof(eigval_cutoff), typeof(window_growth)))
     early_end = unsafe_trunc(Int, early_fraction * num_warmup)
@@ -73,10 +82,10 @@ function LowRankMassAdaptation(
     settings = (
         num_warmup, gamma, eigval_cutoff, early_end, final_start, early_switch, first_window,
         window_growth, unbounded(max_window), unbounded(update_every), unbounded(max_rank),
-        skip_unmoved,
+        skip_unmoved, stiff,
     )
-    capacity = window_capacity(LowRankMassAdaptation{T}(settings..., 0))
-    return LowRankMassAdaptation{T}(settings..., capacity)
+    capacity = window_capacity(LowRankMassAdaptation{T, typeof(stiff)}(settings..., 0))
+    return LowRankMassAdaptation{T, typeof(stiff)}(settings..., capacity)
 end
 
 round_half_up(x) = (whole = floor(x); whole + ifelse(x - whole >= 0.5, one(whole), zero(whole)))
@@ -147,8 +156,9 @@ end
 # With at most 2 * capacity draws and gradients, a smaller dimension is estimated in full.
 full_space(la::LowRankMassAdaptation, d) = d <= 2 * la.capacity
 
-low_rank_dimension(la::LowRankMassAdaptation, d) =
-    min(full_space(la, d) ? d : 2 * la.capacity, la.max_rank)
+# The columns of the estimate from the draws, followed by those of the stiff directions.
+draw_rank(la::LowRankMassAdaptation, d) = min(full_space(la, d) ? d : 2 * la.capacity, la.max_rank)
+low_rank_dimension(la::LowRankMassAdaptation, d) = draw_rank(la, d) + stiff_slots(la.stiff)
 
 function fresh_mass(la::LowRankMassAdaptation, θ, inverse_mass)
     Base.require_one_based_indexing(θ)
@@ -199,7 +209,9 @@ function observe_mass(la::LowRankMassAdaptation, ms::LowRankMassState, draw, θ,
     last_update = ifelse(estimating, draw, ms.last_update)
     inverse_mass = ms.inverse_mass
     @trace track_numbers = false if estimating
-        inverse_mass = estimate_low_rank(la, draws, grads, ms.slots, start, count, inverse_mass)
+        inverse_mass = estimate_low_rank(
+            la, draws, grads, ms.slots, start, count, inverse_mass, draw
+        )
     end
     return LowRankMassState(
         draws, grads, ms.slots, start, count, split, window, last_update, inverse_mass
@@ -242,13 +254,17 @@ function cholesky_upper(A)
 end
 
 """
-    estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start, count, previous)
+    estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start, count, previous,
+                      draw=0)
 
-The [`LowRankInverseMass`](@ref) estimated from the `count` draws and gradients held in the
-ring of columns starting at column `start + 1` (`slots` holds the column numbers), or
-`previous` if the estimate is not finite, as when a coordinate of the kept draws does not vary.
+The [`LowRankInverseMass`](@ref) estimated at warmup draw `draw` from the `count` draws and
+gradients held in the ring of columns starting at column `start + 1` (`slots` holds the column
+numbers), or `previous` if the estimate is not finite, as when a coordinate of the kept draws
+does not vary.
 """
-function estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start, count, previous)
+function estimate_low_rank(
+        la::LowRankMassAdaptation, draws, grads, slots, start, count, previous, draw = 0
+    )
     # The identity in XXᵀ/γ + I is about γ / ‖X‖² of XXᵀ, below Float32 resolution, so the
     # estimate is computed in at least Float64 and returned in the element type of `draws`.
     S = eltype(draws)
@@ -287,12 +303,30 @@ function estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start
     kept = (vals .> la.eigval_cutoff) .| (vals .< inv(la.eigval_cutoff))
     vals = ifelse.(kept, clamp.(vals, T(1.0e-20), T(1.0e20)), one(T))
     vecs = full_space(la, size(draws, 1)) ? eigvecs : basis * eigvecs
+    vecs, vals = with_stiff(
+        la.stiff, la, LowRankInverseMass(stds, vecs, vals), draws, grads, start, count, draw, S
+    )
     finite = isfinite(sum(raw_stds) + sum(vals) + sum(vecs))
     return LowRankInverseMass(
         select(finite, as_eltype(S, stds), previous.stds),
         select(finite, as_eltype(S, vecs), previous.vecs),
         select(finite, as_eltype(S, vals), previous.vals)
     )
+end
+
+with_stiff(::Nothing, la, inverse_mass, draws, grads, start, count, draw, S) =
+    inverse_mass.vecs, inverse_mass.vals
+
+function with_stiff(stiff::StiffDirections, la, inverse_mass, draws, grads, start, count, draw, S)
+    k = stiff.directions
+    vecs = hcat(inverse_mass.vecs, fill!(similar(inverse_mass.vecs, (size(draws, 1), k)), 0))
+    vals = vcat(inverse_mass.vals, fill!(similar(inverse_mass.vals, k), 1))
+    @trace track_numbers = false if draw >= stiff.from * la.num_warmup
+        vecs, vals = stiff_correction(
+            stiff, inverse_mass, draws, grads, start, count, la.capacity, S
+        )
+    end
+    return vecs, vals
 end
 
 as_eltype(::Type{T}, x::AbstractArray{T}) where {T} = x

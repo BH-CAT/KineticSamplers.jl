@@ -337,6 +337,102 @@
             @test single.stds ≈ double.stds rtol = 1.0e-3
         end
 
+        @testset "StiffDirections" begin
+            hvp(x, v) = v
+            stiff = Walnuts.StiffDirections(hvp)
+            @test (stiff.draws, stiff.directions, stiff.steps) == (8, 8, 20)
+            @test_throws "directions must be between 1 and steps" Walnuts.StiffDirections(
+                hvp; directions = 30
+            )
+            @test_throws "from must be in [0, 1)" Walnuts.StiffDirections(hvp; from = 1)
+            @test_throws "stiff must be nothing or a StiffDirections" Walnuts.LowRankMassAdaptation(
+                100; stiff = hvp
+            )
+            la = Walnuts.LowRankMassAdaptation(100; max_rank = 5, stiff)
+            @test Walnuts.low_rank_dimension(la, 1000) == 5 + 8
+        end
+
+        @testset "lanczos_top finds the largest eigenvalues" begin
+            Q = Matrix(qr(randn(Xoshiro(7), 50, 50)).Q)
+            λ = vcat([100.0, 30.0, 10.0], range(1.0, 2.0; length = 47))
+            A = Symmetric(Q * Diagonal(λ) * Q')
+            vals, vecs = Walnuts.lanczos_top((v, A) -> A * v, (A,), ones(50), 30, 3)
+            @test vals ≈ [100.0, 30.0, 10.0] rtol = 1.0e-8
+            @test abs.(vecs' * Q[:, 1:3]) ≈ I(3) atol = 1.0e-6
+        end
+
+        @testset "whiten_on_top scales the whitened coordinates" begin
+            d = 7
+            rng = Xoshiro(8)
+            inv_mass = LowRankInverseMass(
+                exp.(randn(rng, d)), Matrix(qr(randn(rng, d, 2)).Q), [4.0, 0.5]
+            )
+            directions = Matrix(qr(randn(rng, d, 2)).Q)
+            shrink = [0.1, 1.0]
+            vecs, vals = Walnuts.whiten_on_top(inv_mass, directions, shrink)
+            D = Diagonal(inv_mass.stds)
+            A = I + inv_mass.vecs * Diagonal(sqrt.(inv_mass.vals) .- 1) * inv_mass.vecs'
+            B = I + directions * Diagonal(shrink .- 1) * directions'
+            @test dense_inverse_mass(LowRankInverseMass(inv_mass.stds, vecs, vals)) ≈
+                D * A * B * A * D
+        end
+
+        @testset "stiff directions the draws cannot resolve are found from the Hessian" begin
+            # Precision I + 9 U Uᵀ: 5 directions of curvature 10, below what 60 draws resolve in
+            # 5000 dimensions.
+            d, n = 5000, 60
+            rng = Xoshiro(9)
+            U = Matrix(qr(randn(rng, d, 5)).Q)
+            precision(v) = v .+ U * (9 .* (U' * v))
+            z = randn(rng, d, n)
+            draws = z .+ U * ((1 / sqrt(10) - 1) .* (U' * z))
+            grads = -precision(draws)
+            λmax(e) = begin
+                C(x) = e.stds .* (x .+ e.vecs * ((sqrt.(e.vals) .- 1) .* (e.vecs' * x)))
+                x = normalize(randn(Xoshiro(10), d))
+                λ = 0.0
+                for _ in 1:200
+                    y = C(precision(C(x)))
+                    λ, x = dot(x, y), normalize(y)
+                end
+                λ
+            end
+            estimate(stiff, draw) = begin
+                la = Walnuts.LowRankMassAdaptation(200; max_window = n, stiff)
+                draw_buffer, grad_buffer = zeros(d, la.capacity), zeros(d, la.capacity)
+                draw_buffer[:, 1:n], grad_buffer[:, 1:n] = draws, grads
+                Walnuts.estimate_low_rank(
+                    la, draw_buffer, grad_buffer, collect(1:la.capacity), 0, n,
+                    Walnuts.initial_low_rank(la, ones(d), zeros(d)), draw
+                )
+            end
+            stiff = Walnuts.StiffDirections((x, v) -> precision(v); from = 0.5)
+            @test λmax(estimate(nothing, 150)) > 9
+            @test λmax(estimate(stiff, 50)) > 9
+            with_stiff = estimate(stiff, 150)
+            @test λmax(with_stiff) < 1.2
+            @test count(<(0.2), with_stiff.vals) == 5
+        end
+
+        @testset "stiff directions raise the adapted step size" begin
+            # 5 directions of curvature 10 in 3000 dimensions, which windows of 20 draws miss.
+            target = StiffGaussian(Matrix(qr(randn(Xoshiro(11), 3000, 5)).Q), 10.0)
+            stiff = Walnuts.StiffDirections((x, v) -> precision(target, v))
+            adapted = map((nothing, stiff)) do stiff
+                n = 200
+                mass = Walnuts.LowRankMassAdaptation(n; update_every = 10, max_window = 20, stiff)
+                adapt = WalnutsAdaptation(; num_warmup = n, opening = 0, mass)
+                astate, _ = Walnuts.run(
+                    Xoshiro(12), adapt, WALNUTS(), target,
+                    Walnuts.init(adapt, target, randn(Xoshiro(13), 3000); step_size = 0.1), n
+                )
+                Walnuts.parameters(adapt, astate)
+            end
+            @test count(<(0.5), adapted[2].inverse_mass.vals) == 5
+            @test count(<(0.5), adapted[1].inverse_mass.vals) < 5
+            @test adapted[2].step_size > 1.15 * adapted[1].step_size
+        end
+
         @testset "a coordinate that does not vary keeps the previous estimate" begin
             d, n = 4, 6
             la = Walnuts.LowRankMassAdaptation(100)
