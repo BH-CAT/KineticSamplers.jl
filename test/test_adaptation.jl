@@ -701,6 +701,66 @@
             @test last(expected)[2] > 1
         end
 
+        @testset "the host store reproduces the history adaptation: opening = $opening" for
+            opening in (0, 3)
+            d, n = 3, 60
+            target = DiagonalGaussian([0.5, 1.0, 2.0])
+            history = Walnuts.HistoryMassAdaptation(
+                n - opening; record_every = 1, skip_unmoved = false, min_draws = 4,
+                max_fit_draws = 6, capacity = 8, first_fit = 5, early_every = 3, late_every = 4,
+                vecs_eltype = Float32
+            )
+            on_device = simple(; opening, mass = history, restart_step_size = true)
+            hosted = simple(; opening, mass = Walnuts.HostMassAdaptation(history), restart_step_size = true)
+            expected, expected_trace = Walnuts.run(
+                Xoshiro(3), on_device, alg, target, Walnuts.init(on_device, target, ones(d)), n
+            )
+            astate = Walnuts.init(hosted, target, ones(d))
+            store = Walnuts.HostMassStore(hosted, astate)
+            fits = findall(done -> Walnuts.fit_due(history, done), 1:(n - opening))
+            ends = unique([0; opening; opening .+ fits; n])
+            rng = Xoshiro(3)
+            positions = zeros(d, 0)
+            for (start, stop) in zip(ends[1:(end - 1)], ends[2:end])
+                astate, trace = Walnuts.run(rng, hosted, alg, target, astate, stop - start)
+                @test trace.grads[:, end] == astate.state.grad
+                astate = Walnuts.refit!(store, hosted, astate, trace)
+                positions = hcat(positions, trace.positions)
+            end
+            @test positions == expected_trace.positions
+            @test store.mass.records == expected.mass.records
+            @test store.mass.draws == expected.mass.draws
+            @test store.mass.stiff == expected.mass.stiff
+            inverse_mass = Walnuts.parameters(hosted, astate).inverse_mass
+            @test inverse_mass.vecs == expected.mass.inverse_mass.vecs
+            @test eltype(inverse_mass.vecs) == Float32
+            @test astate.step_size.state == expected.step_size.state
+            @test store.next == n - opening
+        end
+
+        @testset "the host store checks each run" begin
+            d = 3
+            target = DiagonalGaussian([0.5, 1.0, 2.0])
+            history = Walnuts.HistoryMassAdaptation(40; first_fit = 5, early_every = 3)
+            hosted = simple(; mass = Walnuts.HostMassAdaptation(history))
+            astate = Walnuts.init(hosted, target, ones(d))
+            store = Walnuts.HostMassStore(hosted, astate)
+            astate, trace = Walnuts.run(Xoshiro(1), hosted, alg, target, astate, 7)
+            @test_throws "a fit is due after warmup iteration 5, inside the run" Walnuts.refit!(
+                store, hosted, astate, trace
+            )
+            @test store.next == 0
+            @test_throws "warmup iteration 1 does not continue the store, which expects iteration 0" Walnuts.refit!(
+                store, hosted, astate, map(x -> x isa AbstractVector ? x[2:3] : x[:, 2:3], trace)
+            )
+            @test_throws "adapt.mass must be a HostMassAdaptation" Walnuts.HostMassStore(
+                simple(; mass = history), astate
+            )
+            @test_throws "mass must be a DiagonalMassAdaptation" Walnuts.IsokineticAdaptation(;
+                mass = Walnuts.HostMassAdaptation(history)
+            )
+        end
+
         @testset "each fit uses the stored draws thinned evenly" begin
             d, n = 3, 400
             ha = Walnuts.HistoryMassAdaptation(

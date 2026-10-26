@@ -56,7 +56,8 @@ adaptation is scheduled for them):
   [`walnutpie_step_size_rule`](@ref), updated per macro step;
 - the inverse mass by `mass`: nutpie's low-rank estimate ([`LowRankMassAdaptation`](@ref),
   the default), the same estimate from the recent warmup history
-  ([`HistoryMassAdaptation`](@ref)), or walnutpie's diagonal estimate
+  ([`HistoryMassAdaptation`](@ref)), that estimate with its store and fits on the host
+  ([`HostMassAdaptation`](@ref)), or walnutpie's diagonal estimate
   ([`DiagonalMassAdaptation`](@ref)). An
   inverse mass (a vector holding its diagonal, or a [`LowRankInverseMass`](@ref)) as `mass`
   stays fixed;
@@ -105,7 +106,7 @@ struct WalnutsAdaptation{T, R, M}
         ) where {T, R, M}
         check_target_accept(target_accept)
         check_step_size_rule(step_size)
-        check_mass(mass)
+        mass isa HostMassAdaptation || check_mass(mass)
         step_size_update in (:macro_step, :transition) || throw(
             ArgumentError(
                 "step_size_update must be :macro_step or :transition, got " *
@@ -551,14 +552,20 @@ function adaptation_step(rng, adapt, alg, ℓ, astate, divergence_threshold)
     step_size_state =
         restart_at_frozen_mass(adapt, adapt.mass, step_size_state, astate.iteration)
     trajectory_size_total = astate.trajectory_size_total + info.trajectory_size
+    info = merge(
+        info, (; step_size = h, min_micro_steps = micro_steps),
+        mass_info(adapt.mass, astate.iteration, state, info)
+    )
     astate = WalnutsAdaptationState(
         state, step_size_state, mass, trajectory_size_total, astate.trajectory_count + 1,
         astate.iteration + 1
     )
-    return astate, merge(info, (; step_size = h, min_micro_steps = micro_steps))
+    return astate, info
 end
 
-adaptation_vectors(::WalnutsAdaptation, θ, indices) = (; min_micro_steps = similar(θ, Int, indices))
+adaptation_vectors(adapt::WalnutsAdaptation, θ, indices) = (;
+    min_micro_steps = similar(θ, Int, indices), mass_vectors(adapt.mass, θ, indices)...,
+)
 
 """
     Walnuts.run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate, n)

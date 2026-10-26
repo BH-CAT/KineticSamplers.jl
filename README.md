@@ -75,7 +75,9 @@ The defaults are the settings that did best on posteriordb posteriors with refer
   diagonal scaling with a low-rank correction) from nutpie's windowed estimator; `max_rank`,
   `max_window` and `update_every` bound its cost in high dimensions.
   `Walnuts.HistoryMassAdaptation(num_warmup - opening)` fits the same estimate at fixed
-  iterations from the recent warmup history, as Comrade's `FisherLowRank` does.
+  iterations from the recent warmup history, as Comrade's `FisherLowRank` does;
+  `Walnuts.HostMassAdaptation(history)` keeps its store and fits on the host between
+  compiled runs (see `Walnuts.refit!`), so the device holds only the inverse mass.
   `Walnuts.DiagonalMassAdaptation()` is walnutpie's diagonal estimate, and an inverse mass
   (a vector holding its diagonal, or a `LowRankInverseMass`) stays fixed. Both estimators skip
   draws that did not move from the start of their orbit, as nutpie does

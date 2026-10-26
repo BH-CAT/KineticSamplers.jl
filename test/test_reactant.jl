@@ -384,6 +384,46 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             dense_inverse_mass(Walnuts.parameters(adapt, expected_astate).inverse_mass) rtol = 1.0e-4
     end
 
+    @testset "compiled runs with the store on the host match the CPU" begin
+        (_, ℓ, θ0, h) = first(targets)
+        d, n = length(θ0), 40
+        alg = WALNUTS(; uturn = :generalized)
+        history = Walnuts.HistoryMassAdaptation(
+            n; record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
+            capacity = 8, first_fit = 5, early_every = 3, late_every = 4, vecs_eltype = Float32
+        )
+        adapt = WalnutsAdaptation(;
+            opening = 0, step_size = Walnuts.walnutpie_step_size_rule(),
+            mass = Walnuts.HostMassAdaptation(history)
+        )
+        expected_astate = Walnuts.init(adapt, ℓ, θ0; step_size = h)
+        expected_store = Walnuts.HostMassStore(adapt, expected_astate)
+        astate = traced(expected_astate)
+        store = Walnuts.HostMassStore(adapt, astate)
+        ends = unique([0; findall(done -> Walnuts.fit_due(history, done), 1:n); n])
+        compiled = Dict{Int, Any}()
+        for len in diff(ends)
+            expected_astate, expected = Walnuts.run(
+                chunk_draws(d, len), adapt, alg, ℓ, expected_astate, len
+            )
+            expected_astate = Walnuts.refit!(expected_store, adapt, expected_astate, expected)
+            args = (Reactant.to_rarray(chunk_draws(d, len)), astate)
+            tune = get!(compiled, len) do
+                @compile ((draws, astate) -> Walnuts.run(draws, adapt, alg, ℓ, astate, len))(args...)
+            end
+            astate, trace = tune(args...)
+            @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-4 atol = 1.0e-4
+            @test Array(trace.grads) ≈ expected.grads rtol = 1.0e-4 atol = 1.0e-4
+            astate = Walnuts.refit!(store, adapt, astate, trace; device = traced)
+        end
+        @test store.mass.records == expected_store.mass.records
+        inv_mass = Walnuts.parameters(adapt, astate).inverse_mass
+        @test inv_mass.vecs isa Reactant.ConcreteRArray{Float32}
+        concrete = LowRankInverseMass(Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals))
+        @test dense_inverse_mass(concrete) ≈
+            dense_inverse_mass(Walnuts.parameters(adapt, expected_astate).inverse_mass) rtol = 1.0e-4
+    end
+
     @testset "compiled adaptation with an opening matches the CPU: $mname" for (mname, mass) in
         [("diagonal", Walnuts.DiagonalMassAdaptation()), ("low-rank", Walnuts.LowRankMassAdaptation(20))]
         (_, ℓ, θ0, h) = first(targets)
