@@ -115,19 +115,20 @@ end
 power_mean(x, p) = (sum(v -> max(v, zero(v))^p, x) / length(x))^(1 / p)
 
 """
-    stiff_draws(stiff, draws, grads, positions, count)
+    stiff_draws(stiff, draws, grads, columns, count, T)
 
-The `stiff.draws` draws and gradients, evenly spaced, of the `count` columns of `draws` and
-`grads` that `positions` numbers `1:count` (see [`fit_low_rank`](@ref)), or `nothing` without
+The `stiff.draws` draws and gradients, evenly spaced, of the columns `columns[1:count]` of
+`draws` and `grads` (see [`fit_low_rank`](@ref)), with element type `T`, or `nothing` without
 `stiff`.
 """
-stiff_draws(::Nothing, draws, grads, positions, count) = nothing
+stiff_draws(::Nothing, draws, grads, columns, count, T) = nothing
 
-function stiff_draws(stiff::StiffDirections, draws, grads, positions, count)
+function stiff_draws(stiff::StiffDirections, draws, grads, columns, count, T)
     m = stiff.draws
     targets = ((Base.OneTo(m) .- 1) .* (count - 1)) .÷ max(m - 1, 1) .+ 1
-    selection = ifelse.(positions .== reshape(targets, 1, :), one(eltype(draws)), zero(eltype(draws)))
-    return draws * selection, grads * selection
+    held = sum(columns .* (Base.OneTo(length(columns)) .== reshape(targets, 1, :)); dims = 1)
+    selection = ifelse.(Base.OneTo(size(draws, 2)) .== held, one(eltype(draws)), zero(eltype(draws)))
+    return as_eltype(T, draws * selection), as_eltype(T, grads * selection)
 end
 
 """
@@ -190,6 +191,20 @@ function stiff_correction(stiff, inverse_mass, draws, grads, S)
 end
 
 """
+    outside_span(vecs, directions, F)
+
+Orthonormal columns, one per column of `directions` (unit vectors), spanning the part of
+`directions` outside the span of `vecs`, whose columns are orthonormal or zero: zero columns
+where a direction lies in that span to within `√eps(F)`.
+"""
+function outside_span(vecs, directions, F)
+    residual = directions .- vecs * (vecs' * directions)
+    residual = residual .- vecs * (vecs' * residual)
+    E = svd_robust(residual)
+    return E.U .* reshape(E.S .> sqrt(eps(F)), 1, :)
+end
+
+"""
     whiten_on_top(inverse_mass, directions, shrink)
 
 The directions and eigenvalues of `L B Lᵀ`, where `L` is the factor of `inverse_mass` (see
@@ -201,7 +216,7 @@ coordinates along the orthonormal `directions`. In the scaled coordinates the re
 function whiten_on_top(inverse_mass, directions, shrink)
     (; vecs, vals) = inverse_mass
     T = eltype(vecs)
-    Q = span_basis(hcat(vecs, directions), T)
+    Q = hcat(vecs, outside_span(vecs, directions, T))
     AQ = Q .+ vecs * ((sqrt.(vals) .- 1) .* (vecs' * Q))
     BAQ = AQ .+ directions * ((shrink .- 1) .* (directions' * AQ))
     E = symmetric_svd(AQ' * BAQ)

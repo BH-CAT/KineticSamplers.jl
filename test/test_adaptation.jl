@@ -285,6 +285,36 @@
             @test kept' * kept ≈ I atol = 1.0e-12
         end
 
+        @testset "estimate matches nutpie's over several row blocks" begin
+            # Three blocks of Walnuts.FIT_BLOCK_ROWS rows, the last overlapping the second. The
+            # reference's square roots lose the small eigenvalues of the covariances at γ = 1e-5
+            # in this dimension, so γ = 1, with directions strong enough to exceed the cutoff.
+            d, n = 2 * Walnuts.FIT_BLOCK_ROWS + 100, 12
+            la = Walnuts.LowRankMassAdaptation(100; max_window = 8, max_rank = 6, gamma = 1.0)
+            @test !Walnuts.full_space(la, d)
+            rng = Xoshiro(16)
+            scale = exp.(0.5 .* randn(rng, d))
+            U = Matrix(qr(randn(rng, d, 2)).Q)
+            λ = [1.0e6, 1.0e-6]
+            z = randn(rng, d, n)
+            draws = scale .* (z .+ U * ((sqrt.(λ) .- 1) .* (U' * z))) .+ 1
+            grads = -(z .+ U * ((1 ./ sqrt.(λ) .- 1) .* (U' * z))) ./ scale
+            draw_buffer, grad_buffer = zeros(d, la.capacity), zeros(d, la.capacity)
+            draw_buffer[:, 1:n], grad_buffer[:, 1:n] = draws, grads
+            previous = Walnuts.initial_low_rank(la, ones(d), zeros(d))
+            estimate = Walnuts.estimate_low_rank(
+                la, draw_buffer, grad_buffer, collect(1:la.capacity), 0, n, previous
+            )
+            stds, vecs, vals = nutpie_low_rank_factors(draws, grads, la.gamma, 2.0; max_rank = 6)
+            @test length(vals) == 6
+            @test sort(estimate.vals) ≈ sort(vals) rtol = 1.0e-8
+            apply(stds, vecs, vals, x) = stds .* (x .+ vecs * ((vals .- 1) .* (vecs' * x)))
+            probes = randn(rng, d, 4)
+            @test apply(estimate.stds, estimate.vecs, estimate.vals, probes) ≈
+                apply(stds, vecs, vals, probes) rtol = 1.0e-8
+            @test estimate.vecs' * estimate.vecs ≈ I atol = 1.0e-12
+        end
+
         @testset "span_basis stays orthonormal for nearly parallel columns" begin
             base = normalize(randn(Xoshiro(14), 2000))
             data = reduce(hcat, (normalize(base .+ 1.0e-8 .* randn(Xoshiro(i), 2000)) for i in 1:8))

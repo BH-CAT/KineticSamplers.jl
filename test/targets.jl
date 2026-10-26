@@ -162,15 +162,15 @@ function nutpie_window_counts(num_tune; good = trues(num_tune))
 end
 
 """
-    nutpie_low_rank(draws, grads, gamma, eigval_cutoff; max_rank=size(draws, 1),
-                    max_wide=max_rank)
+    nutpie_low_rank_factors(draws, grads, gamma, eigval_cutoff; max_rank=size(draws, 1),
+                            max_wide=max_rank)
 
-The dense inverse mass that nutpie's low-rank update (`compute_update` in nuts-rs) estimates
-from the draws and gradients in the columns of `draws` and `grads`, keeping at most
-`max_rank` of its directions, those with the largest `|log λ|`, of which at most `max_wide`
-have `λ > 1`.
+The scales, directions and eigenvalues of the inverse mass that nutpie's low-rank update
+(`compute_update` in nuts-rs) estimates from the draws and gradients in the columns of `draws`
+and `grads`, keeping at most `max_rank` of its directions, those with the largest `|log λ|`, of
+which at most `max_wide` have `λ > 1`.
 """
-function nutpie_low_rank(
+function nutpie_low_rank_factors(
         draws, grads, gamma, eigval_cutoff; max_rank = size(draws, 1), max_wide = max_rank
     )
     n = size(draws, 2)
@@ -189,13 +189,24 @@ function nutpie_low_rank(
     grad_inv_half = inv(grad_half)
     mean_cov = Symmetric(grad_inv_half * sqrt(Symmetric(grad_half * draw_cov * grad_half)) * grad_inv_half)
     F = eigen(mean_cov)
-    kept = findall((F.values .> eigval_cutoff) .| (F.values .< 1 / eigval_cutoff))
-    kept = kept[sortperm(abs.(log.(F.values[kept])); rev = true)]
-    kept = kept[(F.values[kept] .< 1) .| (cumsum(F.values[kept] .> 1) .<= max_wide)]
+    # The square roots above resolve eigenvalues only to about 1e-9 of the largest.
+    values = clamp.(F.values, 1.0e-20, 1.0e20)
+    kept = findall((values .> eigval_cutoff) .| (values .< 1 / eigval_cutoff))
+    kept = kept[sortperm(abs.(log.(values[kept])); rev = true)]
+    kept = kept[(values[kept] .< 1) .| (cumsum(values[kept] .> 1) .<= max_wide)]
     kept = kept[1:min(end, max_rank)]
-    vecs = basis * F.vectors[:, kept]
+    return stds, basis * F.vectors[:, kept], values[kept]
+end
+
+"""
+    nutpie_low_rank(draws, grads, gamma, eigval_cutoff; kwargs...)
+
+The dense inverse mass with the factors [`nutpie_low_rank_factors`](@ref) returns.
+"""
+function nutpie_low_rank(draws, grads, gamma, eigval_cutoff; kwargs...)
+    stds, vecs, vals = nutpie_low_rank_factors(draws, grads, gamma, eigval_cutoff; kwargs...)
     D = Diagonal(stds)
-    return D * (I + vecs * Diagonal(clamp.(F.values[kept], 1.0e-20, 1.0e20) .- 1) * vecs') * D
+    return D * (I + vecs * Diagonal(vals .- 1) * vecs') * D
 end
 
 """

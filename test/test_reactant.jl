@@ -262,6 +262,31 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             dense_inverse_mass(estimate(draws, grads, collect(1:la.capacity), previous)) rtol = rtol
     end
 
+    @testset "compiled estimate over several row blocks matches the CPU" begin
+        d, n = 2 * Walnuts.FIT_BLOCK_ROWS + 100, 12
+        la = Walnuts.LowRankMassAdaptation(100; max_window = 8, max_rank = 6, gamma = 1.0)
+        rng = Xoshiro(16)
+        scale = exp.(0.5 .* randn(rng, d))
+        U = Matrix(qr(randn(rng, d, 2)).Q)
+        z = randn(rng, d, n)
+        draws, grads = zeros(d, la.capacity), zeros(d, la.capacity)
+        draws[:, 1:n] = scale .* (z .+ U * ([999.0, -0.999] .* (U' * z))) .+ 1
+        grads[:, 1:n] = -(z .+ U * ([-0.999, 999.0] .* (U' * z))) ./ scale
+        previous = Walnuts.initial_low_rank(la, ones(d), zeros(d))
+        estimate(draws, grads, slots, previous) =
+            Walnuts.estimate_low_rank(la, draws, grads, slots, 0, n, previous)
+        expected = estimate(draws, grads, collect(1:la.capacity), previous)
+        @test count(!=(1), expected.vals) == 6
+        args = Reactant.to_rarray.((draws, grads, collect(1:la.capacity), previous))
+        compiled = (@compile estimate(args...))(args...)
+        @test Array(compiled.stds) ≈ expected.stds rtol = 1.0e-10
+        @test sort(Array(compiled.vals)) ≈ sort(expected.vals) rtol = 1.0e-8
+        probes = randn(rng, d, 4)
+        apply(e, x) = e.stds .* (x .+ e.vecs * ((e.vals .- 1) .* (e.vecs' * x)))
+        concrete = LowRankInverseMass(Array(compiled.stds), Array(compiled.vecs), Array(compiled.vals))
+        @test apply(concrete, probes) ≈ apply(expected, probes) rtol = 1.0e-8
+    end
+
     @testset "compiled estimate with stiff directions matches the CPU" begin
         d, n = 200, 20
         rng = Xoshiro(5)

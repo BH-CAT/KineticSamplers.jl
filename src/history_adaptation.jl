@@ -221,8 +221,5 @@ function fit_from_history(ha::HistoryMassAdaptation, draws, grads, slots, record
     selected = k .<= m
     columns = vec(sum(slots .* (positions .== reshape(targets, 1, :)); dims = 1))
     columns = ifelse.(selected, columns, 1)
-    fit_positions = ifelse.(selected, k, 0)
-    return fit_low_rank(
-        ha, draws[:, columns], grads[:, columns], fit_positions, m, previous, draw
-    )
+    return fit_low_rank(ha, draws, grads, columns, m, previous, draw)
 end

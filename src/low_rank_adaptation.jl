@@ -283,48 +283,65 @@ numbers); see [`fit_low_rank`](@ref).
 function estimate_low_rank(
         la::LowRankMassAdaptation, draws, grads, slots, start, count, previous, draw = 0
     )
-    offsets = rem.(slots .- 1 .- start .+ la.capacity, la.capacity)
-    positions = ifelse.(offsets .< count, offsets .+ 1, 0)
-    return fit_low_rank(la, draws, grads, positions, count, previous, draw)
+    columns = rem.(slots .- 1 .+ start, la.capacity) .+ 1
+    return fit_low_rank(la, draws, grads, columns, count, previous, draw)
 end
 
+# Rows of the draws a high-dimensional fit standardizes at once, which bounds its working
+# memory.
+const FIT_BLOCK_ROWS = 8192
+
 """
-    fit_low_rank(la, draws, grads, positions, count, previous, draw)
+    fit_low_rank(la, draws, grads, columns, count, previous, draw)
 
 The [`LowRankInverseMass`](@ref) estimated by the adaptation `la` at warmup draw `draw` from
-the `count` columns of `draws` and `grads` with a nonzero entry in `positions`, which numbers
-them `1:count` in the order they were drawn, or `previous` if the estimate is not finite, as
-when a coordinate of the draws does not vary.
+the columns `columns[1:count]` of `draws` and `grads`, in the order they were drawn, or
+`previous` if the estimate is not finite, as when a coordinate of the draws does not vary.
+Outside the full space (see [`full_space`](@ref)), `columns` has
+[`estimate_columns`](@ref)`(la)` entries, and the draws are standardized and reduced
+`FIT_BLOCK_ROWS` rows at a time.
 """
-function fit_low_rank(la, draws, grads, positions, count, previous, draw)
+function fit_low_rank(la, draws, grads, columns, count, previous, draw)
     # The identity in XXᵀ/γ + I is about γ / ‖X‖² of XXᵀ, below Float32 resolution, so the
     # estimate is computed in at least Float64 and returned in the element type of `draws`.
     S = eltype(draws)
     T = promote_type(S, Float64)
-    draws, grads = as_eltype(T, draws), as_eltype(T, grads)
-    held = stiff_draws(la.stiff, draws, grads, positions, count)
-    weights = ifelse.(positions .> 0, one(T), zero(T))
+    k = length(columns)
+    weights = ifelse.(Base.OneTo(k) .<= count, one(T), zero(T))
     n = T(count)
-    row_weights = reshape(weights, 1, :)
-    draws_centered = (draws .- (draws * weights) ./ n) .* row_weights
-    grads_centered = (grads .- (grads * weights) ./ n) .* row_weights
-    draw_var = vec(sum(abs2, draws_centered; dims = 2)) ./ n
-    grad_var = vec(sum(abs2, grads_centered; dims = 2)) ./ n
-    raw_stds = clamp.(sqrt.(sqrt.(draw_var ./ grad_var)), T(1.0e-10), T(1.0e10))
+    held = stiff_draws(la.stiff, draws, grads, columns, count, T)
+    d = size(draws, 1)
+    # Outside the span of the draws and gradients both covariances are the identity, so the
+    # estimate there has eigenvalue 1 and the span is all that has to be resolved.
+    full = full_space(la, d)
+    if full
+        raw_stds, draws_projected, grads_projected =
+            standardized(draws, grads, columns, weights, n, T)
+    else
+        rows = min(d, FIT_BLOCK_ROWS)
+        blocks = cld(d, rows)
+        # The last block overlaps the one before; its rows already counted are masked.
+        block_start(i) = min((i - 1) * rows + 1, d - rows + 1)
+        raw_stds = fill!(similar(draws, T, d), 0)
+        gram = fill!(similar(draws, T, (2k, 2k)), 0)
+        i = traced(1)
+        @trace track_numbers = false while i <= blocks
+            first_row = block_start(i)
+            block_stds, X, A = standardized(
+                row_block(draws, first_row, rows), row_block(grads, first_row, rows), columns,
+                weights, n, T
+            )
+            raw_stds = with_row_block(raw_stds, first_row, block_stds)
+            fresh = ifelse.(first_row - 1 .+ Base.OneTo(rows) .> (i - 1) * rows, one(T), zero(T))
+            XA = hcat(X, A)
+            gram = gram .+ (XA .* fresh)' * XA
+            i += 1
+        end
+        coefficients, draws_projected, grads_projected = span_coordinates(gram, k, T)
+    end
     # A coordinate without variation gives 0 / 0; the decompositions must not see the NaN, and
     # the estimate is rejected below.
     stds = ifelse.(isfinite.(raw_stds), raw_stds, one(T))
-    draws_scaled = draws_centered ./ stds
-    grads_scaled = grads_centered .* stds
-    # Outside the span of the draws and gradients both covariances are the identity, so the
-    # estimate there has eigenvalue 1 and the span is all that has to be resolved.
-    full = full_space(la, size(draws, 1))
-    if full
-        draws_projected, grads_projected = draws_scaled, grads_scaled
-    else
-        coefficients, draws_projected, grads_projected =
-            span_coordinates(draws_scaled, grads_scaled, T)
-    end
     components = axes(draws_projected, 1)
     identity = components .== permutedims(components)
     draw_cov = draws_projected * draws_projected' ./ la.gamma .+ identity
@@ -338,10 +355,18 @@ function fit_low_rank(la, draws, grads, positions, count, previous, draw)
         vecs = eigvecs
     else
         span_vecs = coefficients * (eigvecs .* reshape(kept, 1, :))
-        k = size(draws_scaled, 2)
-        vecs = orthonormalized(
-            draws_scaled * span_vecs[1:k, :] .+ grads_scaled * span_vecs[(k + 1):end, :]
-        )
+        vecs = fill!(similar(draws, T, (d, size(span_vecs, 2))), 0)
+        i = traced(1)
+        @trace track_numbers = false while i <= blocks
+            first_row = block_start(i)
+            _, X, A = standardized(
+                row_block(draws, first_row, rows), row_block(grads, first_row, rows), columns,
+                weights, n, T
+            )
+            vecs = with_row_block(vecs, first_row, hcat(X, A) * span_vecs)
+            i += 1
+        end
+        vecs = orthonormalized(vecs)
     end
     vecs, vals = with_stiff(la.stiff, la, LowRankInverseMass(stds, vecs, vals), held, draw, S)
     finite = isfinite(sum(raw_stds) + sum(vals) + sum(vecs))
@@ -386,24 +411,67 @@ function span_basis(data, F)
 end
 
 """
-    span_coordinates(draws, grads, F)
+    standardized(draws, grads, columns, weights, n, T)
 
-Coordinates on the span of the columns of `draws` and `grads`, from their Gram matrix: the
-coefficients `C` of the basis `hcat(draws, grads) * C`, and the coordinates of `draws` and
-`grads` in it. The basis is orthonormal up to `F`'s precision times the condition number of
-the Gram matrix, and directions with Gram eigenvalues below `size(C, 1) * eps(F)` times the
-largest get zero columns. The basis itself, with twice as many columns of length `d` as
-`draws`, is not formed.
+For the columns `columns` of `draws` and `grads`, in element type `T`: the scales
+`(var(x) / var(∇log p))^(1/4)` of their rows over the `n` columns with weight 1 in `weights`,
+and the centered draws and gradients divided and multiplied by them, with zero columns where
+the weight is 0.
 """
-function span_coordinates(draws, grads, F)
-    cross = draws' * grads
-    gram = vcat(hcat(draws' * draws, cross), hcat(cross', grads' * grads))
+function standardized(draws, grads, columns, weights, n, T)
+    draws, grads = as_eltype(T, draws[:, columns]), as_eltype(T, grads[:, columns])
+    row_weights = reshape(weights, 1, :)
+    draws_centered = (draws .- (draws * weights) ./ n) .* row_weights
+    grads_centered = (grads .- (grads * weights) ./ n) .* row_weights
+    draw_var = vec(sum(abs2, draws_centered; dims = 2)) ./ n
+    grad_var = vec(sum(abs2, grads_centered; dims = 2)) ./ n
+    raw_stds = clamp.(sqrt.(sqrt.(draw_var ./ grad_var)), T(1.0e-10), T(1.0e10))
+    stds = ifelse.(isfinite.(raw_stds), raw_stds, one(T))
+    return raw_stds, draws_centered ./ stds, grads_centered .* stds
+end
+
+# The rows of a block as an index array: a range with a traced start cannot index a traced
+# array.
+block_rows(first_row, rows) = first_row .+ (0:(rows - 1))
+
+"""
+    row_block(x, first_row, rows)
+
+The `rows` rows of `x` from `first_row` on.
+"""
+row_block(x::AbstractVector, first_row, rows) = x[block_rows(first_row, rows)]
+row_block(x::AbstractMatrix, first_row, rows) = x[block_rows(first_row, rows), :]
+
+"""
+    with_row_block(x, first_row, block)
+
+`x`, updated in place, with the rows from `first_row` on replaced by `block`.
+"""
+function with_row_block(x::AbstractVector, first_row, block)
+    x[block_rows(first_row, length(block))] = block
+    return x
+end
+
+function with_row_block(x::AbstractMatrix, first_row, block)
+    x[block_rows(first_row, size(block, 1)), :] = block
+    return x
+end
+
+"""
+    span_coordinates(gram, k, F)
+
+Coordinates on the span of the columns of `hcat(draws, grads)`, each with `k` columns, from
+their Gram matrix `gram`: the coefficients `C` of the basis `hcat(draws, grads) * C`, and the
+coordinates of `draws` and `grads` in it. The basis is orthonormal up to `F`'s precision times
+the condition number of the Gram matrix, and directions with Gram eigenvalues below
+`2k eps(F)` times the largest get zero columns.
+"""
+function span_coordinates(gram, k, F)
     E = symmetric_svd(gram)
     tol = size(gram, 1) * eps(F) * maximum(E.S)
     scale = ifelse.(E.S .> tol, inv.(sqrt.(max.(E.S, tol))), zero(F))
     coefficients = E.U .* reshape(scale, 1, :)
     coordinates = coefficients' * gram
-    k = size(draws, 2)
     return coefficients, coordinates[:, 1:k], coordinates[:, (k + 1):end]
 end
 
