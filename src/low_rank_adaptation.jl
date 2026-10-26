@@ -209,7 +209,7 @@ function fresh_mass(la::LowRankMassAdaptation, θ, inverse_mass)
     return LowRankMassState(
         draws, zero(draws), slots, traced(0), traced(0), traced(0),
         traced(min(la.first_window, la.max_window)), traced(0), low_rank,
-        initial_stiff_summary(la.stiff, low_rank.vals)
+        initial_stiff_summary(la.stiff, low_rank)
     )
 end
 
@@ -297,7 +297,7 @@ end
 
 """
     estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start, count, previous,
-                      draw=0, previous_stiff=initial_stiff_summary(la.stiff, previous.vals))
+                      draw=0, previous_stiff=initial_stiff_summary(la.stiff, previous))
 
 The [`LowRankInverseMass`](@ref) and stiff summary estimated at warmup draw `draw` from the
 `count` draws and gradients held in the ring of columns starting at column `start + 1` (`slots`
@@ -305,7 +305,7 @@ holds the column numbers); see [`fit_low_rank`](@ref).
 """
 function estimate_low_rank(
         la::LowRankMassAdaptation, draws, grads, slots, start, count, previous, draw = 0,
-        previous_stiff = initial_stiff_summary(la.stiff, previous.vals)
+        previous_stiff = initial_stiff_summary(la.stiff, previous)
     )
     columns = rem.(slots .- 1 .+ start, la.capacity) .+ 1
     return fit_low_rank(la, draws, grads, columns, count, previous, draw, previous_stiff)
@@ -317,12 +317,12 @@ const FIT_BLOCK_ROWS = 8192
 
 """
     fit_low_rank(la, draws, grads, columns, count, previous, draw,
-                 previous_stiff=initial_stiff_summary(la.stiff, previous.vals))
+                 previous_stiff=initial_stiff_summary(la.stiff, previous))
 
 The [`LowRankInverseMass`](@ref) estimated by the adaptation `la` at warmup draw `draw` from
 the columns `columns[1:count]` of `draws` and `grads`, in the order they were drawn, and the
-summary of its stiff directions (see [`stiff_correction`](@ref), and
-[`initial_stiff_summary`](@ref) before `la.stiff.from`); or `previous` and `previous_stiff` if
+summary of its stiff directions (see [`stiff_correction`](@ref), and `previous_stiff` before
+`la.stiff.from`); or `previous` and `previous_stiff` if
 the estimate is not finite, as when a coordinate of the draws does not vary.
 Outside the full space (see [`full_space`](@ref)), `columns` has
 [`estimate_columns`](@ref)`(la)` entries, and the draws are standardized and reduced
@@ -330,7 +330,7 @@ Outside the full space (see [`full_space`](@ref)), `columns` has
 """
 function fit_low_rank(
         la, draws, grads, columns, count, previous, draw,
-        previous_stiff = initial_stiff_summary(la.stiff, previous.vals)
+        previous_stiff = initial_stiff_summary(la.stiff, previous)
     )
     # The identity in XXᵀ/γ + I is about γ / ‖X‖² of XXᵀ, below Float32 resolution, so the
     # estimate is computed in at least Float64 and returned in the element type of `draws`,
@@ -400,7 +400,7 @@ function fit_low_rank(
         vecs = orthonormalized(vecs)
     end
     vecs, vals, stiff = with_stiff(
-        la.stiff, la, LowRankInverseMass(stds, vecs, vals), held, draw, S
+        la.stiff, la, LowRankInverseMass(stds, vecs, vals), held, draw, previous_stiff, S
     )
     finite = isfinite(sum(raw_stds) + sum(vals) + sum(vecs))
     inverse_mass = LowRankInverseMass(
@@ -411,16 +411,20 @@ function fit_low_rank(
     return inverse_mass, select_tree(finite, stiff, previous_stiff)
 end
 
-with_stiff(::Nothing, la, inverse_mass, held, draw, S) =
+with_stiff(::Nothing, la, inverse_mass, held, draw, previous_stiff, S) =
     inverse_mass.vecs, inverse_mass.vals, (;)
 
-function with_stiff(stiff::StiffDirections, la, inverse_mass, (draws, grads), draw, S)
+function with_stiff(
+        stiff::StiffDirections, la, inverse_mass, (draws, grads), draw, previous_stiff, S
+    )
     k = stiff.directions
     vecs = hcat(inverse_mass.vecs, fill!(similar(inverse_mass.vecs, (size(draws, 1), k)), 0))
     vals = vcat(inverse_mass.vals, fill!(similar(inverse_mass.vals, k), 1))
-    summary = initial_stiff_summary(stiff, inverse_mass.vals)
+    summary = previous_stiff
     @trace track_numbers = false if draw >= stiff.from * la.num_warmup
-        vecs, vals, summary = stiff_correction(stiff, inverse_mass, draws, grads, S)
+        vecs, vals, summary = stiff_correction(
+            stiff, inverse_mass, draws, grads, previous_stiff.basis, S
+        )
     end
     return vecs, vals, summary
 end

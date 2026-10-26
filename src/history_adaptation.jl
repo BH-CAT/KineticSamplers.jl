@@ -148,7 +148,7 @@ function fresh_mass(ha::HistoryMassAdaptation, θ, inverse_mass)
     low_rank = initial_low_rank(ha, inverse_mass, θ)
     return HistoryMassState(
         draws, zero(draws), slots, zero(slots), traced(0), traced(1), low_rank,
-        initial_stiff_summary(ha.stiff, low_rank.vals)
+        initial_stiff_summary(ha.stiff, low_rank)
     )
 end
 

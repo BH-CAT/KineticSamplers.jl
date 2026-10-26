@@ -400,10 +400,11 @@
         @testset "StiffDirections" begin
             hvp(x, v) = v
             stiff = Walnuts.StiffDirections(hvp)
-            @test (stiff.draws, stiff.directions, stiff.steps) == (8, 8, 20)
-            @test_throws "directions must be between 1 and steps" Walnuts.StiffDirections(
-                hvp; directions = 30
+            @test (stiff.draws, stiff.directions, stiff.block, stiff.iterations) == (2, 8, 16, 3)
+            @test_throws "block must be greater than directions = 8, got 8" Walnuts.StiffDirections(
+                hvp; block = 8
             )
+            @test_throws "iterations must be at least 1" Walnuts.StiffDirections(hvp; iterations = 0)
             @test_throws "from must be in [0, 1)" Walnuts.StiffDirections(hvp; from = 1)
             @test_throws "stiff must be nothing or a StiffDirections" Walnuts.LowRankMassAdaptation(
                 100; stiff = hvp
@@ -412,13 +413,36 @@
             @test Walnuts.low_rank_dimension(la, 1000) == 5 + 8
         end
 
-        @testset "lanczos_top finds the largest eigenvalues" begin
-            Q = Matrix(qr(randn(Xoshiro(7), 50, 50)).Q)
-            λ = vcat([100.0, 30.0, 10.0], range(1.0, 2.0; length = 47))
-            A = Symmetric(Q * Diagonal(λ) * Q')
-            vals, vecs = Walnuts.lanczos_top((v, A) -> A * v, (A,), ones(50), 30, 3)
-            @test vals ≈ [100.0, 30.0, 10.0] rtol = 1.0e-8
-            @test abs.(vecs' * Q[:, 1:3]) ≈ I(3) atol = 1.0e-6
+        @testset "stiff_correction finds the largest curvatures and continues its block" begin
+            d = 50
+            Q = Matrix(qr(randn(Xoshiro(7), d, d)).Q)
+            λ = vcat([100.0, 30.0, 10.0], range(1.0, 2.0; length = d - 3))
+            A = Q * Diagonal(λ) * Q'
+            inv_mass = LowRankInverseMass(ones(d), zeros(d, 2), ones(2))
+            grads = randn(Xoshiro(8), d, 6)
+            correct(stiff, draws, basis) =
+                Walnuts.stiff_correction(stiff, inv_mass, draws, grads, basis, Float64)[3]
+            stiff = Walnuts.StiffDirections(
+                (x, V) -> A * V; draws = 1, directions = 3, block = 6, iterations = 20
+            )
+            summary = correct(stiff, zeros(d, 1), zeros(d, 6))
+            @test summary.curvatures ≈ [100.0, 30.0, 10.0] rtol = 1.0e-8
+            @test abs.(summary.basis[:, 1:3]' * Q[:, 1:3]) ≈ I(3) atol = 1.0e-6
+            @test 1.5 < summary.bulk <= 2.0 + 1.0e-12
+            @test summary.active == 3 && summary.cap == summary.bulk
+            # One iteration from the previous block keeps its directions.
+            once = Walnuts.StiffDirections(
+                (x, V) -> A * V; draws = 1, directions = 3, block = 6, iterations = 1
+            )
+            @test correct(once, zeros(d, 1), summary.basis).curvatures ≈ [100.0, 30.0, 10.0] rtol = 1.0e-8
+            # The curvature along each direction is the power mean over the draws.
+            scaled = Walnuts.StiffDirections(
+                (x, V) -> x[1] .* (A * V); draws = 2, directions = 3, block = 6, iterations = 20,
+                power = 8
+            )
+            draws = vcat([1.0 2.0], zeros(d - 1, 2))
+            @test correct(scaled, draws, zeros(d, 6)).curvatures ≈
+                ((1 + 2^8) / 2)^(1 / 8) .* [100.0, 30.0, 10.0] rtol = 1.0e-8
         end
 
         @testset "whiten_on_top scales the whitened coordinates" begin
@@ -466,7 +490,9 @@
                     Walnuts.initial_low_rank(la, ones(d), zeros(d)), draw
                 )
             end
-            stiff = Walnuts.StiffDirections((x, v) -> precision(v); from = 0.5)
+            # A first fit starts from the gradients alone, whose stiff part is small against
+            # 5000 dimensions of bulk, so it takes more than the default iterations.
+            stiff = Walnuts.StiffDirections((x, v) -> precision(v); iterations = 10, from = 0.5)
             without, no_summary = estimate(nothing, 150)
             @test λmax(without) > 9
             @test no_summary == (;)

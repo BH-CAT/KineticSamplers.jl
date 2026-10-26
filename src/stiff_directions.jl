@@ -1,120 +1,108 @@
 """
-    StiffDirections(hvp; draws=8, directions=8, steps=20, power=8, level=1, from=0.3)
+    StiffDirections(hvp; draws=2, directions=8, block=directions + 8, iterations=3, power=8,
+                    level=1, from=0.3)
 
 Stiff directions added by a [`LowRankMassAdaptation`](@ref) to each estimate from the
 fraction `from` of its warmup on, following the stiff-core correction of Comrade's
-`FisherLowRank`. `hvp(θ, v)` returns the Hessian of the negative log density at `θ` times
-`v`; under Reactant it must trace.
+`FisherLowRank`. `hvp(θ, V)` returns the Hessian of the negative log density at `θ` times
+each column of the matrix `V`; under Reactant it must trace.
 
-At `draws` of the held draws, evenly spaced, a `steps`-step Lanczos run (with full
-reorthogonalization) on the Hessian in the coordinates whitened by the estimate, started from
-the whitened gradient, gives its `directions` largest curvatures and their directions. With `W`
-the span of the directions from all draws, the power mean `(mean_i Hᵢ^power)^(1/power)` of the
-draws' Hessians on `W`, each formed from its own Ritz pairs, is diagonalized: a large `power`
-follows the stiffest draw in each direction, and eigenvalues below about `10^(-14 / power)`
-times the largest are not resolved. A second Lanczos run at each draw, outside `W`, gives the
-largest curvature there, and the same power mean of those is the bulk curvature `κ`. Along the
-`directions` largest eigendirections with curvature `ψ > level κ`, the inverse mass is scaled
-by `level κ / ψ`, so they no longer limit the step size.
+In the coordinates whitened by the estimate, a block of `block` orthonormal columns takes
+`iterations` steps of subspace iteration on the Hessians at `draws` of the held draws, evenly
+spaced: each step multiplies the block by each draw's Hessian and orthonormalizes the sum. The
+block starts from the first `directions` columns of the previous estimate's block, and the
+whitened gradients of held draws fill the rest (all of it at the first estimate). On the last
+block, the mean of the draws' Hessians is diagonalized, and along each eigenvector `v` the
+curvature is the power mean `(mean_i max(vᵀ Hᵢ v, 0)^power)^(1/power)` over the draws: a
+large `power` follows the stiffest draw. The eigenvectors with the `directions` largest mean
+curvatures are the stiff directions, with curvatures `ψ`, and the bulk curvature `κ` is the
+largest curvature among the others. Along the stiff directions with `ψ > level κ`, the inverse
+mass is scaled by `level κ / ψ`, so they no longer limit the step size.
 
-Each estimate costs `2 draws steps` Hessian-vector products; `update_every` of the
+Each estimate costs `iterations draws` calls of `hvp` on `block` columns; `update_every` of the
 [`LowRankMassAdaptation`](@ref) spaces the estimates.
 """
 struct StiffDirections{H, T}
     hvp::H
     draws::Int
     directions::Int
-    steps::Int
+    block::Int
+    iterations::Int
     power::T
     level::T
     from::T
-    function StiffDirections{H, T}(hvp, draws, directions, steps, power, level, from) where {H, T}
+    function StiffDirections{H, T}(
+            hvp, draws, directions, block, iterations, power, level, from
+        ) where {H, T}
         draws >= 1 || throw(ArgumentError("draws must be at least 1, got $draws"))
-        1 <= directions <= steps || throw(
-            ArgumentError("directions must be between 1 and steps = $steps, got $directions")
+        directions >= 1 ||
+            throw(ArgumentError("directions must be at least 1, got $directions"))
+        block > directions || throw(
+            ArgumentError("block must be greater than directions = $directions, got $block")
         )
+        iterations >= 1 ||
+            throw(ArgumentError("iterations must be at least 1, got $iterations"))
         power >= 1 || throw(ArgumentError("power must be at least 1, got $power"))
         level > 0 || throw(ArgumentError("level must be positive, got $level"))
         0 <= from < 1 || throw(ArgumentError("from must be in [0, 1), got $from"))
-        return new{H, T}(hvp, draws, directions, steps, power, level, from)
+        return new{H, T}(hvp, draws, directions, block, iterations, power, level, from)
     end
 end
 
-function StiffDirections(hvp, draws, directions, steps, power, level, from)
+function StiffDirections(hvp, draws, directions, block, iterations, power, level, from)
     T = float(promote_type(typeof(power), typeof(level), typeof(from)))
-    return StiffDirections{typeof(hvp), T}(hvp, draws, directions, steps, power, level, from)
+    return StiffDirections{typeof(hvp), T}(
+        hvp, draws, directions, block, iterations, power, level, from
+    )
 end
 
-StiffDirections(hvp; draws = 8, directions = 8, steps = 20, power = 8, level = 1, from = 0.3) =
-    StiffDirections(hvp, draws, directions, steps, power, level, from)
+StiffDirections(
+    hvp; draws = 2, directions = 8, block = directions + 8, iterations = 3, power = 8,
+    level = 1, from = 0.3
+) = StiffDirections(hvp, draws, directions, block, iterations, power, level, from)
 
 stiff_slots(::Nothing) = 0
 stiff_slots(stiff::StiffDirections) = stiff.directions
 
 """
-    initial_stiff_summary(stiff, vals)
+    initial_stiff_summary(stiff, inverse_mass)
 
-The summary of a fit that applies no stiff directions (see [`stiff_correction`](@ref)): NaN
-curvatures and none active, in the element type of a fit for the eigenvalues `vals`, or `(;)`
-without `stiff`.
+The summary of a fit that applies no stiff directions (see [`stiff_correction`](@ref)) for the
+[`LowRankInverseMass`](@ref) `inverse_mass`: NaN curvatures, none active and a zero block, or
+`(;)` without `stiff`.
 """
-initial_stiff_summary(::Nothing, vals) = (;)
+initial_stiff_summary(::Nothing, inverse_mass) = (;)
 
-function initial_stiff_summary(stiff::StiffDirections, vals)
+function initial_stiff_summary(stiff::StiffDirections, inverse_mass)
+    (; stds, vecs, vals) = inverse_mass
     T = promote_type(eltype(vals), Float64)
     return (;
         curvatures = fill!(similar(vals, T, stiff.directions), NaN),
         bulk = traced(T(NaN)), cap = traced(T(NaN)), active = traced(0),
+        basis = fill!(similar(vecs, (length(stds), stiff.block)), 0),
     )
 end
 
 """
-    lanczos_top(op, data, start, steps, k)
+    shifted_eigen(C)
 
-The `k` largest Ritz values and their Ritz vectors after `steps` Lanczos steps, with full
-reorthogonalization, of the symmetric operator `v -> op(v, data...)` from the direction
-`start`. When the Krylov space is exhausted early, the remaining Lanczos vectors are zero.
+The eigenvalues, in decreasing order, and orthonormal eigenvectors of the symmetric matrix
+`C`, from the SVD of a positive shift of it. The values are the Rayleigh quotients of the
+singular vectors, not the singular values: Reactant's compiled SVD returns wrong singular
+vectors when another SVD in the same program uses only its singular values.
 """
-function lanczos_top(op, data, start, steps, k)
-    T = eltype(start)
-    columns = reshape(Base.OneTo(steps + 1), 1, :)
-    indices = Base.OneTo(steps)
-    Q = (columns .== 1) .* (start ./ norm(start))
-    α = fill!(similar(start, steps), 0)
-    β = fill!(similar(start, steps), 0)
-    j = traced(1)
-    @trace track_numbers = false while j <= steps
-        q = vec(Q * (columns .== j)')
-        w = op(q, data...)
-        a = dot(w, q)
-        w = w .- Q * (Q' * w)
-        w = w .- Q * (Q' * w)
-        b = norm(w)
-        α = α .+ (indices .== j) .* a
-        β = β .+ (indices .== j) .* b
-        exhausted = !(b > T(1.0e-10) * abs(a))
-        Q = Q .+ (columns .== j + 1) .* select(exhausted, zero(w), w ./ b)
-        j += 1
-    end
-    # Eigenvectors of the tridiagonal matrix from the SVD of a positive shift of it, and the
-    # eigenvalues as their Rayleigh quotients. The values come from the singular vectors, not
-    # the singular values: Reactant's compiled SVD returns wrong singular vectors when another
-    # SVD in the same program uses only its singular values.
-    i = Base.OneTo(steps)
-    J = reshape(i, 1, :)
-    tridiagonal = (i .== J) .* α .+ (i .== J .- 1) .* β .+ (i .== J .+ 1) .* reshape(β, 1, :)
-    shift = sum(abs, tridiagonal)
-    U = svd_robust(tridiagonal .+ shift .* (i .== J)).U[:, 1:k]
-    return vec(sum(U .* (tridiagonal * U); dims = 1)), Q[:, 1:steps] * U
+function shifted_eigen(C)
+    i = axes(C, 1)
+    U = svd_robust(C .+ sum(abs, C) .* (i .== permutedims(i))).U
+    return vec(sum(U .* (C * U); dims = 1)), U
 end
 
 """
     WhitenedHessian{S, T}(hvp)
 
-The operator `(v, stds, vecs, vals, x, P) ->` the Hessian `hvp` at `x` in the coordinates
-whitened by the [`LowRankInverseMass`](@ref) `(stds, vecs, vals)`, restricted to the complement
-of the orthonormal columns of `P`. `hvp` sees vectors of element type `S`, and the result has
-element type `T`.
+The operator `(V, stds, vecs, vals, x) ->` the Hessian `hvp` at `x` times the columns of `V`,
+in the coordinates whitened by the [`LowRankInverseMass`](@ref) `(stds, vecs, vals)`. `hvp`
+sees arrays of element type `S`, and the result has element type `T`.
 """
 struct WhitenedHessian{S, T, H}
     hvp::H
@@ -122,94 +110,90 @@ end
 
 WhitenedHessian{S, T}(hvp) where {S, T} = WhitenedHessian{S, T, typeof(hvp)}(hvp)
 
-function (op::WhitenedHessian{S, T})(v, stds, vecs, vals, x, P) where {S, T}
+function (op::WhitenedHessian{S, T})(V, stds, vecs, vals, x) where {S, T}
     factor = LowRankInverseMass(stds, vecs, vals)
-    restrict(u) = u .- P * (P' * u)
-    u = unwhitened(factor, restrict(v))
-    return restrict(whitened(factor, as_eltype(T, op.hvp(as_eltype(S, x), as_eltype(S, u)))))
+    U = unwhitened(factor, V)
+    return whitened(factor, as_eltype(T, op.hvp(as_eltype(S, x), as_eltype(S, U))))
 end
-
-power_mean(x, p) = (sum(v -> max(v, zero(v))^p, x) / length(x))^(1 / p)
 
 """
     stiff_draws(stiff, draws, grads, columns, count, T)
 
-The `stiff.draws` draws and gradients, evenly spaced, of the columns `columns[1:count]` of
-`draws` and `grads` (see [`fit_low_rank`](@ref)), with element type `T`, or `nothing` without
-`stiff`.
+The `stiff.draws` draws, and the gradients of `stiff.block` draws, evenly spaced among the
+columns `columns[1:count]` of `draws` and `grads` (see [`fit_low_rank`](@ref)), with element
+type `T`, or `nothing` without `stiff`.
 """
 stiff_draws(::Nothing, draws, grads, columns, count, T) = nothing
 
 function stiff_draws(stiff::StiffDirections, draws, grads, columns, count, T)
-    m = stiff.draws
-    targets = ((Base.OneTo(m) .- 1) .* (count - 1)) .÷ max(m - 1, 1) .+ 1
-    held = sum(columns .* (Base.OneTo(length(columns)) .== reshape(targets, 1, :)); dims = 1)
-    selection = ifelse.(Base.OneTo(size(draws, 2)) .== held, one(eltype(draws)), zero(eltype(draws)))
-    return as_eltype(T, draws * selection), as_eltype(T, grads * selection)
+    function evenly_spaced(m)
+        targets = ((Base.OneTo(m) .- 1) .* (count - 1)) .÷ max(m - 1, 1) .+ 1
+        held = sum(columns .* (Base.OneTo(length(columns)) .== reshape(targets, 1, :)); dims = 1)
+        return ifelse.(Base.OneTo(size(draws, 2)) .== held, one(eltype(draws)), zero(eltype(draws)))
+    end
+    return as_eltype(T, draws * evenly_spaced(stiff.draws)),
+        as_eltype(T, grads * evenly_spaced(stiff.block))
 end
 
 """
-    stiff_correction(stiff, inverse_mass, draws, grads, S)
+    stiff_correction(stiff, inverse_mass, draws, grads, previous_basis, S)
 
 The directions and eigenvalues of `inverse_mass` with the stiff directions of `stiff` (see
-[`StiffDirections`](@ref)) found at the `stiff.draws` columns of `draws` and `grads` (see
-[`stiff_draws`](@ref)), and their summary `(; curvatures, bulk, cap, active)`: the curvatures
-`ψ` of the `stiff.directions` stiffest directions, the bulk curvature `κ`, the cap `level κ`,
-and the number of directions with `ψ` above the cap, which are the ones scaled. The
-Hessian-vector product sees vectors of element type `S`.
+[`StiffDirections`](@ref)) found from the Hessians at the columns of `draws`, starting from
+`previous_basis` and the whitened `grads` (see [`stiff_draws`](@ref)), and their summary
+`(; curvatures, bulk, cap, active, basis)`: the curvatures `ψ` of the `stiff.directions`
+stiffest directions, the bulk curvature `κ`, the cap `level κ`, the number of directions with
+`ψ` above the cap, which are the ones scaled, and the last block, ordered by mean curvature, in
+the element type of `previous_basis`. The Hessian-vector product sees arrays of element type `S`.
 """
-function stiff_correction(stiff, inverse_mass, draws, grads, S)
+function stiff_correction(stiff, inverse_mass, draws, grads, previous_basis, S)
     T = eltype(draws)
-    d = size(draws, 1)
-    m, k, steps = stiff.draws, stiff.directions, stiff.steps
+    m, k, b = stiff.draws, stiff.directions, stiff.block
     op = WhitenedHessian{S, T}(stiff.hvp)
     (; stds, vecs, vals) = inverse_mass
-    no_restriction = fill!(similar(draws, (d, 0)), 0)
-    whitened_grad(i) = whitened(inverse_mass, grads[:, i])
-    fallback = fill!(similar(draws, d), 1)
-    starting(v, alternative) = select(norm(v) > 0, v, alternative)
 
-    # One traced loop over the draws, so the Hessian-vector product is traced once; its results
-    # fill the arrays by masked updates.
-    block = reshape((Base.OneTo(k * m) .- 1) .÷ k .+ 1, 1, :)
-    λ = fill!(similar(draws, k * m), 0)
-    V = fill!(similar(draws, (d, k * m)), 0)
-    i = traced(1)
-    @trace track_numbers = false while i <= m
-        top_vals, top_vecs = lanczos_top(
-            op, (stds, vecs, vals, draws[:, i], no_restriction),
-            starting(whitened_grad(i), fallback), steps, k
-        )
-        λ = λ .+ vec(block .== i) .* repeat(top_vals, m)
-        V = V .+ (block .== i) .* repeat(top_vecs, 1, m)
-        i += 1
-    end
-    W = span_basis(V, T)
-    # Each draw's Ritz vectors are orthonormal and lie in the span W, so its Hessian on W is
-    # C_i diag(λ_i) C_iᵀ with orthonormal C_i = Wᵀ V_i, and the mean of the powers is one product.
-    C = W' * V
-    top = max(maximum(λ), floatmin(T))
-    weights = (max.(λ, zero(T)) ./ top) .^ stiff.power ./ m
-    E = symmetric_svd((C .* reshape(weights, 1, :)) * C')
-    ψ = top .* E.S[1:k] .^ (1 / stiff.power)
-    stiff_vecs = W * E.U[:, 1:k]
+    seeds = whitened(inverse_mass, grads)
+    seeds = seeds ./ max.(sqrt.(sum(abs2, seeds; dims = 1)), floatmin(T))
+    previous = as_eltype(T, previous_basis[:, 1:k])
+    present = sum(abs2, previous; dims = 1) .> T(0.5)
+    products = hcat(ifelse.(present, previous, seeds[:, 1:k]), seeds[:, (k + 1):b])
 
-    outside(v) = v .- W * (W' * v)
-    bulk = fill!(similar(draws, m), 0)
-    i = traced(1)
-    @trace track_numbers = false while i <= m
-        start_out = starting(outside(whitened_grad(i)), outside(fallback))
-        top_out, _ = lanczos_top(
-            op, (stds, vecs, vals, draws[:, i], W), start_out, steps, 1
-        )
-        bulk = bulk .+ (Base.OneTo(m) .== i) .* sum(top_out)
-        i += 1
+    # Traced loops, so the Hessian-vector product is traced once. Each draw's Hessian on the
+    # block fills its rows of `H` by a masked update.
+    draw_of = (Base.OneTo(b * m) .- 1) .÷ b .+ 1
+    H = fill!(similar(draws, (b * m, b)), 0)
+    block = span_basis(products, T)
+    iteration = traced(1)
+    @trace track_numbers = false while iteration <= stiff.iterations
+        block = span_basis(products, T)
+        products = zero(block)
+        i = traced(1)
+        @trace track_numbers = false while i <= m
+            Z = op(block, stds, vecs, vals, draws[:, i])
+            products = products .+ Z
+            H = ifelse.(draw_of .== i, repeat((block' * Z .+ Z' * block) ./ 2, m, 1), H)
+            i += 1
+        end
+        iteration += 1
     end
-    κ = power_mean(bulk, stiff.power)
+    _, V = shifted_eigen(dropdims(sum(reshape(H, b, m, b); dims = 2); dims = 2) ./ m)
+    # The curvature of each draw (rows) along each eigenvector (columns).
+    along = dropdims(sum(reshape(repeat(V, m, 1) .* (H * V), b, m, b); dims = 1); dims = 1)
+    top = max(maximum(along), floatmin(T))
+    curvatures = top .* vec(
+        sum((max.(along, zero(T)) ./ top) .^ stiff.power; dims = 1) ./ m
+    ) .^ (1 / stiff.power)
+    ordered = block * V
+    ψ = curvatures[1:k]
+    κ = maximum(curvatures[(k + 1):b])
     cap = stiff.level * κ
-    shrink = ifelse.(ψ .> cap, cap ./ ψ, one(T))
-    vecs, vals = whiten_on_top(inverse_mass, stiff_vecs, shrink)
-    summary = (; curvatures = ψ, bulk = κ, cap, active = sum(ifelse.(ψ .> cap, 1, 0)))
+    scaled = (ψ .> cap) .& (cap > 0)
+    shrink = ifelse.(scaled, cap ./ ψ, one(T))
+    vecs, vals = whiten_on_top(inverse_mass, ordered[:, 1:k], shrink)
+    summary = (;
+        curvatures = ψ, bulk = κ, cap, active = sum(ifelse.(scaled, 1, 0)),
+        basis = as_eltype(eltype(previous_basis), ordered),
+    )
     return vecs, vals, summary
 end
 
