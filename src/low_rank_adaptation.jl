@@ -302,6 +302,7 @@ function fit_low_rank(la, draws, grads, positions, count, previous, draw)
     S = eltype(draws)
     T = promote_type(S, Float64)
     draws, grads = as_eltype(T, draws), as_eltype(T, grads)
+    held = stiff_draws(la.stiff, draws, grads, positions, count)
     weights = ifelse.(positions .> 0, one(T), zero(T))
     n = T(count)
     row_weights = reshape(weights, 1, :)
@@ -317,12 +318,12 @@ function fit_low_rank(la, draws, grads, positions, count, previous, draw)
     grads_scaled = grads_centered .* stds
     # Outside the span of the draws and gradients both covariances are the identity, so the
     # estimate there has eigenvalue 1 and the span is all that has to be resolved.
-    if full_space(la, size(draws, 1))
+    full = full_space(la, size(draws, 1))
+    if full
         draws_projected, grads_projected = draws_scaled, grads_scaled
     else
-        basis = span_basis(hcat(draws_scaled, grads_scaled), T)
-        draws_projected = basis' * draws_scaled
-        grads_projected = basis' * grads_scaled
+        coefficients, draws_projected, grads_projected =
+            span_coordinates(draws_scaled, grads_scaled, T)
     end
     components = axes(draws_projected, 1)
     identity = components .== permutedims(components)
@@ -333,11 +334,16 @@ function fit_low_rank(la, draws, grads, positions, count, previous, draw)
     vals, eigvecs = largest_log_eigenvalues(E.S, E.U, la.max_rank, la.max_wide)
     kept = (vals .> la.eigval_cutoff) .| (vals .< inv(la.eigval_cutoff))
     vals = ifelse.(kept, clamp.(vals, T(1.0e-20), T(1.0e20)), one(T))
-    vecs = full_space(la, size(draws, 1)) ? eigvecs : basis * eigvecs
-    vecs, vals = with_stiff(
-        la.stiff, la, LowRankInverseMass(stds, vecs, vals), draws, grads, positions, count,
-        draw, S
-    )
+    if full
+        vecs = eigvecs
+    else
+        span_vecs = coefficients * (eigvecs .* reshape(kept, 1, :))
+        k = size(draws_scaled, 2)
+        vecs = orthonormalized(
+            draws_scaled * span_vecs[1:k, :] .+ grads_scaled * span_vecs[(k + 1):end, :]
+        )
+    end
+    vecs, vals = with_stiff(la.stiff, la, LowRankInverseMass(stds, vecs, vals), held, draw, S)
     finite = isfinite(sum(raw_stds) + sum(vals) + sum(vecs))
     return LowRankInverseMass(
         select(finite, as_eltype(S, stds), previous.stds),
@@ -346,15 +352,14 @@ function fit_low_rank(la, draws, grads, positions, count, previous, draw)
     )
 end
 
-with_stiff(::Nothing, la, inverse_mass, draws, grads, positions, count, draw, S) =
-    inverse_mass.vecs, inverse_mass.vals
+with_stiff(::Nothing, la, inverse_mass, held, draw, S) = inverse_mass.vecs, inverse_mass.vals
 
-function with_stiff(stiff::StiffDirections, la, inverse_mass, draws, grads, positions, count, draw, S)
+function with_stiff(stiff::StiffDirections, la, inverse_mass, (draws, grads), draw, S)
     k = stiff.directions
     vecs = hcat(inverse_mass.vecs, fill!(similar(inverse_mass.vecs, (size(draws, 1), k)), 0))
     vals = vcat(inverse_mass.vals, fill!(similar(inverse_mass.vals, k), 1))
     @trace track_numbers = false if draw >= stiff.from * la.num_warmup
-        vecs, vals = stiff_correction(stiff, inverse_mass, draws, grads, positions, count, S)
+        vecs, vals = stiff_correction(stiff, inverse_mass, draws, grads, S)
     end
     return vecs, vals
 end
@@ -378,6 +383,41 @@ function span_basis(data, F)
     missing_columns = size(data, 2) - size(basis, 2)
     missing_columns > 0 || return basis
     return hcat(basis, fill!(similar(basis, (size(basis, 1), missing_columns)), 0))
+end
+
+"""
+    span_coordinates(draws, grads, F)
+
+Coordinates on the span of the columns of `draws` and `grads`, from their Gram matrix: the
+coefficients `C` of the basis `hcat(draws, grads) * C`, and the coordinates of `draws` and
+`grads` in it. The basis is orthonormal up to `F`'s precision times the condition number of
+the Gram matrix, and directions with Gram eigenvalues below `size(C, 1) * eps(F)` times the
+largest get zero columns. The basis itself, with twice as many columns of length `d` as
+`draws`, is not formed.
+"""
+function span_coordinates(draws, grads, F)
+    cross = draws' * grads
+    gram = vcat(hcat(draws' * draws, cross), hcat(cross', grads' * grads))
+    E = symmetric_svd(gram)
+    tol = size(gram, 1) * eps(F) * maximum(E.S)
+    scale = ifelse.(E.S .> tol, inv.(sqrt.(max.(E.S, tol))), zero(F))
+    coefficients = E.U .* reshape(scale, 1, :)
+    coordinates = coefficients' * gram
+    k = size(draws, 2)
+    return coefficients, coordinates[:, 1:k], coordinates[:, (k + 1):end]
+end
+
+"""
+    orthonormalized(vecs)
+
+`vecs` times `(vecsᵀ vecs)^(-1/2)`, restricted to its eigenvalues above 1/2: for columns that
+are nearly orthonormal or zero, the orthonormal columns closest to them, with the zero columns
+kept.
+"""
+function orthonormalized(vecs)
+    E = symmetric_svd(vecs' * vecs)
+    scale = ifelse.(E.S .> 0.5, inv.(sqrt.(max.(E.S, 0.5))), zero(eltype(E.S)))
+    return vecs * ((E.U .* reshape(scale, 1, :)) * E.U')
 end
 
 """

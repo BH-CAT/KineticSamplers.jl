@@ -281,6 +281,8 @@
             # square roots from eigenvalues, which agrees to about the sixth digit.
             @test dense_inverse_mass(estimate) ≈
                 nutpie_low_rank(draws, grads, la.gamma, 2.0; max_rank) rtol = 1.0e-4
+            kept = estimate.vecs[:, estimate.vals .!= 1]
+            @test kept' * kept ≈ I atol = 1.0e-12
         end
 
         @testset "span_basis stays orthonormal for nearly parallel columns" begin

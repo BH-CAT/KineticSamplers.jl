@@ -115,23 +115,36 @@ end
 power_mean(x, p) = (sum(v -> max(v, zero(v))^p, x) / length(x))^(1 / p)
 
 """
-    stiff_correction(stiff, inverse_mass, draws, grads, positions, count, S)
+    stiff_draws(stiff, draws, grads, positions, count)
+
+The `stiff.draws` draws and gradients, evenly spaced, of the `count` columns of `draws` and
+`grads` that `positions` numbers `1:count` (see [`fit_low_rank`](@ref)), or `nothing` without
+`stiff`.
+"""
+stiff_draws(::Nothing, draws, grads, positions, count) = nothing
+
+function stiff_draws(stiff::StiffDirections, draws, grads, positions, count)
+    m = stiff.draws
+    targets = ((Base.OneTo(m) .- 1) .* (count - 1)) .÷ max(m - 1, 1) .+ 1
+    selection = ifelse.(positions .== reshape(targets, 1, :), one(eltype(draws)), zero(eltype(draws)))
+    return draws * selection, grads * selection
+end
+
+"""
+    stiff_correction(stiff, inverse_mass, draws, grads, S)
 
 The directions and eigenvalues of `inverse_mass` with the stiff directions of `stiff` (see
-[`StiffDirections`](@ref)) found at the held draws (the `count` columns of `draws` and `grads`
-that `positions` numbers `1:count`, see [`fit_low_rank`](@ref)). The Hessian-vector product
-sees vectors of element type `S`.
+[`StiffDirections`](@ref)) found at the `stiff.draws` columns of `draws` and `grads` (see
+[`stiff_draws`](@ref)). The Hessian-vector product sees vectors of element type `S`.
 """
-function stiff_correction(stiff, inverse_mass, draws, grads, positions, count, S)
+function stiff_correction(stiff, inverse_mass, draws, grads, S)
     T = eltype(draws)
     d = size(draws, 1)
     m, k, steps = stiff.draws, stiff.directions, stiff.steps
     op = WhitenedHessian{S, T}(stiff.hvp)
     (; stds, vecs, vals) = inverse_mass
     no_restriction = fill!(similar(draws, (d, 0)), 0)
-    columns = Base.OneTo(size(draws, 2))
-    held(i) = sum(columns .* (positions .== ((i - 1) * (count - 1)) ÷ max(m - 1, 1) + 1))
-    whitened_grad(i) = whitened(inverse_mass, grads[:, held(i)])
+    whitened_grad(i) = whitened(inverse_mass, grads[:, i])
     fallback = fill!(similar(draws, d), 1)
     starting(v, alternative) = select(norm(v) > 0, v, alternative)
 
@@ -143,7 +156,7 @@ function stiff_correction(stiff, inverse_mass, draws, grads, positions, count, S
     i = traced(1)
     @trace track_numbers = false while i <= m
         top_vals, top_vecs = lanczos_top(
-            op, (stds, vecs, vals, draws[:, held(i)], no_restriction),
+            op, (stds, vecs, vals, draws[:, i], no_restriction),
             starting(whitened_grad(i), fallback), steps, k
         )
         λ = λ .+ vec(block .== i) .* repeat(top_vals, m)
@@ -166,7 +179,7 @@ function stiff_correction(stiff, inverse_mass, draws, grads, positions, count, S
     @trace track_numbers = false while i <= m
         start_out = starting(outside(whitened_grad(i)), outside(fallback))
         top_out, _ = lanczos_top(
-            op, (stds, vecs, vals, draws[:, held(i)], W), start_out, steps, 1
+            op, (stds, vecs, vals, draws[:, i], W), start_out, steps, 1
         )
         bulk = bulk .+ (Base.OneTo(m) .== i) .* sum(top_out)
         i += 1
