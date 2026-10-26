@@ -14,6 +14,13 @@ function run(rng, alg::Sampler, ℓ, params, state, n::Integer)
     return state, trace
 end
 
+"""
+The adaptation state a run advances: a copy of `astate`, or under Reactant `astate` itself,
+whose buffers the compiled run updates in place so that Reactant reuses them for the result
+instead of holding a second copy of the stored draws.
+"""
+working_copy(astate) = within_compile() ? astate : copy(astate)
+
 function sampler_trace(alg, θ, n)
     indices = Base.OneTo(n)
     return (; positions = similar(θ, (axes(θ, 1), indices)), info_vectors(alg, θ, indices)...)

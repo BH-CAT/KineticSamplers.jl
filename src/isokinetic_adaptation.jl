@@ -293,7 +293,8 @@ end
 
 `n` adaptation iterations ([`Walnuts.step`](@ref)) in one loop, which is one compiled program
 under Reactant. Returns `(astate′, trace)` as for the sampler's [`Walnuts.run`](@ref), with
-`step_size` and `trajectory_length` vectors added.
+`step_size` and `trajectory_length` vectors added. A compiled run reuses `astate`'s buffers
+for `astate′`, so `astate` cannot be used after the call.
 """
 function run(
         rng, adapt::IsokineticAdaptation, alg::Isokinetic, ℓ,
@@ -301,7 +302,7 @@ function run(
     )
     trace = adaptation_trace(adapt, alg, astate.state.θ, n)
     advance(astate) = step(rng, adapt, alg, ℓ, astate)
-    astate, _ = record_steps!(trace, advance, copy(astate), traced(0), n)
+    astate, _ = record_steps!(trace, advance, working_copy(astate), traced(0), n)
     return astate, trace
 end
 

@@ -89,6 +89,8 @@ Under Reactant, pass a `Reactant.ReactantRNG`, convert the parameters and states
 `Reactant.to_rarray(x; track_numbers=Number)`, and compile `Walnuts.run` with `@compile`.
 The target's `logdensity_and_gradient` must be traceable, for example with the gradient from
 `Enzyme.gradient(Reverse, Const(logp), θ)`; `test/test_reactant.jl` has complete examples.
+A compiled adaptation `Walnuts.run` reuses the buffers of the adaptation state passed to it,
+so only the state it returns can be used afterwards.
 
 ## Tests
 

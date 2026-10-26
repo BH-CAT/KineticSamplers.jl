@@ -341,6 +341,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         args = (Reactant.to_rarray(chunk_draws(d, n)), traced(astate))
         new_astate, trace = (@compile tune(args...))(args...)
         @test Array(new_astate.mass.records) == expected_astate.mass.records
+        # The run reuses the buffers of the stored draws instead of copying them.
+        @test Array(args[2].mass.draws) == Array(new_astate.mass.draws)
         @test new_astate.mass.stride == expected_astate.mass.stride
         # XLA's and LAPACK's decompositions of estimates from a few draws agree to about 1e-5.
         @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-4 atol = 1.0e-4

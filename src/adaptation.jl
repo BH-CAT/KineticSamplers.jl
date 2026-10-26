@@ -567,14 +567,15 @@ adaptation_vectors(::WalnutsAdaptation, θ, indices) = (; min_micro_steps = simi
 [`OpeningState`](@ref), the remaining opening iterations run in a first loop, the adaptation
 restarts, and the rest run in a second loop; `n` must be at least `adapt.opening`. Returns
 `(astate′, trace)` with one column of `trace.positions` and one element of each other field
-per iteration, for the `info` fields of the adaptation's [`Walnuts.step`](@ref).
+per iteration, for the `info` fields of the adaptation's [`Walnuts.step`](@ref). A compiled
+run reuses `astate`'s buffers for `astate′`, so `astate` cannot be used after the call.
 """
 function run(
         rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate::WalnutsAdaptationState,
         n::Integer
     )
     trace = adaptation_trace(adapt, alg, astate.state.θ, n)
-    astate, _ = record_steps!(trace, adaptation_advance(rng, adapt, alg, ℓ, nothing), copy(astate), traced(0), n)
+    astate, _ = record_steps!(trace, adaptation_advance(rng, adapt, alg, ℓ, nothing), working_copy(astate), traced(0), n)
     return astate, trace
 end
 
@@ -591,7 +592,7 @@ function run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, os::OpeningState,
     opening = adaptation_advance(
         rng, adapt, opening_algorithm(alg), ℓ, adapt.divergence_threshold
     )
-    astate, i = record_steps!(trace, opening, copy(os.astate), traced(0), copy(os.remaining))
+    astate, i = record_steps!(trace, opening, working_copy(os.astate), traced(0), copy(os.remaining))
     astate, _ = record_steps!(
         trace, adaptation_advance(rng, adapt, alg, ℓ, nothing), end_opening(adapt, alg, astate),
         i, n
