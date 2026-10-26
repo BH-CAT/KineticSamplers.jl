@@ -195,13 +195,16 @@ end
 
 Orthonormal columns, one per column of `directions` (unit vectors), spanning the part of
 `directions` outside the span of `vecs`, whose columns are orthonormal or zero: zero columns
-where a direction lies in that span to within `√eps(F)`.
+where a direction lies in that span to within about `√eps(F)`.
 """
 function outside_span(vecs, directions, F)
     residual = directions .- vecs * (vecs' * directions)
     residual = residual .- vecs * (vecs' * residual)
-    E = svd_robust(residual)
-    return E.U .* reshape(E.S .> sqrt(eps(F)), 1, :)
+    E = symmetric_svd(residual' * residual)
+    tol = max(1, size(directions, 2) * maximum(E.S)) * eps(F)
+    scale = ifelse.(E.S .> tol, inv.(sqrt.(max.(E.S, tol))), zero(F))
+    basis = residual * (E.U .* reshape(scale, 1, :))
+    return orthonormalized(basis .- vecs * (vecs' * basis))
 end
 
 """
@@ -216,11 +219,18 @@ coordinates along the orthonormal `directions`. In the scaled coordinates the re
 function whiten_on_top(inverse_mass, directions, shrink)
     (; vecs, vals) = inverse_mass
     T = eltype(vecs)
-    Q = hcat(vecs, outside_span(vecs, directions, T))
-    AQ = Q .+ vecs * ((sqrt.(vals) .- 1) .* (vecs' * Q))
-    BAQ = AQ .+ directions * ((shrink .- 1) .* (directions' * AQ))
-    E = symmetric_svd(AQ' * BAQ)
-    new_vecs = Q * E.U
+    r = size(vecs, 2)
+    outside = outside_span(vecs, directions, T)
+    # With the basis Q = [vecs outside], A Q = Q + vecs X, so (A Q)ᵀ B A Q needs only the Gram
+    # products of Q and directions.
+    vecs_Q = hcat(vecs' * vecs, vecs' * outside)
+    gram = vcat(vecs_Q, hcat(outside' * vecs, outside' * outside))
+    X = (sqrt.(vals) .- 1) .* vecs_Q
+    vecs_X = vecs_Q[:, 1:r] * X
+    AQ_AQ = gram .+ vecs_Q' * X .+ X' * vecs_Q .+ X' * vecs_X
+    AQ_directions = vcat(vecs' * directions, outside' * directions) .+ X' * (vecs' * directions)
+    E = symmetric_svd(AQ_AQ .+ AQ_directions * ((shrink .- 1) .* AQ_directions'))
+    new_vecs = vecs * E.U[1:r, :] .+ outside * E.U[(r + 1):end, :]
     # Null columns of Q give zero directions, which must keep eigenvalue 1.
     present = vec(sum(abs2, new_vecs; dims = 1)) .> T(0.5)
     return new_vecs, ifelse.(present, E.S, one(T))

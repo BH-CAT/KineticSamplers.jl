@@ -395,20 +395,13 @@ as_eltype(::Type{T}, x) where {T} = T.(x)
 """
     span_basis(data, F)
 
-Orthonormal columns spanning the columns of `data`, one per column of `data`: the left singular
-vectors of its thin singular value decomposition, with zero columns for singular values below
-`size(data, 2) * eps(F)` times the largest and for columns beyond the dimension. The
-decomposition of `data` itself keeps nearly parallel columns accurate, where one from its Gram
-matrix would square their condition number.
+Orthonormal columns spanning the columns of `data`, one per column of `data`, built from its
+Gram matrix (see [`span_coefficients`](@ref)) and orthonormalized once more (see
+[`orthonormalized`](@ref)), with zero columns for directions with singular values below
+`√(size(data, 2) eps(F))` times the largest. The second pass restores orthonormality for
+nearly parallel columns, whose Gram matrix has the square of their condition number.
 """
-function span_basis(data, F)
-    E = svd_robust(data)
-    tol = size(data, 2) * eps(F) * maximum(E.S)
-    basis = E.U .* reshape(E.S .> tol, 1, :)
-    missing_columns = size(data, 2) - size(basis, 2)
-    missing_columns > 0 || return basis
-    return hcat(basis, fill!(similar(basis, (size(basis, 1), missing_columns)), 0))
-end
+span_basis(data, F) = orthonormalized(data * span_coefficients(data' * data, F))
 
 """
     standardized(draws, grads, columns, weights, n, T)
@@ -458,19 +451,29 @@ function with_row_block(x::AbstractMatrix, first_row, block)
 end
 
 """
-    span_coordinates(gram, k, F)
+    span_coefficients(gram, F)
 
-Coordinates on the span of the columns of `hcat(draws, grads)`, each with `k` columns, from
-their Gram matrix `gram`: the coefficients `C` of the basis `hcat(draws, grads) * C`, and the
-coordinates of `draws` and `grads` in it. The basis is orthonormal up to `F`'s precision times
-the condition number of the Gram matrix, and directions with Gram eigenvalues below
-`2k eps(F)` times the largest get zero columns.
+The coefficients `C` of an orthonormal basis `X * C` of the span of the columns of `X`, from
+their Gram matrix `gram = XᵀX`: orthonormal up to `F`'s precision times the condition number of
+the Gram matrix, with zero columns for Gram eigenvalues below `size(gram, 1) eps(F)` times the
+largest.
 """
-function span_coordinates(gram, k, F)
+function span_coefficients(gram, F)
     E = symmetric_svd(gram)
     tol = size(gram, 1) * eps(F) * maximum(E.S)
     scale = ifelse.(E.S .> tol, inv.(sqrt.(max.(E.S, tol))), zero(F))
-    coefficients = E.U .* reshape(scale, 1, :)
+    return E.U .* reshape(scale, 1, :)
+end
+
+"""
+    span_coordinates(gram, k, F)
+
+Coordinates on the span of the columns of `hcat(draws, grads)`, each with `k` columns, from
+their Gram matrix `gram`: the coefficients `C` of the basis `hcat(draws, grads) * C` (see
+[`span_coefficients`](@ref)), and the coordinates of `draws` and `grads` in it.
+"""
+function span_coordinates(gram, k, F)
+    coefficients = span_coefficients(gram, F)
     coordinates = coefficients' * gram
     return coefficients, coordinates[:, 1:k], coordinates[:, (k + 1):end]
 end

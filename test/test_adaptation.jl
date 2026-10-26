@@ -327,6 +327,22 @@
             @test wide' * wide ≈ Diagonal([1, 1, 1, 0, 0]) atol = 1.0e-12
         end
 
+        @testset "outside_span" begin
+            d = 500
+            vecs = Matrix(qr(randn(Xoshiro(1), d, 4)).Q)
+            vecs[:, 4] .= 0
+            directions = hcat(
+                normalize(vecs[:, 1:3] * randn(Xoshiro(2), 3)), normalize(randn(Xoshiro(3), d)),
+                normalize(vecs[:, 1] .+ 1.0e-3 .* randn(Xoshiro(4), d))
+            )
+            B = Walnuts.outside_span(vecs, directions, Float64)
+            @test size(B) == size(directions)
+            @test B' * B ≈ Diagonal([1, 1, 0]) atol = 1.0e-12
+            @test vecs' * B ≈ zeros(4, 3) atol = 1.0e-12
+            outside = directions .- vecs * (vecs' * directions)
+            @test outside ≈ B * (B' * outside) atol = 1.0e-12
+        end
+
         @testset "spd_mean is accurate for ill-conditioned matrices" begin
             Q = Matrix(qr(randn(Xoshiro(3), 8, 8)).Q)
             b = Symmetric(Q * Diagonal(10.0 .^ range(0, 12; length = 8)) * Q')
