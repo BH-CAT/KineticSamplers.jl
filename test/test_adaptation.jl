@@ -666,6 +666,14 @@
                 mass = :history
             )
             @test WalnutsAdaptation(; mass = ha).mass === ha
+            @test_throws "vecs_eltype must be nothing or a floating-point type" Walnuts.HistoryMassAdaptation(
+                100; vecs_eltype = Int
+            )
+            narrow = Walnuts.HistoryMassAdaptation(100; max_rank = 2, vecs_eltype = Float32)
+            given = Walnuts.LowRankInverseMass(ones(3), [1.0 0.0 0.0; 0.0 1.0 0.0]', [2.0, 0.5])
+            started = Walnuts.initial_low_rank(narrow, given, zeros(3))
+            @test eltype(started.vecs) == Float32 && started.vecs == given.vecs
+            @test eltype(Walnuts.initial_low_rank(narrow, ones(3), zeros(3)).vecs) == Float32
         end
 
         @testset "the store follows Comrade's, skip_unmoved = $skip" for skip in (true, false)
@@ -740,7 +748,8 @@
                 nutpie_low_rank(draws, grads, la.gamma, 2.0; max_wide = 1) rtol = 1.0e-6
         end
 
-        @testset "adapts to a correlated Gaussian and then samples it" begin
+        @testset "adapts to a correlated Gaussian and then samples it: vecs_eltype = $E" for
+            E in (nothing, Float32)
             d = 6
             rng = Xoshiro(12)
             basis = Matrix(qr(randn(rng, d, d)).Q)
@@ -748,14 +757,15 @@
             target = CorrelatedGaussian(fill(2.0, d), cov)
             n = 1000
             history = simple(;
-                step_size = Walnuts.DualAveraging(), mass = Walnuts.HistoryMassAdaptation(n),
-                restart_step_size = true
+                step_size = Walnuts.DualAveraging(),
+                mass = Walnuts.HistoryMassAdaptation(n; vecs_eltype = E), restart_step_size = true
             )
             astate, _ = Walnuts.run(
                 Xoshiro(13), history, alg, target, Walnuts.init(history, target, zeros(d)), n
             )
             @test astate.step_size.state.t == n - Walnuts.mass_freeze_iteration(history.mass) - 1
             params = Walnuts.parameters(history, astate)
+            @test eltype(params.inverse_mass.vecs) == something(E, Float64)
             precision_in_metric = dense_inverse_mass(params.inverse_mass) * inv(cov)
             @test all(x -> 0.5 < x < 2, real.(eigvals(precision_in_metric)))
             _, trace = Walnuts.run(Xoshiro(14), alg, target, params, astate.state, 4000)

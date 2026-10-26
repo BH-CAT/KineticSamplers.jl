@@ -4,12 +4,13 @@
                           max_fit_draws=192, capacity=2 ⌈max_fit_draws / 0.75⌉,
                           first_fit=100, early_every=10, early_fraction=0.3,
                           late_every=80, final_fraction=0.15, skip_unmoved=true,
-                          stiff=nothing)
+                          stiff=nothing, vecs_eltype=nothing)
 
 Adaptation of a [`LowRankInverseMass`](@ref) over `num_warmup` iterations by the estimate of
-[`LowRankMassAdaptation`](@ref) (with its `gamma`, `eigval_cutoff`, `max_rank`, `max_wide`
-and `stiff`), refit at fixed iterations from the recent warmup history rather than from
-windows, following the draw selection and `:nutpie` schedule of Comrade's `FisherLowRank`:
+[`LowRankMassAdaptation`](@ref) (with its `gamma`, `eigval_cutoff`, `max_rank`, `max_wide`,
+`stiff` and `vecs_eltype`), refit at fixed iterations from the recent warmup history rather
+than from windows, following the draw selection and `:nutpie` schedule of Comrade's
+`FisherLowRank`:
 
 - the draw of warmup iteration `i` (counting from 1) is a record when `i` is a multiple of
   `record_every`, unless, with `skip_unmoved`, it is the starting point of its transition, or
@@ -30,7 +31,7 @@ windows, following the draw selection and `:nutpie` schedule of Comrade's `Fishe
 The draws and gradients live in fixed-size buffers of `capacity` columns, `2 d capacity`
 numbers for `d` coordinates, so the estimate traces.
 """
-struct HistoryMassAdaptation{T, S}
+struct HistoryMassAdaptation{T, S, E}
     num_warmup::Int
     gamma::T
     eigval_cutoff::T
@@ -55,7 +56,7 @@ function HistoryMassAdaptation(
         max_wide = nothing, record_every = 2, discard = 0.5, min_draws = 12,
         max_fit_draws = 192, capacity = 2 * ceil(Int, max_fit_draws / 0.75), first_fit = 100,
         early_every = 10, early_fraction = 0.3, late_every = 80, final_fraction = 0.15,
-        skip_unmoved = true, stiff = nothing
+        skip_unmoved = true, stiff = nothing, vecs_eltype = nothing
     )
     num_warmup >= 1 || throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
     gamma > 0 || throw(ArgumentError("gamma must be positive, got $gamma"))
@@ -84,8 +85,9 @@ function HistoryMassAdaptation(
         ArgumentError("final_fraction must be in [0, 1 - early_fraction], got $final_fraction")
     )
     check_stiff(stiff)
+    E = column_eltype_parameter(vecs_eltype)
     T = float(promote_type(typeof(gamma), typeof(eigval_cutoff), typeof(discard)))
-    return HistoryMassAdaptation{T, typeof(stiff)}(
+    return HistoryMassAdaptation{T, typeof(stiff), E}(
         num_warmup, gamma, eigval_cutoff, unbounded(max_rank), unbounded(max_wide),
         record_every, discard, min_draws, max_fit_draws, capacity, first_fit, early_every,
         round(Int, early_fraction * num_warmup), late_every,
@@ -94,6 +96,8 @@ function HistoryMassAdaptation(
 end
 
 estimate_columns(ha::HistoryMassAdaptation) = ha.max_fit_draws
+
+vecs_eltype(::HistoryMassAdaptation{T, S, E}, default) where {T, S, E} = column_eltype(E, default)
 
 """
     fit_due(ha::HistoryMassAdaptation, done)

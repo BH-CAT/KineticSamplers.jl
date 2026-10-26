@@ -176,6 +176,20 @@ scripted_draws(seed, d, num_transitions, cfg) =
             @test_throws DimensionMismatch LowRankInverseMass(stds[1:5], vecs, vals)
         end
 
+        @testset "Float32 columns compute in Float32 and keep the kinetic energy" begin
+            narrow = LowRankInverseMass(stds, Float32.(vecs), vals)
+            ρ = randn(rng, d)
+            v = Walnuts.velocity(narrow, ρ)
+            @test eltype(v) == Float64
+            @test v ≈ dense * ρ rtol = 1.0e-6
+            @test Walnuts.velocity(narrow, -ρ) == -v
+            @test Walnuts.mass_diagonal(narrow) ≈ diag(dense) rtol = 1.0e-6
+            @test Walnuts.momentum(narrow, ρ) ≈ factor * ρ rtol = 1.0e-6
+            z = randn(rng, d)
+            p = Walnuts.momentum(narrow, z)
+            @test dot(p, Walnuts.velocity(narrow, p)) ≈ dot(z, z) rtol = 1.0e-6
+        end
+
         targets = [
             ("correlated Gaussian", CorrelatedGaussian(fill(0.3, d), 2 .* dense), 0.9),
             ("funnel", Funnel(d), 0.6),

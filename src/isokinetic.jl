@@ -147,7 +147,7 @@ whitened(inv_mass::AbstractVector, x) = sqrt.(inv_mass) .* x
 function whitened(inv_mass::LowRankInverseMass, x)
     (; stds, vecs, vals) = inv_mass
     y = stds .* x
-    return y .+ vecs * ((sqrt.(vals) .- 1) .* (vecs' * y))
+    return y .+ span_product(vecs, sqrt.(vals) .- 1, y)
 end
 
 """
@@ -160,7 +160,7 @@ unwhitened(inv_mass::AbstractVector, u) = sqrt.(inv_mass) .* u
 
 function unwhitened(inv_mass::LowRankInverseMass, u)
     (; stds, vecs, vals) = inv_mass
-    return stds .* (u .+ vecs * ((sqrt.(vals) .- 1) .* (vecs' * u)))
+    return stds .* (u .+ span_product(vecs, sqrt.(vals) .- 1, u))
 end
 
 """

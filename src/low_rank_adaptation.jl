@@ -3,7 +3,7 @@
                           final_fraction=0.15, early_switch=10, first_window=80,
                           window_growth=1.5, max_window=nothing, update_every=1,
                           max_rank=nothing, max_wide=nothing, skip_unmoved=true,
-                          record_every=1, stiff=nothing)
+                          record_every=1, stiff=nothing, vecs_eltype=nothing)
 
 Adaptation of a [`LowRankInverseMass`](@ref) over `num_warmup` iterations, as in nutpie:
 
@@ -34,8 +34,13 @@ With `stiff = StiffDirections(hvp; ...)`, each estimate from a fraction of warmu
 shrinks the inverse mass along stiff directions found from Hessian-vector products at held
 draws (see [`StiffDirections`](@ref)); they take `stiff.directions` more columns of the
 [`LowRankInverseMass`](@ref).
+
+The estimate is computed in at least `Float64`. Its columns are stored with element type
+`vecs_eltype`, by default that of the starting inverse mass (or of the positions, for a
+diagonal one); `vecs_eltype = Float32` halves the memory of the columns for `Float64`
+positions.
 """
-struct LowRankMassAdaptation{T, S}
+struct LowRankMassAdaptation{T, S, E}
     num_warmup::Int
     gamma::T
     eigval_cutoff::T
@@ -58,7 +63,7 @@ function LowRankMassAdaptation(
         num_warmup::Integer; gamma = 1.0e-5, eigval_cutoff = 2.0, early_fraction = 0.3,
         final_fraction = 0.15, early_switch = 10, first_window = 80, window_growth = 1.5,
         max_window = nothing, update_every = 1, max_rank = nothing, max_wide = nothing,
-        skip_unmoved = true, record_every = 1, stiff = nothing
+        skip_unmoved = true, record_every = 1, stiff = nothing, vecs_eltype = nothing
     )
     num_warmup >= 1 || throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
     gamma > 0 || throw(ArgumentError("gamma must be positive, got $gamma"))
@@ -82,6 +87,7 @@ function LowRankMassAdaptation(
     record_every >= 1 ||
         throw(ArgumentError("record_every must be at least 1, got $record_every"))
     check_stiff(stiff)
+    E = column_eltype_parameter(vecs_eltype)
     T = float(promote_type(typeof(gamma), typeof(eigval_cutoff), typeof(window_growth)))
     early_end = unsafe_trunc(Int, early_fraction * num_warmup)
     final_start = num_warmup - unsafe_trunc(Int, final_fraction * num_warmup)
@@ -90,14 +96,27 @@ function LowRankMassAdaptation(
         window_growth, unbounded(max_window), unbounded(update_every), unbounded(max_rank),
         unbounded(max_wide), skip_unmoved, record_every, stiff,
     )
-    capacity = window_capacity(LowRankMassAdaptation{T, typeof(stiff)}(settings..., 0))
-    return LowRankMassAdaptation{T, typeof(stiff)}(settings..., capacity)
+    capacity = window_capacity(LowRankMassAdaptation{T, typeof(stiff), E}(settings..., 0))
+    return LowRankMassAdaptation{T, typeof(stiff), E}(settings..., capacity)
 end
 
 unbounded(x) = something(x, typemax(Int))
 
 check_max_wide(max_wide) = isnothing(max_wide) || max_wide >= 0 ||
     throw(ArgumentError("max_wide must be nonnegative or nothing, got $max_wide"))
+
+function column_eltype_parameter(vecs_eltype)
+    isnothing(vecs_eltype) && return Nothing
+    vecs_eltype isa Type{<:AbstractFloat} || throw(
+        ArgumentError("vecs_eltype must be nothing or a floating-point type, got $vecs_eltype")
+    )
+    return vecs_eltype
+end
+
+# The element type of the stored columns of a low-rank mass adaptation, or `default`.
+vecs_eltype(::LowRankMassAdaptation{T, S, E}, default) where {T, S, E} = column_eltype(E, default)
+column_eltype(::Type{Nothing}, default) = default
+column_eltype(::Type{E}, default) where {E} = E
 
 check_stiff(stiff) = stiff isa Union{Nothing, StiffDirections} ||
     throw(ArgumentError("stiff must be nothing or a StiffDirections, got $stiff"))
@@ -196,7 +215,7 @@ end
 
 function initial_low_rank(la, inverse_mass::AbstractVector, θ)
     m = low_rank_dimension(la, length(θ))
-    vecs = fill!(similar(θ, eltype(inverse_mass), (length(θ), m)), 0)
+    vecs = fill!(similar(θ, vecs_eltype(la, eltype(inverse_mass)), (length(θ), m)), 0)
     vals = fill!(similar(θ, eltype(inverse_mass), m), 1)
     return LowRankInverseMass(sqrt.(inverse_mass), vecs, vals)
 end
@@ -208,7 +227,8 @@ function initial_low_rank(la, inverse_mass::LowRankInverseMass, θ)
                 "adaptation of rank $(low_rank_dimension(la, length(θ)))"
         )
     )
-    return copy(inverse_mass)
+    (; stds, vecs, vals) = copy(inverse_mass)
+    return LowRankInverseMass(stds, as_eltype(vecs_eltype(la, eltype(vecs)), vecs), vals)
 end
 
 Base.copy(ms::LowRankMassState) = LowRankMassState(
@@ -313,7 +333,8 @@ function fit_low_rank(
         previous_stiff = initial_stiff_summary(la.stiff, previous.vals)
     )
     # The identity in XXᵀ/γ + I is about γ / ‖X‖² of XXᵀ, below Float32 resolution, so the
-    # estimate is computed in at least Float64 and returned in the element type of `draws`.
+    # estimate is computed in at least Float64 and returned in the element type of `draws`,
+    # with columns in that of `previous.vecs`.
     S = eltype(draws)
     T = promote_type(S, Float64)
     k = length(columns)
@@ -384,7 +405,7 @@ function fit_low_rank(
     finite = isfinite(sum(raw_stds) + sum(vals) + sum(vecs))
     inverse_mass = LowRankInverseMass(
         select(finite, as_eltype(S, stds), previous.stds),
-        select(finite, as_eltype(S, vecs), previous.vecs),
+        select(finite, as_eltype(eltype(previous.vecs), vecs), previous.vecs),
         select(finite, as_eltype(S, vals), previous.vals)
     )
     return inverse_mass, select_tree(finite, stiff, previous_stiff)
@@ -403,9 +424,6 @@ function with_stiff(stiff::StiffDirections, la, inverse_mass, (draws, grads), dr
     end
     return vecs, vals, summary
 end
-
-as_eltype(::Type{T}, x::AbstractArray{T}) where {T} = x
-as_eltype(::Type{T}, x) where {T} = T.(x)
 
 """
     span_basis(data, F)

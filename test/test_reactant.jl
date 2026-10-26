@@ -352,14 +352,15 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test dense_inverse_mass(concrete) ≈ dense_inverse_mass(expected_params.inverse_mass) rtol = rtol
     end
 
-    @testset "compiled history adaptation matches the CPU" begin
+    @testset "compiled history adaptation matches the CPU: vecs_eltype = $E" for
+        E in (nothing, Float32)
         (_, ℓ, θ0, h) = first(targets)
         d, n = length(θ0), 40
         alg = WALNUTS(; uturn = :generalized)
         # A small store, so that it halves, and frequent fits from few draws.
         mass = Walnuts.HistoryMassAdaptation(
             n; record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
-            capacity = 8, first_fit = 5, early_every = 3, late_every = 4
+            capacity = 8, first_fit = 5, early_every = 3, late_every = 4, vecs_eltype = E
         )
         adapt = WalnutsAdaptation(;
             opening = 0, step_size = Walnuts.walnutpie_step_size_rule(), mass
@@ -378,6 +379,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-4 atol = 1.0e-4
         inv_mass = Walnuts.parameters(adapt, new_astate).inverse_mass
         concrete = LowRankInverseMass(Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals))
+        @test eltype(concrete.vecs) == something(E, Float64)
         @test dense_inverse_mass(concrete) ≈
             dense_inverse_mass(Walnuts.parameters(adapt, expected_astate).inverse_mass) rtol = 1.0e-4
     end

@@ -3,8 +3,10 @@
 
 The inverse mass matrix `Σ = D (I + U (Λ - I) Uᵀ) D`, with `D = Diagonal(stds)`, `U = vecs`
 (orthonormal columns) and `Λ = Diagonal(vals)`: a diagonal scaling with a correction in the
-span of `U`. A column with eigenvalue 1 leaves `Σ` unchanged. Use it as the `inverse_mass` of
-[`WalnutsParameters`](@ref); a vector there is the diagonal of the inverse mass.
+span of `U`. A column with eigenvalue 1 leaves `Σ` unchanged. Products with `U` are computed
+in the element type of `vecs`, which may be narrower than that of `stds`, such as `Float32`
+columns for `Float64` positions. Use it as the `inverse_mass` of [`WalnutsParameters`](@ref);
+a vector there is the diagonal of the inverse mass.
 """
 struct LowRankInverseMass{V, M, W}
     stds::V
@@ -37,8 +39,23 @@ Base.copy(inv_mass::LowRankInverseMass) =
 The diagonal of the inverse mass matrix.
 """
 mass_diagonal(inv_mass::AbstractVector) = inv_mass
-mass_diagonal(inv_mass::LowRankInverseMass) =
-    inv_mass.stds .^ 2 .* (1 .+ abs2.(inv_mass.vecs) * (inv_mass.vals .- 1))
+function mass_diagonal(inv_mass::LowRankInverseMass)
+    (; stds, vecs, vals) = inv_mass
+    return stds .^ 2 .* (1 .+ abs2.(vecs) * as_eltype(eltype(vecs), vals .- 1))
+end
+
+as_eltype(::Type{T}, x::AbstractArray{T}) where {T} = x
+as_eltype(::Type{T}, x) where {T} = T.(x)
+
+"""
+    span_product(vecs, scales, x)
+
+`U Diagonal(scales) Uᵀ x` for `U = vecs`, computed in the element type of `vecs`.
+"""
+function span_product(vecs, scales, x)
+    T = eltype(vecs)
+    return vecs * (as_eltype(T, scales) .* (vecs' * as_eltype(T, x)))
+end
 
 mass_axes(inv_mass::AbstractVector) = axes(inv_mass)
 mass_axes(inv_mass::LowRankInverseMass) = axes(inv_mass.stds)
@@ -53,7 +70,7 @@ velocity(inv_mass::AbstractVector, ρ) = inv_mass .* ρ
 function velocity(inv_mass::LowRankInverseMass, ρ)
     (; stds, vecs, vals) = inv_mass
     x = stds .* ρ
-    return stds .* (x .+ vecs * ((vals .- 1) .* (vecs' * x)))
+    return stds .* (x .+ span_product(vecs, vals .- 1, x))
 end
 
 # `step .* inv_mass .* ρ` keeps the diagonal case bitwise equal to walnutpie's leapfrog.
@@ -86,5 +103,5 @@ momentum(inv_mass::AbstractVector, z) = inv.(sqrt.(inv_mass)) .* z
 
 function momentum(inv_mass::LowRankInverseMass, z)
     (; stds, vecs, vals) = inv_mass
-    return (z .+ vecs * ((inv.(sqrt.(vals)) .- 1) .* (vecs' * z))) ./ stds
+    return (z .+ span_product(vecs, inv.(sqrt.(vals)) .- 1, z)) ./ stds
 end
