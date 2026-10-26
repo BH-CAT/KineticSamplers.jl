@@ -449,8 +449,8 @@ and at most `adapt.max_min_micro_steps`.
 function min_micro_steps(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState)
     adapt.adapt_min_micro_steps || return adapt.min_micro_steps
     x = astate.trajectory_size_total / astate.trajectory_count / adapt.max_macro_steps_target
-    x = min(x, adapt.max_min_micro_steps)
-    return max(adapt.min_micro_steps, unsafe_trunc(Int, round_half_up(x)))
+    raised = max(adapt.min_micro_steps, unsafe_trunc(Int, round_half_up(x)))
+    return min(raised, adapt.max_min_micro_steps)
 end
 
 """
