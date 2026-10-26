@@ -272,7 +272,7 @@
             draw_buffer, grad_buffer = randn(rng, d, capacity), randn(rng, d, capacity)
             draw_buffer[:, columns], grad_buffer[:, columns] = draws, grads
             previous = Walnuts.initial_low_rank(la, ones(d), zeros(d))
-            estimate = Walnuts.estimate_low_rank(
+            estimate, _ = Walnuts.estimate_low_rank(
                 la, draw_buffer, grad_buffer, collect(1:capacity), start, n, previous
             )
             @test size(estimate.vecs, 2) == Walnuts.low_rank_dimension(la, d)
@@ -302,7 +302,7 @@
             draw_buffer, grad_buffer = zeros(d, la.capacity), zeros(d, la.capacity)
             draw_buffer[:, 1:n], grad_buffer[:, 1:n] = draws, grads
             previous = Walnuts.initial_low_rank(la, ones(d), zeros(d))
-            estimate = Walnuts.estimate_low_rank(
+            estimate, _ = Walnuts.estimate_low_rank(
                 la, draw_buffer, grad_buffer, collect(1:la.capacity), 0, n, previous
             )
             stds, vecs, vals = nutpie_low_rank_factors(draws, grads, la.gamma, 2.0; max_rank = 6)
@@ -371,7 +371,7 @@
             draw_buffer, grad_buffer = zeros(d, la.capacity), zeros(d, la.capacity)
             draw_buffer[:, 1:n], grad_buffer[:, 1:n] = draws, grads
             previous = Walnuts.initial_low_rank(la, ones(d), zeros(d))
-            estimate = Walnuts.estimate_low_rank(
+            estimate, _ = Walnuts.estimate_low_rank(
                 la, draw_buffer, grad_buffer, collect(1:la.capacity), 0, n, previous
             )
             @test estimate.vals == ones(length(estimate.vals))
@@ -385,11 +385,11 @@
             draws = z .+ U * (9 .* (U' * z))
             grads = -(draws .+ U * ((1 / 100 - 1) .* (U' * draws)))
             la = Walnuts.LowRankMassAdaptation(200; max_window = 60)
-            estimate(T) = Walnuts.estimate_low_rank(
+            estimate(T) = first(Walnuts.estimate_low_rank(
                 la, T.(hcat(draws, zeros(d, la.capacity - n))),
                 T.(hcat(grads, zeros(d, la.capacity - n))), collect(1:la.capacity), 0, n,
                 Walnuts.initial_low_rank(la, ones(T, d), zeros(T, d))
-            )
+            ))
             single, double = estimate(Float32), estimate(Float64)
             @test eltype(single.vecs) === Float32
             @test count(!=(1), double.vals) >= 3
@@ -467,11 +467,21 @@
                 )
             end
             stiff = Walnuts.StiffDirections((x, v) -> precision(v); from = 0.5)
-            @test λmax(estimate(nothing, 150)) > 9
-            @test λmax(estimate(stiff, 50)) > 9
-            with_stiff = estimate(stiff, 150)
+            without, no_summary = estimate(nothing, 150)
+            @test λmax(without) > 9
+            @test no_summary == (;)
+            early, early_summary = estimate(stiff, 50)
+            @test λmax(early) > 9
+            @test all(isnan, early_summary.curvatures) && isnan(early_summary.cap)
+            @test early_summary.active == 0
+            with_stiff, summary = estimate(stiff, 150)
             @test λmax(with_stiff) < 1.2
             @test count(<(0.2), with_stiff.vals) == 5
+            @test length(summary.curvatures) == stiff.directions
+            @test summary.active == count(>(summary.cap), summary.curvatures)
+            @test summary.cap == stiff.level * summary.bulk
+            @test 0.9 < summary.bulk < 1.1
+            @test count(ψ -> 9 < ψ < 11, summary.curvatures) == 5
         end
 
         @testset "stiff directions raise the adapted step size" begin
@@ -502,7 +512,7 @@
             draws[2, 1:n] .= 0.5
             grads[2, 1:n] .= -0.25
             previous = Walnuts.initial_low_rank(la, fill(2.0, d), zeros(d))
-            estimate = Walnuts.estimate_low_rank(
+            estimate, _ = Walnuts.estimate_low_rank(
                 la, draws, grads, collect(1:la.capacity), 0, n, previous
             )
             @test dense_inverse_mass(estimate) == dense_inverse_mass(previous)
@@ -723,7 +733,7 @@
             draws = scale .* randn(rng, d, n)
             grads = -draws ./ scale .^ 2
             la = Walnuts.LowRankMassAdaptation(100; max_wide = 1)
-            estimate = Walnuts.fit_low_rank(
+            estimate, _ = Walnuts.fit_low_rank(
                 la, draws, grads, collect(1:n), n, Walnuts.initial_low_rank(la, ones(d), zeros(d)), 0
             )
             @test dense_inverse_mass(estimate) ≈

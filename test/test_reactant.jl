@@ -254,7 +254,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         grads[:, 1:n] = -(inv(mixing * mixing') * draws[:, 1:n]) .+ 0.1 .* randn(rng, d, n)
         previous = Walnuts.initial_low_rank(la, ones(d), zeros(d))
         estimate(draws, grads, slots, previous) =
-            Walnuts.estimate_low_rank(la, draws, grads, slots, 0, n, previous)
+            first(Walnuts.estimate_low_rank(la, draws, grads, slots, 0, n, previous))
         args = Reactant.to_rarray.((draws, grads, collect(1:la.capacity), previous))
         compiled = (@compile estimate(args...))(args...)
         concrete = LowRankInverseMass(Array(compiled.stds), Array(compiled.vecs), Array(compiled.vals))
@@ -274,7 +274,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         grads[:, 1:n] = -(z .+ U * ([-0.999, 999.0] .* (U' * z))) ./ scale
         previous = Walnuts.initial_low_rank(la, ones(d), zeros(d))
         estimate(draws, grads, slots, previous) =
-            Walnuts.estimate_low_rank(la, draws, grads, slots, 0, n, previous)
+            first(Walnuts.estimate_low_rank(la, draws, grads, slots, 0, n, previous))
         expected = estimate(draws, grads, collect(1:la.capacity), previous)
         @test count(!=(1), expected.vals) == 6
         args = Reactant.to_rarray.((draws, grads, collect(1:la.capacity), previous))
@@ -302,16 +302,21 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         previous = Walnuts.initial_low_rank(la, ones(d), zeros(d))
         estimate(draws, grads, slots, previous, draw) =
             Walnuts.estimate_low_rank(la, draws, grads, slots, 0, n, previous, draw)
-        expected = estimate(draws, grads, collect(1:la.capacity), previous, 80)
+        expected, expected_summary = estimate(draws, grads, collect(1:la.capacity), previous, 80)
         @test count(<(0.2), expected.vals) == 3
         args = (
             Reactant.to_rarray.((draws, grads, collect(1:la.capacity), previous))..., traced(80),
         )
-        compiled = (@compile estimate(args...))(args...)
+        compiled, summary = (@compile estimate(args...))(args...)
         concrete = LowRankInverseMass(Array(compiled.stds), Array(compiled.vecs), Array(compiled.vals))
         # As above, XLA's and LAPACK's decompositions of the ill-conditioned covariances agree
         # only to about 1e-5.
         @test dense_inverse_mass(concrete) ≈ dense_inverse_mass(expected) rtol = 1.0e-4
+        @test count(>(2 * expected_summary.cap), expected_summary.curvatures) == 3
+        @test Int(summary.active) == expected_summary.active
+        @test Array(summary.curvatures) ≈ expected_summary.curvatures rtol = 1.0e-4
+        @test Float64(summary.bulk) ≈ expected_summary.bulk rtol = 1.0e-4
+        @test Float64(summary.cap) ≈ expected_summary.cap rtol = 1.0e-4
     end
 
     # The Gaussian keeps the estimates well conditioned; on the funnel, the first estimates

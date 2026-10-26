@@ -121,10 +121,11 @@ window_start(ha::HistoryMassAdaptation, records) =
 
 The stored draws and gradients of a [`HistoryMassAdaptation`](@ref) (the columns of `draws`
 and `grads` whose entry in `records`, their record number, is positive; `slots` holds the
-column numbers), the number of records so far, the stride, and the current
-[`LowRankInverseMass`](@ref).
+column numbers), the number of records so far, the stride, the current
+[`LowRankInverseMass`](@ref), and in `stiff` the summary of the stiff directions of the latest
+fit (see [`stiff_correction`](@ref) and [`initial_stiff_summary`](@ref)).
 """
-struct HistoryMassState{M, S, I, L}
+struct HistoryMassState{M, S, I, L, F}
     draws::M
     grads::M
     slots::S
@@ -132,6 +133,7 @@ struct HistoryMassState{M, S, I, L}
     nrecords::I
     stride::I
     inverse_mass::L
+    stiff::F
 end
 
 function fresh_mass(ha::HistoryMassAdaptation, θ, inverse_mass)
@@ -139,15 +141,16 @@ function fresh_mass(ha::HistoryMassAdaptation, θ, inverse_mass)
     d, capacity = length(θ), ha.capacity
     draws = fill!(similar(θ, (d, capacity)), 0)
     slots = fill!(similar(θ, Int, capacity), 0) .+ (1:capacity)
+    low_rank = initial_low_rank(ha, inverse_mass, θ)
     return HistoryMassState(
-        draws, zero(draws), slots, zero(slots), traced(0), traced(1),
-        initial_low_rank(ha, inverse_mass, θ)
+        draws, zero(draws), slots, zero(slots), traced(0), traced(1), low_rank,
+        initial_stiff_summary(ha.stiff, low_rank.vals)
     )
 end
 
 Base.copy(ms::HistoryMassState) = HistoryMassState(
     copy(ms.draws), copy(ms.grads), ms.slots, copy(ms.records), copy(ms.nrecords),
-    copy(ms.stride), copy(ms.inverse_mass)
+    copy(ms.stride), copy(ms.inverse_mass), map(copy, ms.stiff)
 )
 
 mass_estimate(ms::HistoryMassState) = ms.inverse_mass
@@ -189,23 +192,28 @@ function observe_mass(ha::HistoryMassAdaptation, ms::HistoryMassState, draw, θ,
     draws[:, slot] = select(storing, θ, draws[:, slot])
     grads[:, slot] = select(storing, grad, grads[:, slot])
     count = sum(records .> 0)
-    inverse_mass = ms.inverse_mass
+    inverse_mass, stiff = ms.inverse_mass, ms.stiff
     @trace track_numbers = false if fit_due(ha, done) & (count >= ha.min_draws)
-        inverse_mass = fit_from_history(ha, draws, grads, ms.slots, records, inverse_mass, draw)
+        inverse_mass, stiff = fit_from_history(
+            ha, draws, grads, ms.slots, records, inverse_mass, draw, stiff
+        )
     end
     return HistoryMassState(
-        draws, grads, ms.slots, records, nrecords, stride, inverse_mass
+        draws, grads, ms.slots, records, nrecords, stride, inverse_mass, stiff
     )
 end
 
 """
-    fit_from_history(ha::HistoryMassAdaptation, draws, grads, slots, records, previous, draw)
+    fit_from_history(ha::HistoryMassAdaptation, draws, grads, slots, records, previous, draw,
+                     previous_stiff)
 
-The [`LowRankInverseMass`](@ref) fit at warmup draw `draw` from the stored draws and gradients
-(the columns with a positive record number in `records`), thinned evenly in record order to at
-most `ha.max_fit_draws`; see [`fit_low_rank`](@ref).
+The [`LowRankInverseMass`](@ref) and stiff summary fit at warmup draw `draw` from the stored
+draws and gradients (the columns with a positive record number in `records`), thinned evenly in
+record order to at most `ha.max_fit_draws`; see [`fit_low_rank`](@ref).
 """
-function fit_from_history(ha::HistoryMassAdaptation, draws, grads, slots, records, previous, draw)
+function fit_from_history(
+        ha::HistoryMassAdaptation, draws, grads, slots, records, previous, draw, previous_stiff
+    )
     stored = records .> 0
     positions = record_order(records, stored) .* stored
     n = sum(stored)
@@ -221,5 +229,5 @@ function fit_from_history(ha::HistoryMassAdaptation, draws, grads, slots, record
     selected = k .<= m
     columns = vec(sum(slots .* (positions .== reshape(targets, 1, :)); dims = 1))
     columns = ifelse.(selected, columns, 1)
-    return fit_low_rank(ha, draws, grads, columns, m, previous, draw)
+    return fit_low_rank(ha, draws, grads, columns, m, previous, draw, previous_stiff)
 end

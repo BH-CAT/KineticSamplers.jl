@@ -52,6 +52,23 @@ stiff_slots(::Nothing) = 0
 stiff_slots(stiff::StiffDirections) = stiff.directions
 
 """
+    initial_stiff_summary(stiff, vals)
+
+The summary of a fit that applies no stiff directions (see [`stiff_correction`](@ref)): NaN
+curvatures and none active, in the element type of a fit for the eigenvalues `vals`, or `(;)`
+without `stiff`.
+"""
+initial_stiff_summary(::Nothing, vals) = (;)
+
+function initial_stiff_summary(stiff::StiffDirections, vals)
+    T = promote_type(eltype(vals), Float64)
+    return (;
+        curvatures = fill!(similar(vals, T, stiff.directions), NaN),
+        bulk = traced(T(NaN)), cap = traced(T(NaN)), active = traced(0),
+    )
+end
+
+"""
     lanczos_top(op, data, start, steps, k)
 
 The `k` largest Ritz values and their Ritz vectors after `steps` Lanczos steps, with full
@@ -136,7 +153,10 @@ end
 
 The directions and eigenvalues of `inverse_mass` with the stiff directions of `stiff` (see
 [`StiffDirections`](@ref)) found at the `stiff.draws` columns of `draws` and `grads` (see
-[`stiff_draws`](@ref)). The Hessian-vector product sees vectors of element type `S`.
+[`stiff_draws`](@ref)), and their summary `(; curvatures, bulk, cap, active)`: the curvatures
+`ψ` of the `stiff.directions` stiffest directions, the bulk curvature `κ`, the cap `level κ`,
+and the number of directions with `ψ` above the cap, which are the ones scaled. The
+Hessian-vector product sees vectors of element type `S`.
 """
 function stiff_correction(stiff, inverse_mass, draws, grads, S)
     T = eltype(draws)
@@ -185,9 +205,12 @@ function stiff_correction(stiff, inverse_mass, draws, grads, S)
         bulk = bulk .+ (Base.OneTo(m) .== i) .* sum(top_out)
         i += 1
     end
-    cap = stiff.level * power_mean(bulk, stiff.power)
+    κ = power_mean(bulk, stiff.power)
+    cap = stiff.level * κ
     shrink = ifelse.(ψ .> cap, cap ./ ψ, one(T))
-    return whiten_on_top(inverse_mass, stiff_vecs, shrink)
+    vecs, vals = whiten_on_top(inverse_mass, stiff_vecs, shrink)
+    summary = (; curvatures = ψ, bulk = κ, cap, active = sum(ifelse.(ψ .> cap, 1, 0)))
+    return vecs, vals, summary
 end
 
 """

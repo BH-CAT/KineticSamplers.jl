@@ -153,10 +153,11 @@ end
 
 The kept draws and gradients of a [`LowRankMassAdaptation`](@ref) (columns of `draws` and
 `grads` in a ring starting at column `start + 1`, `count` of them, the first `split` in the
-foreground), the current window size, the draw of the last estimate, and the current
-[`LowRankInverseMass`](@ref).
+foreground), the current window size, the draw of the last estimate, the current
+[`LowRankInverseMass`](@ref), and in `stiff` the summary of the stiff directions of the latest
+estimate (see [`stiff_correction`](@ref) and [`initial_stiff_summary`](@ref)).
 """
-struct LowRankMassState{M, S, I, L}
+struct LowRankMassState{M, S, I, L, F}
     draws::M
     grads::M
     slots::S
@@ -166,6 +167,7 @@ struct LowRankMassState{M, S, I, L}
     window::I
     last_update::I
     inverse_mass::L
+    stiff::F
 end
 
 # The number of draws an estimate can use.
@@ -184,10 +186,11 @@ function fresh_mass(la::LowRankMassAdaptation, θ, inverse_mass)
     d, capacity = length(θ), la.capacity
     draws = fill!(similar(θ, (d, capacity)), 0)
     slots = fill!(similar(θ, Int, capacity), 0) .+ (1:capacity)
+    low_rank = initial_low_rank(la, inverse_mass, θ)
     return LowRankMassState(
         draws, zero(draws), slots, traced(0), traced(0), traced(0),
-        traced(min(la.first_window, la.max_window)), traced(0),
-        initial_low_rank(la, inverse_mass, θ)
+        traced(min(la.first_window, la.max_window)), traced(0), low_rank,
+        initial_stiff_summary(la.stiff, low_rank.vals)
     )
 end
 
@@ -210,7 +213,7 @@ end
 
 Base.copy(ms::LowRankMassState) = LowRankMassState(
     copy(ms.draws), copy(ms.grads), ms.slots, copy(ms.start), copy(ms.count), copy(ms.split),
-    copy(ms.window), copy(ms.last_update), copy(ms.inverse_mass)
+    copy(ms.window), copy(ms.last_update), copy(ms.inverse_mass), map(copy, ms.stiff)
 )
 
 function observe_mass(la::LowRankMassAdaptation, ms::LowRankMassState, draw, θ, grad, kept)
@@ -226,14 +229,14 @@ function observe_mass(la::LowRankMassAdaptation, ms::LowRankMassState, draw, θ,
     start = rem(ms.start + dropped, capacity)
     estimating = adapting & (count >= 3) & (switching | (draw - ms.last_update >= la.update_every))
     last_update = ifelse(estimating, draw, ms.last_update)
-    inverse_mass = ms.inverse_mass
+    inverse_mass, stiff = ms.inverse_mass, ms.stiff
     @trace track_numbers = false if estimating
-        inverse_mass = estimate_low_rank(
-            la, draws, grads, ms.slots, start, count, inverse_mass, draw
+        inverse_mass, stiff = estimate_low_rank(
+            la, draws, grads, ms.slots, start, count, inverse_mass, draw, stiff
         )
     end
     return LowRankMassState(
-        draws, grads, ms.slots, start, count, split, window, last_update, inverse_mass
+        draws, grads, ms.slots, start, count, split, window, last_update, inverse_mass, stiff
     )
 end
 
@@ -274,17 +277,18 @@ end
 
 """
     estimate_low_rank(la::LowRankMassAdaptation, draws, grads, slots, start, count, previous,
-                      draw=0)
+                      draw=0, previous_stiff=initial_stiff_summary(la.stiff, previous.vals))
 
-The [`LowRankInverseMass`](@ref) estimated at warmup draw `draw` from the `count` draws and
-gradients held in the ring of columns starting at column `start + 1` (`slots` holds the column
-numbers); see [`fit_low_rank`](@ref).
+The [`LowRankInverseMass`](@ref) and stiff summary estimated at warmup draw `draw` from the
+`count` draws and gradients held in the ring of columns starting at column `start + 1` (`slots`
+holds the column numbers); see [`fit_low_rank`](@ref).
 """
 function estimate_low_rank(
-        la::LowRankMassAdaptation, draws, grads, slots, start, count, previous, draw = 0
+        la::LowRankMassAdaptation, draws, grads, slots, start, count, previous, draw = 0,
+        previous_stiff = initial_stiff_summary(la.stiff, previous.vals)
     )
     columns = rem.(slots .- 1 .+ start, la.capacity) .+ 1
-    return fit_low_rank(la, draws, grads, columns, count, previous, draw)
+    return fit_low_rank(la, draws, grads, columns, count, previous, draw, previous_stiff)
 end
 
 # Rows of the draws a high-dimensional fit standardizes at once, which bounds its working
@@ -292,16 +296,22 @@ end
 const FIT_BLOCK_ROWS = 8192
 
 """
-    fit_low_rank(la, draws, grads, columns, count, previous, draw)
+    fit_low_rank(la, draws, grads, columns, count, previous, draw,
+                 previous_stiff=initial_stiff_summary(la.stiff, previous.vals))
 
 The [`LowRankInverseMass`](@ref) estimated by the adaptation `la` at warmup draw `draw` from
-the columns `columns[1:count]` of `draws` and `grads`, in the order they were drawn, or
-`previous` if the estimate is not finite, as when a coordinate of the draws does not vary.
+the columns `columns[1:count]` of `draws` and `grads`, in the order they were drawn, and the
+summary of its stiff directions (see [`stiff_correction`](@ref), and
+[`initial_stiff_summary`](@ref) before `la.stiff.from`); or `previous` and `previous_stiff` if
+the estimate is not finite, as when a coordinate of the draws does not vary.
 Outside the full space (see [`full_space`](@ref)), `columns` has
 [`estimate_columns`](@ref)`(la)` entries, and the draws are standardized and reduced
 `FIT_BLOCK_ROWS` rows at a time.
 """
-function fit_low_rank(la, draws, grads, columns, count, previous, draw)
+function fit_low_rank(
+        la, draws, grads, columns, count, previous, draw,
+        previous_stiff = initial_stiff_summary(la.stiff, previous.vals)
+    )
     # The identity in XXᵀ/γ + I is about γ / ‖X‖² of XXᵀ, below Float32 resolution, so the
     # estimate is computed in at least Float64 and returned in the element type of `draws`.
     S = eltype(draws)
@@ -368,25 +378,30 @@ function fit_low_rank(la, draws, grads, columns, count, previous, draw)
         end
         vecs = orthonormalized(vecs)
     end
-    vecs, vals = with_stiff(la.stiff, la, LowRankInverseMass(stds, vecs, vals), held, draw, S)
+    vecs, vals, stiff = with_stiff(
+        la.stiff, la, LowRankInverseMass(stds, vecs, vals), held, draw, S
+    )
     finite = isfinite(sum(raw_stds) + sum(vals) + sum(vecs))
-    return LowRankInverseMass(
+    inverse_mass = LowRankInverseMass(
         select(finite, as_eltype(S, stds), previous.stds),
         select(finite, as_eltype(S, vecs), previous.vecs),
         select(finite, as_eltype(S, vals), previous.vals)
     )
+    return inverse_mass, select_tree(finite, stiff, previous_stiff)
 end
 
-with_stiff(::Nothing, la, inverse_mass, held, draw, S) = inverse_mass.vecs, inverse_mass.vals
+with_stiff(::Nothing, la, inverse_mass, held, draw, S) =
+    inverse_mass.vecs, inverse_mass.vals, (;)
 
 function with_stiff(stiff::StiffDirections, la, inverse_mass, (draws, grads), draw, S)
     k = stiff.directions
     vecs = hcat(inverse_mass.vecs, fill!(similar(inverse_mass.vecs, (size(draws, 1), k)), 0))
     vals = vcat(inverse_mass.vals, fill!(similar(inverse_mass.vals, k), 1))
+    summary = initial_stiff_summary(stiff, inverse_mass.vals)
     @trace track_numbers = false if draw >= stiff.from * la.num_warmup
-        vecs, vals = stiff_correction(stiff, inverse_mass, draws, grads, S)
+        vecs, vals, summary = stiff_correction(stiff, inverse_mass, draws, grads, S)
     end
-    return vecs, vals
+    return vecs, vals, summary
 end
 
 as_eltype(::Type{T}, x::AbstractArray{T}) where {T} = x
