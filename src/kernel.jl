@@ -134,18 +134,34 @@ logp_kinetic(::EuclideanDynamics, ρ, v, inv_mass) = logp_momentum(ρ, v, inv_ma
 logp_kinetic(::IsokineticDynamics, ρ, v, inv_mass) = zero(eltype(ρ))
 
 """
-    integrate(dynamics, ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos, logp)
+    grad_velocity(dynamics, inv_mass, grad)
 
-`num_steps` steps of size `step` of `dynamics` from `(θ, ρ)`, where `logp_pos` and `logp` are
-the log density and the joint log density there. Returns the end's position, momentum,
-gradient, log density, velocity `Σ ρ` and joint log density.
+The term `dynamics` carry with each gradient: `Σ grad` for Euclidean dynamics, the gradient
+itself for isokinetic dynamics, which do not use it.
 """
-function integrate(::EuclideanDynamics, ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos, logp)
-    θ, ρ, grad, logp_pos, v = leapfrog(ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos)
-    return θ, ρ, grad, logp_pos, v, logp_pos + logp_momentum(ρ, v, inv_mass)
+grad_velocity(::EuclideanDynamics, inv_mass, grad) = velocity(inv_mass, grad)
+grad_velocity(::IsokineticDynamics, inv_mass, grad) = grad
+
+"""
+    integrate(dynamics, ℓ, inv_mass, step, num_steps, θ, ρ, v, grad, w, logp_pos, logp)
+
+`num_steps` steps of size `step` of `dynamics` from `(θ, ρ)`, with velocity `v = Σ ρ` and
+`w = grad_velocity(dynamics, inv_mass, grad)`, where `logp_pos` and `logp` are the log density
+and the joint log density there. Returns the end's position, momentum, gradient, log density,
+velocity, joint log density and `w`.
+"""
+function integrate(
+        ::EuclideanDynamics, ℓ, inv_mass, step, num_steps, θ, ρ, v, grad, w, logp_pos, logp
+    )
+    θ, ρ, grad, logp_pos, v, w = leapfrog(
+        ℓ, inv_mass, step, num_steps, θ, ρ, v, grad, w, logp_pos
+    )
+    return θ, ρ, grad, logp_pos, v, logp_pos + logp_momentum(ρ, v, inv_mass), w
 end
 
-function integrate(::IsokineticDynamics, ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos, logp)
+function integrate(
+        ::IsokineticDynamics, ℓ, inv_mass, step, num_steps, θ, ρ, v, grad, w, logp_pos, logp
+    )
     state = IsokineticState(copy(θ), unit_vector(whitened(inv_mass, ρ)), copy(logp_pos), copy(grad))
     kinetic_change = traced(zero(logp))
     n = traced(0)
@@ -156,7 +172,7 @@ function integrate(::IsokineticDynamics, ℓ, inv_mass, step, num_steps, θ, ρ,
     end
     (; θ, u) = state
     return θ, momentum(inv_mass, u), state.grad, state.logp, unwhitened(inv_mass, u),
-        logp + (state.logp - logp_pos) - kinetic_change
+        logp + (state.logp - logp_pos) - kinetic_change, copy(state.grad)
 end
 
 const ISOKINETIC_LEAPFROG = (; integrator = :leapfrog)
@@ -275,33 +291,41 @@ function generalized_uturn(
 end
 
 """
-`num_steps` leapfrog steps of size `step` from `(θ, ρ)`. Returns the end's position, momentum,
-gradient, log density and velocity `Σ ρ`.
+`num_steps` leapfrog steps of size `step` from `(θ, ρ)`, with velocity `v = Σ ρ` and
+`w = Σ grad`. With a low-rank inverse mass the velocity moves with the momentum, by `Σ` times
+each gradient, so each step takes one product with `Σ`; a diagonal one steps with `Σ ρ`
+directly (see `position_step`). Returns the end's position, momentum, gradient, log density,
+velocity and `Σ grad`.
 """
-function leapfrog(ℓ, inv_mass, step, num_steps, θ, ρ, grad, logp_pos)
+function leapfrog(ℓ, inv_mass, step, num_steps, θ, ρ, v, grad, w, logp_pos)
     half_step = 0.5 * step
     # A traced loop writes its final values into the objects it starts from, so start from
     # copies. num_steps ≥ 1, so the incoming logp_pos is always replaced.
-    θ, ρ, grad, logp_pos = copy(θ), copy(ρ), copy(grad), copy(logp_pos)
+    θ, ρ, v, grad, w = copy(θ), copy(ρ), copy(v), copy(grad), copy(w)
+    logp_pos = copy(logp_pos)
     n = traced(0)
     @trace track_numbers = false while n < num_steps
         ρ = ρ .+ half_step .* grad
-        θ = θ .+ position_step(inv_mass, step, ρ)
+        v = v .+ half_step .* w
+        θ = θ .+ position_step(inv_mass, step, ρ, v)
         logp_pos, grad = logdensity_and_gradient(ℓ, θ)
+        w = velocity(inv_mass, grad)
         ρ = ρ .+ half_step .* grad
+        v = v .+ half_step .* w
         n += 1
     end
-    return θ, ρ, grad, logp_pos, velocity(inv_mass, ρ)
+    return θ, ρ, grad, logp_pos, end_velocity(inv_mass, ρ, v), w
 end
 
 const SEARCHING, REVERSING, SUCCEEDED, FAILED = 0, 1, 2, 3
 
 """
     macro_step(dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps,
-               max_step_halvings, θ, ρ, v, grad, logp_pos, logp, divergence_threshold)
+               max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp, divergence_threshold)
 
 One macro step of `dynamics` of size `h` from `(θ, ρ)` in direction `forward`, where `v = Σ ρ` is the
-velocity, and `logp_pos` and `logp` are the log density and the joint log density at the start. Tries
+velocity, `w` is [`grad_velocity`](@ref)`(dynamics, inv_mass, grad)`, and `logp_pos` and `logp`
+are the log density and the joint log density at the start. Tries
 `min_micro_steps * 2^k` micro steps of size `h / 2^k` for `k = 0, 1, …, max_step_halvings - 1`
 until the joint log density changes by at most `max_error`, then checks from the end state with
 negated momentum that no coarser count would also pass. With a numeric
@@ -309,14 +333,14 @@ negated momentum that no coarser count would also pass. With a numeric
 the joint log density drops by more than `divergence_threshold`, and reversibility is not
 checked.
 
-Returns `(ok, θ, ρ, v, grad, logp_pos, logp, α, num_grads)` where `ok` is false if no count
+Returns `(ok, θ, ρ, v, grad, w, logp_pos, logp, α, num_grads)` where `ok` is false if no count
 passed or the passing count was not reversible (the returned state is then meaningless), and
 `α` is the acceptance statistic of the first attempt (`exp(-|ΔH|)`, or `min(1, exp(-ΔH))` when
 relaxed).
 """
 function macro_step(
         dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ,
-        ρ, v, grad, logp_pos, logp, divergence_threshold
+        ρ, v, grad, w, logp_pos, logp, divergence_threshold
     )
     relaxed = !isnothing(divergence_threshold)
     signed_h = ifelse(forward, h, -h)
@@ -327,12 +351,12 @@ function macro_step(
     num_grads = traced(0)
     # The start of each attempt; once a count passes, its end state with negated momentum.
     θ_start, ρ_start, v_start, grad_start = copy(θ), copy(ρ), copy(v), copy(grad)
-    logp_pos_start, logp_start = copy(logp_pos), copy(logp)
+    w_start, logp_pos_start, logp_start = copy(w), copy(logp_pos), copy(logp)
     @trace track_numbers = false while phase < SUCCEEDED
         step = signed_h * (min_micro_steps / num_steps)
-        θ_try, ρ_try, grad_try, logp_pos_try, v_try, logp_try = integrate(
-            dynamics, ℓ, inv_mass, step, num_steps, θ_start, ρ_start, grad_start,
-            logp_pos_start, logp_start
+        θ_try, ρ_try, grad_try, logp_pos_try, v_try, logp_try, w_try = integrate(
+            dynamics, ℓ, inv_mass, step, num_steps, θ_start, ρ_start, v_start, grad_start,
+            w_start, logp_pos_start, logp_start
         )
         num_grads += num_steps
         energy_error = abs(logp_start - logp_try)
@@ -350,6 +374,7 @@ function macro_step(
         ρ_start = select(found, -ρ_try, ρ_start)
         v_start = select(found, -v_try, v_start)
         grad_start = select(found, grad_try, grad_start)
+        w_start = select(found, w_try, w_start)
         logp_pos_start = ifelse(found, logp_pos_try, logp_pos_start)
         logp_start = ifelse(found, logp_try, logp_start)
 
@@ -368,7 +393,7 @@ function macro_step(
         )
     end
     return (
-        phase == SUCCEEDED, θ_start, -ρ_start, -v_start, grad_start, logp_pos_start,
+        phase == SUCCEEDED, θ_start, -ρ_start, -v_start, grad_start, w_start, logp_pos_start,
         logp_start, α, num_grads,
     )
 end
@@ -391,21 +416,21 @@ end
 
 """
     macro_step_randomized(dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps,
-                          max_step_halvings, θ, ρ, v, grad, logp_pos, logp, u)
+                          max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp, u)
 
 A randomized macro step (WALNUTS-R2P). Finds the smallest count `min_micro_steps * 2^k`
 within `max_error` (the forward count), uses twice that count instead when `u < 1/3` and it
 is at most `min_micro_steps * 2^(max_step_halvings - 1)`, and finds the smallest count within
 `max_error` integrating backward from the end with negated momentum (the backward count).
 
-Returns `(ok, θ, ρ, v, grad, logp_pos, logp, α, num_grads, log_ratio)`, where `log_ratio` is the
+Returns `(ok, θ, ρ, v, grad, w, logp_pos, logp, α, num_grads, log_ratio)`, where `log_ratio` is the
 log of the backward over the forward probability of the count used (see
 [`micro_probability`](@ref)), and `ok` is false if no forward count passed or that
 probability ratio is 0. `α` is the acceptance statistic of the first attempt.
 """
 function macro_step_randomized(
         dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ, ρ,
-        v, grad, logp_pos, logp, u
+        v, grad, w, logp_pos, logp, u
     )
     signed_h = ifelse(forward, h, -h)
     max_num_steps = min_micro_steps * 2^(max_step_halvings - 1)
@@ -415,11 +440,11 @@ function macro_step_randomized(
     num_steps = traced(copy(min_micro_steps))
     found = traced(false)
     θ_end, ρ_end, v_end, grad_end = copy(θ), copy(ρ), copy(v), copy(grad)
-    logp_pos_end, logp_end = copy(logp_pos), copy(logp)
+    w_end, logp_pos_end, logp_end = copy(w), copy(logp_pos), copy(logp)
     @trace track_numbers = false while !found & (num_steps <= max_num_steps)
-        θ_try, ρ_try, grad_try, logp_pos_try, v_try, logp_try = integrate(
+        θ_try, ρ_try, grad_try, logp_pos_try, v_try, logp_try, w_try = integrate(
             dynamics, ℓ, inv_mass, signed_h * (min_micro_steps / num_steps), num_steps, θ, ρ,
-            grad, logp_pos, logp
+            v, grad, w, logp_pos, logp
         )
         num_grads += num_steps
         energy_error = abs(logp - logp_try)
@@ -432,6 +457,7 @@ function macro_step_randomized(
         ρ_end = select(found, ρ_try, ρ_end)
         v_end = select(found, v_try, v_end)
         grad_end = select(found, grad_try, grad_end)
+        w_end = select(found, w_try, w_end)
         logp_pos_end = ifelse(found, logp_pos_try, logp_pos_end)
         logp_end = ifelse(found, logp_try, logp_end)
         num_steps = ifelse(found, num_steps, 2 * num_steps)
@@ -442,9 +468,9 @@ function macro_step_randomized(
     count = ifelse(refine, 2 * smallest_forward, smallest_forward)
     count_within = traced(true)
     @trace track_numbers = false if refine
-        θ_end, ρ_end, grad_end, logp_pos_end, v_end, logp_end = integrate(
-            dynamics, ℓ, inv_mass, signed_h * (min_micro_steps / count), count, θ, ρ, grad,
-            logp_pos, logp
+        θ_end, ρ_end, grad_end, logp_pos_end, v_end, logp_end, w_end = integrate(
+            dynamics, ℓ, inv_mass, signed_h * (min_micro_steps / count), count, θ, ρ, v, grad,
+            w, logp_pos, logp
         )
         num_grads += count
         count_within = abs(logp - logp_end) <= max_error
@@ -457,7 +483,7 @@ function macro_step_randomized(
     @trace track_numbers = false while found & !back_found & (back_steps < count)
         logp_back = integrate(
             dynamics, ℓ, inv_mass, signed_h * (min_micro_steps / back_steps), back_steps,
-            θ_end, -ρ_end, grad_end, logp_pos_end, logp_end
+            θ_end, -ρ_end, -v_end, grad_end, w_end, logp_pos_end, logp_end
         )[6]
         num_grads += back_steps
         back_found = abs(logp_end - logp_back) <= max_error
@@ -469,7 +495,8 @@ function macro_step_randomized(
     p_backward = micro_probability(count, smallest_backward, max_num_steps)
     ok = found & (p_backward > 0)
     log_ratio = ifelse(ok, log(p_backward) - log(p_forward), zero(logp))
-    return ok, θ_end, ρ_end, v_end, grad_end, logp_pos_end, logp_end, α, num_grads, log_ratio
+    return ok, θ_end, ρ_end, v_end, grad_end, w_end, logp_pos_end, logp_end, α, num_grads,
+        log_ratio
 end
 
 """
@@ -506,6 +533,7 @@ function transition(
     ρ0 = start_momentum(dynamics, inv_mass, draw_momentum(draws, θ0))
     # Each momentum travels with its velocity `Σ ρ`, which the U-turn checks reuse.
     v0 = velocity(inv_mass, ρ0)
+    w0 = grad_velocity(dynamics, inv_mass, grad0)
     logp0 = logp_pos0 + logp_kinetic(dynamics, ρ0, v0, inv_mass)
     T = typeof(logp0)
     (; max_error, max_step_halvings, max_depth) = alg
@@ -514,9 +542,9 @@ function transition(
 
     # The trajectory's backward and forward ends. The end being extended moves with each leaf.
     θ_bk, ρ_bk, v_bk, grad_bk = copy(θ0), copy(ρ0), copy(v0), copy(grad0)
-    logp_pos_bk, logp_bk = copy(logp_pos0), copy(logp0)
+    w_bk, logp_pos_bk, logp_bk = copy(w0), copy(logp_pos0), copy(logp0)
     θ_fw, ρ_fw, v_fw, grad_fw = copy(θ0), copy(ρ0), copy(v0), copy(grad0)
-    logp_pos_fw, logp_fw = copy(logp_pos0), copy(logp0)
+    w_fw, logp_pos_fw, logp_fw = copy(w0), copy(logp_pos0), copy(logp0)
     θ_select, grad_select = copy(θ0), copy(grad0)
     # Positions in the orbit in macro steps from the start: of the ends and of the selection.
     index_bk, index_fw, index_select = traced(0), traced(0), traced(0)
@@ -558,12 +586,13 @@ function transition(
         end
         start = (
             select(forward, θ_fw, θ_bk), select(forward, ρ_fw, ρ_bk),
-            select(forward, v_fw, v_bk), select(forward, grad_fw, grad_bk), ifelse(forward, logp_pos_fw, logp_pos_bk),
+            select(forward, v_fw, v_bk), select(forward, grad_fw, grad_bk),
+            select(forward, w_fw, w_bk), ifelse(forward, logp_pos_fw, logp_pos_bk),
             ifelse(forward, logp_fw, logp_bk),
         )
         failure = failure_start(failure, start, forward, h)
         if randomized
-            ok, θ_new, ρ_new, v_new, grad_new, logp_pos_new, logp_new, α, n, log_ratio =
+            ok, θ_new, ρ_new, v_new, grad_new, w_new, logp_pos_new, logp_new, α, n, log_ratio =
                 macro_step_randomized(
                 dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
                 start..., draw_uniform(draws, T)
@@ -571,7 +600,7 @@ function transition(
             log_ratio_new = ifelse(forward, log_ratio_fw, log_ratio_bk) + log_ratio
             weight_new = logp_new + log_ratio_new
         else
-            ok, θ_new, ρ_new, v_new, grad_new, logp_pos_new, logp_new, α, n = macro_step(
+            ok, θ_new, ρ_new, v_new, grad_new, w_new, logp_pos_new, logp_new, α, n = macro_step(
                 dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
                 start..., divergence_threshold
             )
@@ -681,6 +710,7 @@ function transition(
         ρ_fw = select(forward, ρ_new, ρ_fw)
         v_fw = select(forward, v_new, v_fw)
         grad_fw = select(forward, grad_new, grad_fw)
+        w_fw = select(forward, w_new, w_fw)
         logp_pos_fw = ifelse(forward, logp_pos_new, logp_pos_fw)
         logp_fw = ifelse(forward, logp_new, logp_fw)
         log_ratio_fw = ifelse(forward, log_ratio_new, log_ratio_fw)
@@ -689,6 +719,7 @@ function transition(
         ρ_bk = select(forward, ρ_bk, ρ_new)
         v_bk = select(forward, v_bk, v_new)
         grad_bk = select(forward, grad_bk, grad_new)
+        w_bk = select(forward, w_bk, w_new)
         logp_pos_bk = ifelse(forward, logp_pos_bk, logp_pos_new)
         logp_bk = ifelse(forward, logp_bk, logp_new)
         log_ratio_bk = ifelse(forward, log_ratio_bk, log_ratio_new)
@@ -742,17 +773,18 @@ function replay_failure(
     )
     inv_mass, m, dynamics = params.inverse_mass, params.min_micro_steps, alg.dynamics
     logp_pos, grad = logdensity_and_gradient(ℓ, θ)
-    v = velocity(inv_mass, ρ)
+    v, w = velocity(inv_mass, ρ), grad_velocity(dynamics, inv_mass, grad)
     logp = logp_pos + logp_kinetic(dynamics, ρ, v, inv_mass)
     ok = first(
         macro_step(
             dynamics, ℓ, inv_mass, abs(step), step > 0, alg.max_error, m,
-            alg.max_step_halvings, θ, ρ, v, grad, logp_pos, logp, divergence_threshold
+            alg.max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp, divergence_threshold
         )
     )
     num_steps = [m * 2^k for k in 0:(alg.max_step_halvings - 1)]
     energy_change = map(num_steps) do n
-        integrate(dynamics, ℓ, inv_mass, step * m / n, n, θ, ρ, grad, logp_pos, logp)[6] - logp
+        integrate(dynamics, ℓ, inv_mass, step * m / n, n, θ, ρ, v, grad, w, logp_pos, logp)[6] -
+            logp
     end
     return (; ok, num_steps, energy_change)
 end

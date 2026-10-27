@@ -73,9 +73,13 @@ function velocity(inv_mass::LowRankInverseMass, ρ)
     return stds .* (x .+ span_product(vecs, vals .- 1, x))
 end
 
-# `step .* inv_mass .* ρ` keeps the diagonal case bitwise equal to walnutpie's leapfrog.
-position_step(inv_mass::AbstractVector, step, ρ) = step .* inv_mass .* ρ
-position_step(inv_mass::LowRankInverseMass, step, ρ) = step .* velocity(inv_mass, ρ)
+# The position step and end velocity of a leapfrog step with momentum `ρ` and velocity `v`.
+# The diagonal form uses `ρ`, which keeps it bitwise equal to walnutpie's leapfrog.
+position_step(inv_mass::AbstractVector, step, ρ, v) = step .* inv_mass .* ρ
+position_step(inv_mass::LowRankInverseMass, step, ρ, v) = step .* v
+
+end_velocity(inv_mass::AbstractVector, ρ, v) = velocity(inv_mass, ρ)
+end_velocity(inv_mass::LowRankInverseMass, ρ, v) = v
 
 logp_momentum(ρ, inv_mass::AbstractVector) = -0.5 * sum(inv_mass .* ρ .^ 2)
 logp_momentum(ρ, inv_mass::LowRankInverseMass) = -0.5 * dot(ρ, velocity(inv_mass, ρ))
