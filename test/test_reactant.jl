@@ -88,6 +88,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         end
         @test Array(trace.accept_stat) ≈ expected.accept_stat rtol = max(rtol, 1.0e-9) atol = rtol
         @test Array(trace.positions) ≈ expected.positions rtol = rtol atol = rtol
+        @test Array(trace.logp) ≈ expected.logp rtol = rtol atol = rtol
         @test Array(new_state.θ) ≈ expected_state.θ rtol = rtol atol = rtol
         @test Array(args[1].used) == draws_cpu.used
         @test Walnuts.check_draws(args[1]) === args[1]
@@ -121,6 +122,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         end
         @test Array(trace.energy_error) ≈ expected.energy_error rtol = 1.0e-8 atol = 1.0e-10
         @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-10 atol = 1.0e-10
+        @test Array(trace.logp) ≈ expected.logp rtol = 1.0e-10 atol = 1.0e-10
         @test Array(new_state.θ) ≈ expected_state.θ rtol = 1.0e-10 atol = 1.0e-10
         # MAMS draws one velocity and two uniforms per transition; MCLMC two velocities per step.
         @test Array(args[1].used) == (alg isa Walnuts.MAMS ? [n * m, 0, 2n * m] : [2n, 0, 0])

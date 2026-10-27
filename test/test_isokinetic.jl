@@ -17,6 +17,7 @@ end
 (target::NaNAway)(θ) = (θ == target.θ0 ? -0.5 * sum(abs2, θ) : NaN, -θ)
 LogDensityProblems.dimension(target::NaNAway) = length(target.θ0)
 LogDensityProblems.capabilities(::Type{<:NaNAway}) = LogDensityProblems.LogDensityOrder{1}()
+LogDensityProblems.logdensity(target::NaNAway, θ) = first(target(θ))
 LogDensityProblems.logdensity_and_gradient(target::NaNAway, θ) = target(θ)
 
 function integrate(alg, ℓ, inv_mass, state, h, n)
@@ -127,6 +128,7 @@ end
         _, thinned = Walnuts.run(Xoshiro(20), MAMS(; thin = 5), ℓ, params, state, 12)
         blocks = reshape(1:60, 5, 12)
         @test thinned.positions == every.positions[:, 5:5:60]
+        @test thinned.logp == every.logp[5:5:60]
         @test thinned.num_grads == vec(sum(every.num_grads[blocks]; dims = 1))
         @test thinned.num_steps == vec(sum(every.num_steps[blocks]; dims = 1))
         @test thinned.accept_prob ≈ vec(mean(every.accept_prob[blocks]; dims = 1))
@@ -185,6 +187,9 @@ end
         end
         state, trace = Walnuts.run(Xoshiro(12), alg, ℓ, params, start, 30)
         @test trace.positions == reduce(hcat, [s.θ for s in infos])
+        @test trace.logp ≈ map(eachcol(trace.positions)) do θ
+            LogDensityProblems.logdensity(ℓ, θ)
+        end
         for name in keys(infos[1].info)
             @test getfield(trace, name) == [getfield(s.info, name) for s in infos]
         end

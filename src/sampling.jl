@@ -5,8 +5,9 @@ const Sampler = Union{WALNUTS, MAMS, MCLMC}
 
 `n` calls of [`Walnuts.step`](@ref) in one loop, which is one compiled program under Reactant.
 
-Returns `(state′, trace)`: `trace.positions` has one column per step, and the other fields of
-`trace` are vectors of the `info` fields of [`Walnuts.step`](@ref).
+Returns `(state′, trace)`: `trace.positions` has one column per step, `trace.logp` holds the
+log density at each of those positions, and the other fields of `trace` are vectors of the
+`info` fields of [`Walnuts.step`](@ref).
 """
 function run(rng, alg::Sampler, ℓ, params, state, n::Integer)
     trace = sampler_trace(alg, state.θ, n)
@@ -23,7 +24,10 @@ working_copy(astate) = within_compile() ? astate : copy(astate)
 
 function sampler_trace(alg, θ, n)
     indices = Base.OneTo(n)
-    return (; positions = similar(θ, (axes(θ, 1), indices)), info_vectors(alg, θ, indices)...)
+    return (;
+        positions = similar(θ, (axes(θ, 1), indices)), logp = similar(θ, indices),
+        info_vectors(alg, θ, indices)...,
+    )
 end
 
 function adaptation_trace(adapt, alg, θ, n)
@@ -42,16 +46,17 @@ function record_steps!(trace, advance, state, i, stop)
     @trace track_numbers = false while i < stop
         i += 1
         state, info = advance(state)
-        record!(trace, i, chain_position(state), info)
+        record!(trace, i, chain_state(state), info)
     end
     return state, i
 end
 
-chain_position(state::Union{WalnutsState, IsokineticState}) = state.θ
-chain_position(astate) = chain_position(astate.state)
+chain_state(state::Union{WalnutsState, IsokineticState}) = state
+chain_state(astate) = chain_state(astate.state)
 
-function record!(trace, i, θ, info)
-    trace.positions[:, i] = θ
+function record!(trace, i, state, info)
+    trace.positions[:, i] = state.θ
+    record_value!(trace.logp, i, state.logp)
     for name in keys(info)
         record_value!(getfield(trace, name), i, getfield(info, name))
     end

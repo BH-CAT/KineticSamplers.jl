@@ -301,6 +301,9 @@ scripted_draws(seed, d, num_transitions, cfg) =
             Walnuts.init(alg, Funnel(5), θ0), 40
         )
         @test trace.positions == reduce(hcat, [s.θ for s in infos])
+        @test trace.logp == map(eachcol(trace.positions)) do θ
+            LogDensityProblems.logdensity(Funnel(5), θ)
+        end
         for name in keys(infos[1].info)
             @test getfield(trace, name) == [getfield(s.info, name) for s in infos]
         end

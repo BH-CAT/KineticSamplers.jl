@@ -71,6 +71,9 @@
         @test astate isa Walnuts.WalnutsAdaptationState
         @test astate.iteration == 25
         @test maximum(abs, trace.positions[:, 75]) < 0.01
+        @test trace.logp ≈ map(eachcol(trace.positions)) do θ
+            LogDensityProblems.logdensity(target, θ)
+        end
         @test !any(trace.leaf_failed[66:75])
         @test_throws "Walnuts.run must cover the opening" Walnuts.run(
             Xoshiro(5), with_opening, alg, target, ostate, 74

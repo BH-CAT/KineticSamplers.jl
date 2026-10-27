@@ -574,8 +574,9 @@ adaptation_vectors(adapt::WalnutsAdaptation, θ, indices) = (;
 [`OpeningState`](@ref), the remaining opening iterations run in a first loop, the adaptation
 restarts, and the rest run in a second loop; `n` must be at least `adapt.opening`. Returns
 `(astate′, trace)` with one column of `trace.positions` and one element of each other field
-per iteration, for the `info` fields of the adaptation's [`Walnuts.step`](@ref). A compiled
-run reuses `astate`'s buffers for `astate′`, so `astate` cannot be used after the call.
+per iteration: `trace.logp` holds the log density at each position, and the other fields are
+the `info` fields of the adaptation's [`Walnuts.step`](@ref). A compiled run reuses
+`astate`'s buffers for `astate′`, so `astate` cannot be used after the call.
 """
 function run(
         rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate::WalnutsAdaptationState,
