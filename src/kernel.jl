@@ -261,6 +261,17 @@ end
 select(condition, a, b) = ifelse.(condition, a, b)
 
 """
+    level_stack(x, T, levels)
+
+A matrix of element type `T` holding one vector like `x` per level in `levels`, read with
+`stack_level` and written with `set_stack_level!`. Each level's vector is contiguous: a column
+here, and a row for a Reactant-traced `x` (see `WalnutsReactantExt`).
+"""
+level_stack(x, T, levels) = similar(x, T, (axes(x, 1), levels))
+stack_level(stack, k) = stack[:, k]
+set_stack_level!(stack, k, x) = (stack[:, k] = x; nothing)
+
+"""
 Whether the trajectory from `(θ_old, ρ_old)` to `(θ_new, ρ_new)`, built in direction
 `forward`, makes a U-turn: the momentum at either end points against the end-to-end
 displacement (in the metric of `inv_mass`). `v_old` and `v_new` are the velocities `Σ ρ`.
@@ -559,7 +570,7 @@ function transition(
 
     # Per level ℓ, the completed left half (2^(ℓ-1) leaves) of a subtree still being built.
     levels = Base.OneTo(max_depth)
-    stack_θ_old = similar(θ0, T, (axes(θ0, 1), levels))
+    stack_θ_old = level_stack(θ0, T, levels)
     stack_ρ_old = similar(stack_θ_old)
     stack_v_old = similar(stack_θ_old)
     stack_ρ_end = similar(stack_θ_old)
@@ -628,15 +639,15 @@ function transition(
         @trace track_numbers = false while ok & !turned & (level < depth) &
                 (rem(leaf + 1, width) == 0)
             k = level + 1
-            θ_left_old = stack_θ_old[:, k]
-            ρ_left_old = stack_ρ_old[:, k]
-            v_left_old = stack_v_old[:, k]
-            ρ_left_sum = stack_ρ_sum[:, k]
+            θ_left_old = stack_level(stack_θ_old, k)
+            ρ_left_old = stack_level(stack_ρ_old, k)
+            v_left_old = stack_level(stack_v_old, k)
+            ρ_left_sum = stack_level(stack_ρ_sum, k)
             # A merge that makes a subtree of depth k is checked when k > min_depth.
             turned = (k > alg.min_depth) & if generalized
                 generalized_uturn(
-                    v_left_old, stack_ρ_end[:, k], stack_v_end[:, k], ρ_left_sum, ρ_old, v_old,
-                    v_new, ρ_sum_sub
+                    v_left_old, stack_level(stack_ρ_end, k), stack_level(stack_v_end, k),
+                    ρ_left_sum, ρ_old, v_old, v_new, ρ_sum_sub
                 )
             else
                 uturn(forward, inv_mass, θ_left_old, ρ_left_old, v_left_old, θ_new, ρ_new, v_new)
@@ -648,8 +659,8 @@ function transition(
             merging = !turned
             logp_merged = log_sum_exp(@allowscalar(stack_logp[k]), logp_sub)
             take_left = merging & !(log(u) < logp_sub - logp_merged)
-            θ_sub_select = select(take_left, stack_θ_select[:, k], θ_sub_select)
-            grad_sub_select = select(take_left, stack_grad_select[:, k], grad_sub_select)
+            θ_sub_select = select(take_left, stack_level(stack_θ_select, k), θ_sub_select)
+            grad_sub_select = select(take_left, stack_level(stack_grad_select, k), grad_sub_select)
             index_sub_select = ifelse(
                 take_left, @allowscalar(stack_index_select[k]), index_sub_select
             )
@@ -670,14 +681,14 @@ function transition(
         complete = ok & !turned & (leaf + 1 == subtree_size)
         push_left = ok & !turned & !complete
         k = level + 1
-        stack_θ_old[:, k] = θ_old
-        stack_ρ_old[:, k] = ρ_old
-        stack_v_old[:, k] = v_old
-        stack_ρ_end[:, k] = ρ_new
-        stack_v_end[:, k] = v_new
-        stack_ρ_sum[:, k] = ρ_sum_sub
-        stack_θ_select[:, k] = θ_sub_select
-        stack_grad_select[:, k] = grad_sub_select
+        set_stack_level!(stack_θ_old, k, θ_old)
+        set_stack_level!(stack_ρ_old, k, ρ_old)
+        set_stack_level!(stack_v_old, k, v_old)
+        set_stack_level!(stack_ρ_end, k, ρ_new)
+        set_stack_level!(stack_v_end, k, v_new)
+        set_stack_level!(stack_ρ_sum, k, ρ_sum_sub)
+        set_stack_level!(stack_θ_select, k, θ_sub_select)
+        set_stack_level!(stack_grad_select, k, grad_sub_select)
         @allowscalar stack_index_select[k] = index_sub_select
         @allowscalar stack_logp_pos_select[k] = logp_pos_sub_select
         @allowscalar stack_logp[k] = logp_sub
