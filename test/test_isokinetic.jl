@@ -34,6 +34,8 @@ end
         @test MAMS().integrator === :leapfrog && MAMS().thin == 1
         @test MCLMC().integrator === :leapfrog
         @test MCLMC(; integrator = :mclachlan).integrator === :mclachlan
+        @test MCLMC().divergence_threshold == 0.25
+        @test_throws "divergence_threshold must be positive" MCLMC(; divergence_threshold = 0)
         @test_throws "integrator must be :mclachlan or :leapfrog" MAMS(; integrator = :yoshida)
         @test_throws "thin must be at least 1" MAMS(; thin = 0)
         @test_throws "step_size must be finite and positive" IsokineticParameters(0.0, 1.0, ones(2))
@@ -153,8 +155,33 @@ end
             @test !info.accepted && info.accept_prob == 0
         else
             @test info.diverged
-            @test new_state.u == state.u
+            @test new_state.u != state.u && sum(abs2, new_state.u) ≈ 1
         end
+    end
+
+    @testset "MCLMC diverges at a large finite energy error" begin
+        ℓ = DiagonalGaussian(ones(3))
+        state = Walnuts.init(MCLMC(), ℓ, [0.1, 0.2, 0.3]; rng = Xoshiro(8))
+        params = IsokineticParameters(100.0, 1.0, ones(3))
+        new_state, info = Walnuts.step(Xoshiro(8), MCLMC(), ℓ, params, state)
+        @test isfinite(info.energy_error) && abs(info.energy_error) > 0.25 * sqrt(3)
+        @test info.diverged
+        @test new_state.θ == state.θ && new_state.logp == state.logp
+        @test new_state.u != state.u && sum(abs2, new_state.u) ≈ 1
+        unbounded = MCLMC(; divergence_threshold = Inf)
+        moved, info = Walnuts.step(Xoshiro(8), unbounded, ℓ, params, state)
+        @test !info.diverged && moved.θ != state.θ
+    end
+
+    @testset "MCLMC adaptation stays near the mode from a far too large first step" begin
+        d = 8
+        scales = collect(range(1.0e-3, 3.0e-3; length = d))
+        ℓ = DiagonalGaussian(scales)
+        adapt = IsokineticAdaptation(; num_warmup = 2000, trajectory = :fixed, mass = ones(d))
+        state, params, traces = Walnuts.warmup(Xoshiro(30), adapt, MCLMC(), ℓ, zeros(d))
+        @test any(traces.main.diverged)
+        @test minimum(traces.main.logp) > -1000
+        @test 0.1 < params.step_size / (sqrt(d) * minimum(scales)) < 10
     end
 
     @testset "MCLMC with a small step samples a correlated Gaussian" begin

@@ -162,8 +162,9 @@ trajectory_factor(adapt::IsokineticAdaptation, ::MCLMC) =
 
 The MCLMC step-size adaptation of Robnik et al. (2023): the step size `h` that makes a
 weighted, exponentially discounted fit of `ΔE² / d ∝ h⁶` equal `desired_energy_var`, where
-weights favour steps whose energy error is near the target. A step with a non-finite energy
-caps the step size at 0.8 times the one it used.
+weights favour steps whose energy error is near the target. A diverged step (see
+[`MCLMC`](@ref)) enters the fit with zero energy error and caps the step size at 0.8 times
+the one it used.
 """
 struct EnergyVarianceAdapter{T}
     step_size::T

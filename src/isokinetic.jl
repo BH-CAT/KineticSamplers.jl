@@ -29,25 +29,38 @@ end
 MAMS(; integrator = :leapfrog, thin = 1) = MAMS(integrator, thin)
 
 """
-    MCLMC(; integrator=:leapfrog)
+    MCLMC(; integrator=:leapfrog, divergence_threshold=0.25)
 
 Microcanonical Langevin Monte Carlo (Robnik, De Luca, Silverstein and Seljak 2023) without a
 Metropolis correction: each step refreshes the velocity partially, by noise that decorrelates
 it over a distance of about `trajectory_length`, takes one step of isokinetic dynamics, and
 refreshes it again. Its draws are biased by the integration error, which a small enough
-`step_size` controls.
+`step_size` controls. A step whose energy error exceeds `divergence_threshold * √d` in
+magnitude, or is not finite, diverges: it keeps its starting position and draws a new velocity
+direction. The energy error of a step grows as `√d` at a fixed error per dimension, which is
+what the step-size adaptation targets; the default is about 8 standard deviations at
+`desired_energy_var = 1e-3`.
 
 `integrator` is as for [`MAMS`](@ref).
 """
-struct MCLMC
+struct MCLMC{T}
     integrator::Symbol
-    function MCLMC(integrator)
+    divergence_threshold::T
+    function MCLMC{T}(integrator, divergence_threshold) where {T}
         check_integrator(integrator)
-        return new(integrator)
+        divergence_threshold > 0 || throw(
+            ArgumentError(
+                "divergence_threshold must be positive, got $divergence_threshold"
+            )
+        )
+        return new{T}(integrator, divergence_threshold)
     end
 end
 
-MCLMC(; integrator = :leapfrog) = MCLMC(integrator)
+MCLMC(integrator, divergence_threshold) =
+    MCLMC{typeof(divergence_threshold)}(integrator, divergence_threshold)
+MCLMC(; integrator = :leapfrog, divergence_threshold = 0.25) =
+    MCLMC(integrator, divergence_threshold)
 
 const Isokinetic = Union{MAMS, MCLMC}
 
@@ -293,9 +306,13 @@ end
 `u` moved by Gaussian noise that decorrelates the velocity over a distance of
 `trajectory_length` and renormalized.
 """
-function partial_refresh(rng, u, step, trajectory_length)
+partial_refresh(rng, u, step, trajectory_length) =
+    refreshed(u, draw_momentum(rng, u), step, trajectory_length)
+
+# `u` refreshed as by `partial_refresh`, with the standard Gaussian draw `noise`.
+function refreshed(u, noise, step, trajectory_length)
     ν = sqrt(expm1(2 * step / trajectory_length) / length(u))
-    return unit_vector(u .+ ν .* draw_momentum(rng, u))
+    return unit_vector(u .+ ν .* noise)
 end
 
 """
@@ -303,8 +320,8 @@ end
 
 One MCLMC step from `state`. Returns `(state′, info)`; `info` has fields `num_grads`,
 `energy_error` (the change in energy across the step, which the step-size adaptation uses) and
-`diverged`. A step that reaches a non-finite log density or energy keeps `state`'s position
-and reports `diverged`.
+`diverged`. A step whose energy error is not finite or exceeds `alg.divergence_threshold * √d`
+in magnitude keeps `state`'s position, draws a new velocity direction and reports `diverged`.
 """
 function step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::IsokineticState)
     h, L, inv_mass = params.step_size, params.trajectory_length, params.inverse_mass
@@ -313,10 +330,14 @@ function step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::Isokine
     moved, kinetic_change = isokinetic_step(
         alg, ℓ, inv_mass, IsokineticState(state.θ, u, state.logp, state.grad), h
     )
-    u = partial_refresh(rng, moved.u, h / 2, L)
+    noise = draw_momentum(rng, moved.u)
     energy_error = kinetic_change - (moved.logp - state.logp)
-    diverged = !isfinite(energy_error)
-    new_state = select_state(diverged, state, IsokineticState(moved.θ, u, moved.logp, moved.grad))
+    diverged = !(abs(energy_error) <= alg.divergence_threshold * sqrt(length(state.θ)))
+    # A diverged step must not keep its velocity: a slowly refreshed one would repeat it.
+    new_state = select_state(
+        diverged, IsokineticState(state.θ, unit_vector(noise), state.logp, state.grad),
+        IsokineticState(moved.θ, refreshed(moved.u, noise, h / 2, L), moved.logp, moved.grad)
+    )
     info = (; num_grads = gradients_per_step(alg), energy_error, diverged)
     return new_state, info
 end
