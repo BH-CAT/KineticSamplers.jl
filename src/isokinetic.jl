@@ -29,38 +29,59 @@ end
 MAMS(; integrator = :leapfrog, thin = 1) = MAMS(integrator, thin)
 
 """
-    MCLMC(; integrator=:leapfrog, divergence_threshold=0.25)
+    MCLMC(; integrator=:leapfrog, divergence_threshold=0.25, max_error=divergence_threshold,
+          max_step_halvings=0)
 
 Microcanonical Langevin Monte Carlo (Robnik, De Luca, Silverstein and Seljak 2023) without a
 Metropolis correction: each step refreshes the velocity partially, by noise that decorrelates
 it over a distance of about `trajectory_length`, takes one step of isokinetic dynamics, and
 refreshes it again. Its draws are biased by the integration error, which a small enough
-`step_size` controls. A step whose energy error exceeds `divergence_threshold * √d` in
-magnitude, or is not finite, diverges: it keeps its starting position and draws a new velocity
-direction. The energy error of a step grows as `√d` at a fixed error per dimension, which is
-what the step-size adaptation targets; the default is about 8 standard deviations at
-`desired_energy_var = 1e-3`.
+`step_size` controls.
+
+A step whose energy error exceeds `max_error * √d` in magnitude, or is not finite, is redone
+from the same start as `2^k` steps of `step_size / 2^k`, for the smallest `k` up to
+`max_step_halvings` that brings the energy error within `max_error * √d`. Every step advances
+the dynamics by the same time `step_size`, so the velocity refreshes are unchanged. A step whose
+final energy error exceeds `divergence_threshold * √d` in magnitude, or is not finite,
+diverges: it keeps its starting position and draws a new velocity direction. The energy error
+of a step grows as `√d` at a fixed error per dimension, which is what the step-size adaptation
+targets; the default threshold is about 8 standard deviations at `desired_energy_var = 1e-3`.
 
 `integrator` is as for [`MAMS`](@ref).
 """
 struct MCLMC{T}
     integrator::Symbol
     divergence_threshold::T
-    function MCLMC{T}(integrator, divergence_threshold) where {T}
+    max_error::T
+    max_step_halvings::Int
+    function MCLMC{T}(integrator, divergence_threshold, max_error, max_step_halvings) where {T}
         check_integrator(integrator)
         divergence_threshold > 0 || throw(
             ArgumentError(
                 "divergence_threshold must be positive, got $divergence_threshold"
             )
         )
-        return new{T}(integrator, divergence_threshold)
+        0 < max_error <= divergence_threshold || throw(
+            ArgumentError(
+                "max_error must be positive and at most divergence_threshold " *
+                    "($divergence_threshold), got $max_error"
+            )
+        )
+        max_step_halvings >= 0 || throw(
+            ArgumentError("max_step_halvings must be nonnegative, got $max_step_halvings")
+        )
+        return new{T}(integrator, divergence_threshold, max_error, max_step_halvings)
     end
 end
 
-MCLMC(integrator, divergence_threshold) =
-    MCLMC{typeof(divergence_threshold)}(integrator, divergence_threshold)
-MCLMC(; integrator = :leapfrog, divergence_threshold = 0.25) =
-    MCLMC(integrator, divergence_threshold)
+MCLMC(integrator, divergence_threshold, max_error, max_step_halvings) =
+    MCLMC{promote_type(typeof(divergence_threshold), typeof(max_error))}(
+    integrator, divergence_threshold, max_error, max_step_halvings
+)
+MCLMC(;
+    integrator = :leapfrog, divergence_threshold = 0.25, max_error = divergence_threshold,
+    max_step_halvings = 0,
+) = MCLMC(integrator, divergence_threshold, max_error, max_step_halvings)
 
 const Isokinetic = Union{MAMS, MCLMC}
 
@@ -336,7 +357,8 @@ end
     Walnuts.step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::IsokineticState)
 
 One MCLMC step from `state`. Returns `(state′, info)`; `info` has fields `num_grads`,
-`energy_error` (the change in energy across the step, which the step-size adaptation uses) and
+`energy_error` (the change in energy across the step as taken, which the step-size adaptation
+uses), `step_halvings` (the `k` of a step taken as `2^k` steps, see [`MCLMC`](@ref)) and
 `diverged`. A step whose energy error is not finite or exceeds `alg.divergence_threshold * √d`
 in magnitude keeps `state`'s position, draws a new velocity direction and reports `diverged`.
 """
@@ -350,19 +372,56 @@ function carried_step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state:
     h, L, inv_mass = params.step_size, params.trajectory_length, params.inverse_mass
     check_axes(state, inv_mass)
     u = partial_refresh(rng, state.u, h / 2, L)
-    moved, kinetic_change, g_moved = isokinetic_step(
-        alg, ℓ, inv_mass, IsokineticState(state.θ, u, state.logp, state.grad), h, g
+    start = IsokineticState(state.θ, u, state.logp, state.grad)
+    moved, energy_error, g_moved, step_halvings, num_steps = halving_step(
+        alg, ℓ, inv_mass, start, h, g
     )
     noise = draw_momentum(rng, moved.u)
-    energy_error = kinetic_change - (moved.logp - state.logp)
     diverged = !(abs(energy_error) <= alg.divergence_threshold * sqrt(length(state.θ)))
     # A diverged step must not keep its velocity: a slowly refreshed one would repeat it.
     new_state = select_state(
         diverged, IsokineticState(state.θ, unit_vector(noise), state.logp, state.grad),
         IsokineticState(moved.θ, refreshed(moved.u, noise, h / 2, L), moved.logp, moved.grad)
     )
-    info = (; num_grads = gradients_per_step(alg), energy_error, diverged)
+    num_grads = gradients_per_step(alg) * num_steps
+    info = (; num_grads, energy_error, step_halvings, diverged)
     return new_state, info, select(diverged, g, g_moved)
+end
+
+# The step of time `h` from `start`, redone as `2^k` steps for the smallest `k` up to
+# `alg.max_step_halvings` that meets `alg.max_error`. Returns the end state, its energy error
+# and whitened gradient, `k`, and the number of integrator steps taken in all.
+function halving_step(alg::MCLMC, ℓ, inv_mass, start, h, g)
+    moved, kinetic_change, g_moved = isokinetic_step(alg, ℓ, inv_mass, start, h, g)
+    energy_error = kinetic_change - (moved.logp - start.logp)
+    alg.max_step_halvings == 0 && return moved, energy_error, g_moved, 0, 1
+    max_error = alg.max_error * sqrt(length(start.θ))
+    step_halvings = traced(0)
+    num_micro_steps = traced(1)
+    num_steps = traced(1)
+    @trace track_numbers = false while (step_halvings < alg.max_step_halvings) &
+            !(abs(energy_error) <= max_error)
+        step_halvings += 1
+        num_micro_steps *= 2
+        moved, energy_error, g_moved = micro_steps(
+            alg, ℓ, inv_mass, start, h / num_micro_steps, g, num_micro_steps
+        )
+        num_steps += num_micro_steps
+    end
+    return moved, energy_error, g_moved, step_halvings, num_steps
+end
+
+# `n` integrator steps of size `step` from `start`. Returns the end state, the energy error
+# across them and the end state's whitened gradient.
+function micro_steps(alg, ℓ, inv_mass, start, step, g, n)
+    state, kinetic_change, g = isokinetic_step(alg, ℓ, inv_mass, start, step, g)
+    i = traced(1)
+    @trace track_numbers = false while i < n
+        state, k, g = isokinetic_step(alg, ℓ, inv_mass, state, step, g)
+        kinetic_change += k
+        i += 1
+    end
+    return state, kinetic_change - (state.logp - start.logp), g
 end
 
 initial_carry(::MCLMC, params, state) = whitened(params.inverse_mass, state.grad)
@@ -375,5 +434,5 @@ info_vectors(::MAMS, θ, indices) = (;
 
 info_vectors(::MCLMC, θ, indices) = (;
     num_grads = similar(θ, Int, indices), energy_error = similar(θ, indices),
-    diverged = similar(θ, Bool, indices),
+    step_halvings = similar(θ, Int, indices), diverged = similar(θ, Bool, indices),
 )

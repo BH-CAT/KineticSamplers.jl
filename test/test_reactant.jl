@@ -95,7 +95,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test Array(args[3].θ) == θ_in
     end
 
-    isokinetic_algs = (Walnuts.MAMS(), Walnuts.MAMS(; thin = 3), Walnuts.MCLMC())
+    isokinetic_algs = (
+        Walnuts.MAMS(), Walnuts.MAMS(; thin = 3), Walnuts.MCLMC(),
+        Walnuts.MCLMC(; max_error = 0.01, max_step_halvings = 3),
+    )
     @testset "compiled isokinetic run matches the CPU: $tname, $alg, $mass" for
         (tname, ℓ, θ0, h) in targets, alg in isokinetic_algs, mass in (:diagonal, :low_rank)
         n = 30
@@ -116,7 +119,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         sample(draws, params, state) = Walnuts.run(draws, alg, ℓ, params, state, n)
         args = (Reactant.to_rarray(draws()), traced(params), traced(state))
         new_state, trace = (@compile sample(args...))(args...)
-        discrete = alg isa Walnuts.MAMS ? (:num_steps, :num_grads, :accepted) : (:diverged,)
+        discrete = alg isa Walnuts.MAMS ? (:num_steps, :num_grads, :accepted) :
+            (:num_grads, :step_halvings, :diverged)
         for name in discrete
             @test Array(getfield(trace, name)) == getfield(expected, name)
         end
@@ -505,6 +509,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
 
     @testset "compiled chains match separate chains: $name" for (name, alg, mass) in [
             ("MCLMC, low rank", Walnuts.MCLMC(), :low_rank),
+            (
+                "MCLMC, halving, low rank",
+                Walnuts.MCLMC(; max_error = 0.01, max_step_halvings = 3), :low_rank,
+            ),
             ("MAMS, thin = 2", Walnuts.MAMS(; thin = 2), :diagonal),
             ("WALNUTS", WALNUTS(; max_depth = 5), :walnuts),
         ]
@@ -538,6 +546,12 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             @test Array(trace.logp)[:, k] ≈ expected[k].trace.logp rtol = 1.0e-9 atol = 1.0e-9
             @test Array(new_chains.state.θ)[:, k] ≈ expected[k].state.θ rtol = 1.0e-9 atol = 1.0e-9
             @test Array(sources[k].used) == expected[k].used
+            if alg isa Walnuts.MCLMC
+                @test Array(trace.step_halvings)[:, k] == expected[k].trace.step_halvings
+            end
+        end
+        if alg isa Walnuts.MCLMC && alg.max_step_halvings > 0
+            @test any(k -> any(>(0), expected[k].trace.step_halvings), 1:K)
         end
 
         start(rngs, Θ) = Walnuts.init_chains(alg, ℓ, Θ; rngs)

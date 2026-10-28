@@ -54,6 +54,16 @@ end
         @test MCLMC(; integrator = :mclachlan).integrator === :mclachlan
         @test MCLMC().divergence_threshold == 0.25
         @test_throws "divergence_threshold must be positive" MCLMC(; divergence_threshold = 0)
+        @test MCLMC().max_error == 0.25 && MCLMC().max_step_halvings == 0
+        @test MCLMC(; divergence_threshold = 0.5).max_error == 0.5
+        @test MCLMC(; max_error = 0.1f0).max_error isa Float64
+        @test_throws "max_error must be positive and at most divergence_threshold" MCLMC(;
+            max_error = 0.3
+        )
+        @test_throws "max_error must be positive and at most divergence_threshold" MCLMC(;
+            max_error = 0
+        )
+        @test_throws "max_step_halvings must be nonnegative" MCLMC(; max_step_halvings = -1)
         @test_throws "integrator must be :mclachlan or :leapfrog" MAMS(; integrator = :yoshida)
         @test_throws "thin must be at least 1" MAMS(; thin = 0)
         @test_throws "step_size must be finite and positive" IsokineticParameters(0.0, 1.0, ones(2))
@@ -210,6 +220,47 @@ end
         @test !info.diverged && moved.θ != state.θ
     end
 
+    @testset "MCLMC halves a step until its energy error is within max_error" begin
+        d = 8
+        ℓ = correlated_target(d)
+        alg = MCLMC(; max_error = 0.01, max_step_halvings = 6)
+        state = Walnuts.init(alg, ℓ, randn(Xoshiro(3), d); rng = Xoshiro(8))
+        params = IsokineticParameters(2.0, 3.0, ones(d))
+        new_state, info = Walnuts.step(Xoshiro(8), alg, ℓ, params, state)
+        k = info.step_halvings
+        @test 0 < k <= 6 && !info.diverged
+        @test abs(info.energy_error) <= 0.01 * sqrt(d)
+        @test info.num_grads == 2^(k + 1) - 1
+        rng = Xoshiro(8)
+        u = Walnuts.partial_refresh(rng, state.u, 1.0, 3.0)
+        start = IsokineticState(state.θ, u, state.logp, state.grad)
+        energy_error(n) = let (moved, kinetic_change) = integrate(alg, ℓ, ones(d), start, 2.0 / n, n)
+            kinetic_change - (moved.logp - start.logp)
+        end
+        moved, _ = integrate(alg, ℓ, ones(d), start, 2.0 / 2^k, 2^k)
+        @test new_state.θ ≈ moved.θ rtol = 1.0e-12
+        @test info.energy_error ≈ energy_error(2^k) rtol = 1.0e-10
+        @test abs(energy_error(2^(k - 1))) > 0.01 * sqrt(d)
+        plain, plain_info = Walnuts.step(Xoshiro(8), MCLMC(; max_error = 0.01), ℓ, params, state)
+        @test plain_info.step_halvings == 0 && plain_info.num_grads == 1
+        @test plain_info.energy_error ≈ energy_error(1) rtol = 1.0e-10
+        small = IsokineticParameters(0.05, 3.0, ones(d))
+        unhalved, unhalved_info = Walnuts.step(Xoshiro(8), alg, ℓ, small, state)
+        reference, reference_info = Walnuts.step(Xoshiro(8), MCLMC(), ℓ, small, state)
+        @test unhalved_info.step_halvings == 0
+        @test unhalved.θ == reference.θ && unhalved.u == reference.u
+        @test unhalved_info == reference_info
+    end
+
+    @testset "MCLMC diverges when the halvings run out" begin
+        ℓ = DiagonalGaussian(ones(3))
+        alg = MCLMC(; max_step_halvings = 1)
+        state = Walnuts.init(alg, ℓ, [0.1, 0.2, 0.3]; rng = Xoshiro(8))
+        new_state, info = Walnuts.step(Xoshiro(8), alg, ℓ, IsokineticParameters(100.0, 1.0, ones(3)), state)
+        @test info.diverged && info.step_halvings == 1 && info.num_grads == 3
+        @test new_state.θ == state.θ
+    end
+
     @testset "MCLMC adaptation stays near the mode from a far too large first step" begin
         d = 8
         scales = collect(range(1.0e-3, 3.0e-3; length = d))
@@ -238,8 +289,8 @@ end
         end
     end
 
-    @testset "Walnuts.run equals repeated Walnuts.step: $(nameof(typeof(alg)))" for alg in
-        (MAMS(), MCLMC())
+    @testset "Walnuts.run equals repeated Walnuts.step: $alg" for alg in
+        (MAMS(), MCLMC(), MCLMC(; max_error = 0.01, max_step_halvings = 3))
         ℓ = correlated_target(4)
         params = IsokineticParameters(0.4, 2.0, ones(4))
         start = Walnuts.init(alg, ℓ, zeros(4); rng = Xoshiro(11))
