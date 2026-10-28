@@ -27,8 +27,8 @@ at switches, and `max_rank = nothing` and `max_wide = nothing` keep every direct
 nutpie, the windows skip a draw that is the starting point of its transition, or within four
 macro steps of it when a macro step failed. With `record_every = k`, only every `k`-th draw
 joins the windows, so a window of the same size spans `k` times more of the chain; window sizes
-count the draws held. The draws and gradients live in fixed-size buffers, so the estimate
-traces.
+count the draws held, and `update_every` counts every `k`-th draw. The draws and gradients
+live in fixed-size buffers, so the estimate traces.
 
 With `stiff = StiffDirections(hvp; ...)`, each estimate from a fraction of warmup on also
 shrinks the inverse mass along stiff directions found from Hessian-vector products at held
@@ -247,7 +247,9 @@ function observe_mass(la::LowRankMassAdaptation, ms::LowRankMassState, draw, θ,
     draws[:, slot] = select(added, θ, draws[:, slot])
     grads[:, slot] = select(added, grad, grads[:, slot])
     start = rem(ms.start + dropped, capacity)
-    estimating = adapting & (count >= 3) & (switching | (draw - ms.last_update >= la.update_every))
+    recording = rem(draw, la.record_every) == 0
+    due = recording & (div(draw - ms.last_update, la.record_every) >= la.update_every)
+    estimating = adapting & (count >= 3) & (switching | due)
     last_update = ifelse(estimating, draw, ms.last_update)
     inverse_mass, stiff = ms.inverse_mass, ms.stiff
     @trace track_numbers = false if estimating

@@ -548,11 +548,11 @@
         end
 
         @testset "estimates come at switches and every update_every draws" begin
-            d, n = 3, 200
+            d, n = 3, 600
             rng = Xoshiro(9)
             draws, grads = randn(rng, d, n), randn(rng, d, n)
-            for update_every in (1, 7, nothing)
-                la = Walnuts.LowRankMassAdaptation(n; update_every)
+            for update_every in (1, 7, nothing), record_every in (1, 3)
+                la = Walnuts.LowRankMassAdaptation(n; update_every, record_every)
                 ms = Walnuts.fresh_mass(la, zeros(d), ones(d))
                 count, split, window, last = 0, 0, la.first_window, 0
                 for draw in 0:(n - 1)
@@ -561,7 +561,9 @@
                     ms = Walnuts.observe_mass(
                         la, ms, draw, draws[:, draw + 1], grads[:, draw + 1], true
                     )
-                    due = switching || draw - last >= something(update_every, typemax(Int))
+                    recorded = (draw - last) ÷ record_every
+                    due = switching || rem(draw, record_every) == 0 &&
+                        recorded >= something(update_every, typemax(Int))
                     expected = adapting && count >= 3 && due
                     @test (ms.last_update == draw) == (expected || (draw == 0 && last == 0))
                     last = expected ? draw : last
