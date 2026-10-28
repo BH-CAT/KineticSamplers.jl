@@ -54,7 +54,7 @@ end
 # Each chain's random values for one step are drawn outside the batched program, from the
 # chain's own generator: random draws inside `Ops.batch` all come from the first element's seed.
 function Walnuts.step_chains(
-        rngs::AbstractVector{<:ReactantRNG{<:TracedRArray}}, alg, ℓ, params, state
+        rngs::AbstractVector{<:ReactantRNG{<:TracedRArray}}, alg, ℓ, params, state, carry
     )
     d = size(state.θ, 1)
     num_normals, num_directions, num_uniforms = Walnuts.draws_per_step(alg)
@@ -67,35 +67,39 @@ function Walnuts.step_chains(
         normals = stack_traced(normals), directions = stack_traced(directions),
         uniforms = stack_traced(uniforms), used,
     )
-    return step_scripted(draws, alg, ℓ, params, state)
+    next_state, info, next_carry, _ = step_scripted(draws, alg, ℓ, params, state, carry)
+    return next_state, info, next_carry
 end
 
 function Walnuts.step_chains(
-        sources::AbstractVector{<:Walnuts.ScriptedDraws{<:TracedRArray}}, alg, ℓ, params, state
+        sources::AbstractVector{<:Walnuts.ScriptedDraws{<:TracedRArray}}, alg, ℓ, params, state,
+        carry
     )
     draws = NamedTuple{DRAW_FIELDS}(
         map(name -> stack_traced([getfield(source, name) for source in sources]), DRAW_FIELDS)
     )
-    state, info, used = step_scripted(draws, alg, ℓ, params, state; used = true)
+    state, info, carry, used = step_scripted(draws, alg, ℓ, params, state, carry)
     for (k, source) in enumerate(sources)
         copyto!(source.used, used[:, k])
     end
-    return state, info
+    return state, info, carry
 end
 
 const DRAW_FIELDS = (:normals, :directions, :uniforms, :used)
 
 # One step of each chain, chain `k` reading its draws from the last dimension of the fields
-# of `draws`, which are those of a `ScriptedDraws`.
-function step_scripted(draws, alg, ℓ, params, state; used = false)
+# of `draws`, which are those of a `ScriptedDraws`. Returns the state, info and carry, and the
+# draws each chain used.
+function step_scripted(draws, alg, ℓ, params, state, carry)
     # The names here differ from the enclosing function's locals, which the closure would
     # otherwise capture: `Ops.batch` would find the traced values assigned to them.
-    step_chain(shared, fields, start) = let source = Walnuts.ScriptedDraws(fields...)
-        next, chain_info = Walnuts.step(source, alg, ℓ, shared, start)
-        (next, map(to_traced, chain_info), source.used)
+    step_chain(shared, fields, start, start_carry) = let source = Walnuts.ScriptedDraws(fields...)
+        next, chain_info, next_carry = Walnuts.carried_step(
+            source, alg, ℓ, shared, start, start_carry
+        )
+        (next, map(to_traced, chain_info), next_carry, source.used)
     end
-    next_state, info, counts = batch_chains(step_chain, size(state.θ, 2), params, draws, state)
-    return used ? (next_state, info, counts) : (next_state, info)
+    return batch_chains(step_chain, size(state.θ, 2), params, draws, state, carry)
 end
 
 # The arrays `xs` stacked along a new trailing dimension.

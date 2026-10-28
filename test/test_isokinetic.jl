@@ -1,4 +1,5 @@
 using Walnuts: MAMS, MCLMC, IsokineticAdaptation, IsokineticParameters, IsokineticState
+using LinearAlgebra: Adjoint
 
 function correlated_target(d)
     A = randn(Xoshiro(1), d, d)
@@ -19,6 +20,23 @@ LogDensityProblems.dimension(target::NaNAway) = length(target.θ0)
 LogDensityProblems.capabilities(::Type{<:NaNAway}) = LogDensityProblems.LogDensityOrder{1}()
 LogDensityProblems.logdensity(target::NaNAway, θ) = first(target(θ))
 LogDensityProblems.logdensity_and_gradient(target::NaNAway, θ) = target(θ)
+
+"""
+    CountingVecs(vecs)
+
+`vecs`, counting its products with vectors, by itself or by its adjoint, in `count[]`.
+"""
+struct CountingVecs{M} <: AbstractMatrix{Float64}
+    vecs::M
+    count::Base.RefValue{Int}
+end
+
+CountingVecs(vecs) = CountingVecs(vecs, Ref(0))
+Base.size(A::CountingVecs) = size(A.vecs)
+Base.getindex(A::CountingVecs, i::Int, j::Int) = A.vecs[i, j]
+Base.:*(A::CountingVecs, x::AbstractVector) = (A.count[] += 1; A.vecs * x)
+Base.:*(A::Adjoint{<:Any, <:CountingVecs}, x::AbstractVector) =
+    (parent(A).count[] += 1; parent(A).vecs' * x)
 
 function integrate(alg, ℓ, inv_mass, state, h, n)
     kinetic_change = 0.0
@@ -96,6 +114,25 @@ end
         new_u, k = Walnuts.isokinetic_velocity(ones(2), u, zeros(2), 0.5)
         @test new_u == u
         @test k == 0
+    end
+
+    @testset "trajectories pass on the whitened gradient: $integrator" for integrator in
+        (:leapfrog, :mclachlan)
+        d = 6
+        vecs = CountingVecs(Matrix(qr(randn(Xoshiro(2), d, 2)).Q)[:, 1:2])
+        inv_mass = LowRankInverseMass(fill(0.8, d), vecs, [2.0, 0.5])
+        alg = MAMS(; integrator)
+        ℓ = correlated_target(d)
+        state = Walnuts.init(alg, ℓ, randn(Xoshiro(3), d); rng = Xoshiro(4))
+        _, info = Walnuts.step(Xoshiro(5), alg, ℓ, IsokineticParameters(0.3, 2.0, inv_mass), state)
+        # Each product with the inverse mass is one product with vecs' and one with vecs.
+        @test vecs.count[] == 2 * (1 + 2 * info.num_grads)
+        vecs.count[] = 0
+        alg = MCLMC(; integrator)
+        state = Walnuts.init(alg, ℓ, randn(Xoshiro(3), d); rng = Xoshiro(4))
+        params = IsokineticParameters(0.3, 2.0, inv_mass)
+        _, trace = Walnuts.run(Xoshiro(5), alg, ℓ, params, state, 10)
+        @test vecs.count[] == 2 * (1 + 2 * sum(trace.num_grads))
     end
 
     @testset "the number of steps has the requested mean" begin

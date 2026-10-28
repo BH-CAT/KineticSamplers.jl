@@ -178,15 +178,19 @@ end
 
 """
     isokinetic_velocity(inv_mass, u, grad, step)
+    isokinetic_velocity(u, g, step)
 
 The exact flow for time `step` of the velocity part of the isokinetic (ESH) dynamics of
 Steeg and Galstyan (2021), in the form of Robnik et al. (2023) that has no overflowing
-exponentials: the unit velocity `u` turns toward the whitened gradient. Returns the new
-velocity and the change in kinetic energy, `(d - 1)` times the log of the factor by which the
-flow stretches the velocity's length before normalization.
+exponentials: the unit velocity `u` turns toward the whitened gradient
+`g = whitened(inv_mass, grad)`. Returns the new velocity and the change in kinetic energy,
+`(d - 1)` times the log of the factor by which the flow stretches the velocity's length before
+normalization.
 """
-function isokinetic_velocity(inv_mass, u, grad, step)
-    g = whitened(inv_mass, grad)
+isokinetic_velocity(inv_mass, u, grad, step) =
+    isokinetic_velocity(u, whitened(inv_mass, grad), step)
+
+function isokinetic_velocity(u, g, step)
     g_norm = norm(g)
     e = ifelse(g_norm > 0, one(g_norm) / g_norm, zero(g_norm)) .* g
     ue = dot(u, e)
@@ -210,24 +214,36 @@ const MCLACHLAN_B = 0.1931833275037836
 
 """
     isokinetic_step(alg, ℓ, inv_mass, state::IsokineticState, step)
+    isokinetic_step(alg, ℓ, inv_mass, state::IsokineticState, step, g)
 
 One step of the integrator `alg.integrator` from `state`. Returns the new state and the change
-in kinetic energy across it.
+in kinetic energy across it, and, given the whitened gradient `g` of `state`, that of the new
+state: a trajectory that passes it on takes one product with the inverse mass fewer per step.
 """
 function isokinetic_step(alg, ℓ, inv_mass, state, step)
-    (; θ, u, grad) = state
+    next, kinetic_change, _ = isokinetic_step(
+        alg, ℓ, inv_mass, state, step, whitened(inv_mass, state.grad)
+    )
+    return next, kinetic_change
+end
+
+function isokinetic_step(alg, ℓ, inv_mass, state, step, g)
+    (; θ, u) = state
     if alg.integrator === :mclachlan
-        u, k1 = isokinetic_velocity(inv_mass, u, grad, MCLACHLAN_B * step)
+        u, k1 = isokinetic_velocity(u, g, MCLACHLAN_B * step)
         θ, _, grad = isokinetic_position(ℓ, inv_mass, θ, u, step / 2)
-        u, k2 = isokinetic_velocity(inv_mass, u, grad, (1 - 2 * MCLACHLAN_B) * step)
+        g = whitened(inv_mass, grad)
+        u, k2 = isokinetic_velocity(u, g, (1 - 2 * MCLACHLAN_B) * step)
         θ, logp, grad = isokinetic_position(ℓ, inv_mass, θ, u, step / 2)
-        u, k3 = isokinetic_velocity(inv_mass, u, grad, MCLACHLAN_B * step)
-        return IsokineticState(θ, u, logp, grad), k1 + k2 + k3
+        g = whitened(inv_mass, grad)
+        u, k3 = isokinetic_velocity(u, g, MCLACHLAN_B * step)
+        return IsokineticState(θ, u, logp, grad), k1 + k2 + k3, g
     else
-        u, k1 = isokinetic_velocity(inv_mass, u, grad, step / 2)
+        u, k1 = isokinetic_velocity(u, g, step / 2)
         θ, logp, grad = isokinetic_position(ℓ, inv_mass, θ, u, step)
-        u, k2 = isokinetic_velocity(inv_mass, u, grad, step / 2)
-        return IsokineticState(θ, u, logp, grad), k1 + k2
+        g = whitened(inv_mass, grad)
+        u, k2 = isokinetic_velocity(u, g, step / 2)
+        return IsokineticState(θ, u, logp, grad), k1 + k2, g
     end
 end
 
@@ -282,9 +298,10 @@ function transition(rng, alg::MAMS, ℓ, params::IsokineticParameters, state::Is
     n = max(unsafe_trunc(Int, ceil(draw_uniform(rng, T) * scale)), 1)
     proposal = IsokineticState(copy(state.θ), u0, copy(state.logp), copy(state.grad))
     kinetic_change = traced(zero(T))
+    g = whitened(inv_mass, proposal.grad)
     i = traced(0)
     @trace track_numbers = false while i < n
-        proposal, k = isokinetic_step(alg, ℓ, inv_mass, proposal, h)
+        proposal, k, g = isokinetic_step(alg, ℓ, inv_mass, proposal, h, g)
         kinetic_change += k
         i += 1
     end
@@ -324,11 +341,17 @@ One MCLMC step from `state`. Returns `(state′, info)`; `info` has fields `num_
 in magnitude keeps `state`'s position, draws a new velocity direction and reports `diverged`.
 """
 function step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::IsokineticState)
+    next, info, _ = carried_step(rng, alg, ℓ, params, state, initial_carry(alg, params, state))
+    return next, info
+end
+
+# A step from `state` with its whitened gradient `g`; also returns that of the new state.
+function carried_step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::IsokineticState, g)
     h, L, inv_mass = params.step_size, params.trajectory_length, params.inverse_mass
     check_axes(state, inv_mass)
     u = partial_refresh(rng, state.u, h / 2, L)
-    moved, kinetic_change = isokinetic_step(
-        alg, ℓ, inv_mass, IsokineticState(state.θ, u, state.logp, state.grad), h
+    moved, kinetic_change, g_moved = isokinetic_step(
+        alg, ℓ, inv_mass, IsokineticState(state.θ, u, state.logp, state.grad), h, g
     )
     noise = draw_momentum(rng, moved.u)
     energy_error = kinetic_change - (moved.logp - state.logp)
@@ -339,8 +362,10 @@ function step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::Isokine
         IsokineticState(moved.θ, refreshed(moved.u, noise, h / 2, L), moved.logp, moved.grad)
     )
     info = (; num_grads = gradients_per_step(alg), energy_error, diverged)
-    return new_state, info
+    return new_state, info, select(diverged, g, g_moved)
 end
+
+initial_carry(::MCLMC, params, state) = whitened(params.inverse_mass, state.grad)
 
 info_vectors(::MAMS, θ, indices) = (;
     num_steps = similar(θ, Int, indices), num_grads = similar(θ, Int, indices),

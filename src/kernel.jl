@@ -164,9 +164,10 @@ function integrate(
     )
     state = IsokineticState(copy(θ), unit_vector(whitened(inv_mass, ρ)), copy(logp_pos), copy(grad))
     kinetic_change = traced(zero(logp))
+    g = whitened(inv_mass, state.grad)
     n = traced(0)
     @trace track_numbers = false while n < num_steps
-        state, k = isokinetic_step(ISOKINETIC_LEAPFROG, ℓ, inv_mass, state, step)
+        state, k, g = isokinetic_step(ISOKINETIC_LEAPFROG, ℓ, inv_mass, state, step, g)
         kinetic_change += k
         n += 1
     end

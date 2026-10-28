@@ -50,7 +50,8 @@ function step(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )
-    state, info = step_chains(rngs, alg, ℓ, params, chains.state)
+    carry = initial_carry(alg, params, chains.state)
+    state, info, _ = step_chains(rngs, alg, ℓ, params, chains.state, carry)
     return Chains(state), info
 end
 
@@ -64,11 +65,12 @@ draws_per_step(alg::MCLMC) = (2, 0, 0)
 draws_per_step(alg::MAMS) = (alg.thin, 0, 2 * alg.thin)
 draws_per_step(alg::WALNUTS) = (1, alg.max_depth, 2^(alg.max_depth + 1) + alg.max_depth)
 
-function step_chains(rngs, alg, ℓ, params, state)
+# One step of each chain, with the stacked carry of each (see `Carried`).
+function step_chains(rngs, alg, ℓ, params, state, carry)
     steps = map(eachindex(rngs), axes(state.θ, 2)) do i, k
-        step(rngs[i], alg, ℓ, params, unstack_chain(state, k))
+        carried_step(rngs[i], alg, ℓ, params, unstack_chain(state, k), unstack_chain(carry, k))
     end
-    return stack_chains(first.(steps)), stack_chains(last.(steps))
+    return ntuple(j -> stack_chains(getindex.(steps, j)), 3)
 end
 
 """
@@ -87,10 +89,11 @@ function run(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n:
     template = sampler_trace(alg, θ[:, begin], n)
     trace = rebuild_from(template, map(x -> similar(x, (axes(x)..., axes(θ, 2))), leaves(template)))
     state = copy(chains.state)
+    carry = initial_carry(alg, params, state)
     i = traced(0)
     @trace track_numbers = false while i < n
         i += 1
-        state, info = step_chains(rngs, alg, ℓ, params, state)
+        state, info, carry = step_chains(rngs, alg, ℓ, params, state, carry)
         record_chains!(trace, i, state, info)
     end
     return Chains(state), trace

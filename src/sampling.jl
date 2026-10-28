@@ -11,9 +11,27 @@ log density at each of those positions, and the other fields of `trace` are vect
 """
 function run(rng, alg::Sampler, ℓ, params, state, n::Integer)
     trace = sampler_trace(alg, state.θ, n)
-    state, _ = record_steps!(trace, s -> step(rng, alg, ℓ, params, s), copy(state), traced(0), n)
-    return state, trace
+    function advance(carried)
+        next, info, carry = carried_step(rng, alg, ℓ, params, carried.state, carried.carry)
+        return Carried(next, carry), info
+    end
+    start = Carried(copy(state), initial_carry(alg, params, state))
+    carried, _ = record_steps!(trace, advance, start, traced(0), n)
+    return carried.state, trace
 end
+
+"""
+A sampler state with what a run with fixed parameters passes from one step to the next
+besides it: for MCLMC, the whitened gradient, which saves one product with the inverse mass
+per step; nothing for the other samplers.
+"""
+struct Carried{S, C}
+    state::S
+    carry::C
+end
+
+initial_carry(alg, params, state) = ()
+carried_step(rng, alg, ℓ, params, state, ::Tuple{}) = (step(rng, alg, ℓ, params, state)..., ())
 
 """
 The adaptation state a run advances: a copy of `astate`, or under Reactant `astate` itself,
