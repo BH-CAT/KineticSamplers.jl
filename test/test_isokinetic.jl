@@ -49,9 +49,9 @@ end
 
 @testset "isokinetic samplers" begin
     @testset "constructors" begin
-        @test MAMS().integrator === :leapfrog && MAMS().thin == 1
-        @test MCLMC().integrator === :leapfrog
-        @test MCLMC(; integrator = :mclachlan).integrator === :mclachlan
+        @test MAMS().integrator === :mclachlan && MAMS().thin == 1
+        @test MCLMC().integrator === :mclachlan
+        @test MCLMC(; integrator = :leapfrog).integrator === :leapfrog
         @test MCLMC().divergence_threshold == 0.25
         @test_throws "divergence_threshold must be positive" MCLMC(; divergence_threshold = 0)
         @test MCLMC().max_error == 0.25 && MCLMC().max_step_halvings == 0
@@ -230,7 +230,7 @@ end
         k = info.step_halvings
         @test 0 < k <= 6 && !info.diverged
         @test abs(info.energy_error) <= 0.01 * sqrt(d)
-        @test info.num_grads == 2^(k + 1) - 1
+        @test info.num_grads == Walnuts.gradients_per_step(alg) * (2^(k + 1) - 1)
         rng = Xoshiro(8)
         u = Walnuts.partial_refresh(rng, state.u, 1.0, 3.0)
         start = IsokineticState(state.θ, u, state.logp, state.grad)
@@ -242,7 +242,7 @@ end
         @test info.energy_error ≈ energy_error(2^k) rtol = 1.0e-10
         @test abs(energy_error(2^(k - 1))) > 0.01 * sqrt(d)
         plain, plain_info = Walnuts.step(Xoshiro(8), MCLMC(; max_error = 0.01), ℓ, params, state)
-        @test plain_info.step_halvings == 0 && plain_info.num_grads == 1
+        @test plain_info.step_halvings == 0 && plain_info.num_grads == Walnuts.gradients_per_step(alg)
         @test plain_info.energy_error ≈ energy_error(1) rtol = 1.0e-10
         small = IsokineticParameters(0.05, 3.0, ones(d))
         unhalved, unhalved_info = Walnuts.step(Xoshiro(8), alg, ℓ, small, state)
@@ -257,7 +257,8 @@ end
         alg = MCLMC(; max_step_halvings = 1)
         state = Walnuts.init(alg, ℓ, [0.1, 0.2, 0.3]; rng = Xoshiro(8))
         new_state, info = Walnuts.step(Xoshiro(8), alg, ℓ, IsokineticParameters(100.0, 1.0, ones(3)), state)
-        @test info.diverged && info.step_halvings == 1 && info.num_grads == 3
+        @test info.diverged && info.step_halvings == 1
+        @test info.num_grads == 3 * Walnuts.gradients_per_step(alg)
         @test new_state.θ == state.θ
     end
 

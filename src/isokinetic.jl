@@ -1,5 +1,5 @@
 """
-    MAMS(; integrator=:leapfrog, thin=1)
+    MAMS(; integrator=:mclachlan, thin=1)
 
 The Metropolis-adjusted microcanonical sampler (Robnik, Cohn-Gordon and Seljak 2025). Each
 transition draws a velocity uniformly on the unit sphere, takes `n` steps of isokinetic
@@ -26,10 +26,10 @@ struct MAMS
     end
 end
 
-MAMS(; integrator = :leapfrog, thin = 1) = MAMS(integrator, thin)
+MAMS(; integrator = :mclachlan, thin = 1) = MAMS(integrator, thin)
 
 """
-    MCLMC(; integrator=:leapfrog, divergence_threshold=0.25, max_error=divergence_threshold,
+    MCLMC(; integrator=:mclachlan, divergence_threshold=0.25, max_error=divergence_threshold,
           max_step_halvings=0)
 
 Microcanonical Langevin Monte Carlo (Robnik, De Luca, Silverstein and Seljak 2023) without a
@@ -79,7 +79,7 @@ MCLMC(integrator, divergence_threshold, max_error, max_step_halvings) =
     integrator, divergence_threshold, max_error, max_step_halvings
 )
 MCLMC(;
-    integrator = :leapfrog, divergence_threshold = 0.25, max_error = divergence_threshold,
+    integrator = :mclachlan, divergence_threshold = 0.25, max_error = divergence_threshold,
     max_step_halvings = 0,
 ) = MCLMC(integrator, divergence_threshold, max_error, max_step_halvings)
 

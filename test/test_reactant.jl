@@ -511,7 +511,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             ("MCLMC, low rank", Walnuts.MCLMC(), :low_rank),
             (
                 "MCLMC, halving, low rank",
-                Walnuts.MCLMC(; max_error = 0.01, max_step_halvings = 3), :low_rank,
+                Walnuts.MCLMC(; max_error = 5.0e-4, max_step_halvings = 3), :low_rank,
             ),
             ("MAMS, thin = 2", Walnuts.MAMS(; thin = 2), :diagonal),
             ("WALNUTS", WALNUTS(; max_depth = 5), :walnuts),
