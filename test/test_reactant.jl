@@ -502,4 +502,49 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             @test abs((mean(abs2, x) - 1) / mcse(abs2.(x))) < 5
         end
     end
+
+    @testset "compiled chains match separate chains: $name" for (name, alg, mass) in [
+            ("MCLMC, low rank", Walnuts.MCLMC(), :low_rank),
+            ("MAMS, thin = 2", Walnuts.MAMS(; thin = 2), :diagonal),
+            ("WALNUTS", WALNUTS(; max_depth = 5), :walnuts),
+        ]
+        d, K, n = 6, 3, 30
+        ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
+        rng = Xoshiro(9)
+        inv_mass = mass === :low_rank ? LowRankInverseMass(
+                exp.(0.2 .* randn(rng, d)), Matrix(qr(randn(rng, d, 2)).Q), [4.0, 0.3]
+            ) : ones(d)
+        params = alg isa WALNUTS ? WalnutsParameters(0.6, inv_mass) :
+            Walnuts.IsokineticParameters(0.4, 1.5, inv_mass)
+        chains = Walnuts.init_chains(alg, ℓ, randn(Xoshiro(1), d, K); rngs = Xoshiro.(1:K))
+        bounds = Walnuts.draws_per_step(alg)
+        source(k) = ScriptedDraws(
+            randn(Xoshiro(20k), d, n * bounds[1]), rand(Xoshiro(30k), Bool, n * bounds[2] + 1),
+            rand(Xoshiro(40k), n * bounds[3] + 1)
+        )
+        expected = map(1:K) do k
+            draws = source(k)
+            state, trace = Walnuts.run(draws, alg, ℓ, params, Walnuts.chain(chains, k), n)
+            (; state, trace, draws.used)
+        end
+
+        sample(rngs, params, chains) = Walnuts.run(rngs, alg, ℓ, params, chains, n)
+        sources = [Reactant.to_rarray(source(k)) for k in 1:K]
+        args = (sources, traced(params), traced(chains))
+        new_chains, trace = (@compile sample(args...))(args...)
+        @test size(trace.positions) == (d, n, K) && size(trace.logp) == (n, K)
+        for k in 1:K
+            @test Array(trace.positions)[:, :, k] ≈ expected[k].trace.positions rtol = 1.0e-9 atol = 1.0e-9
+            @test Array(trace.logp)[:, k] ≈ expected[k].trace.logp rtol = 1.0e-9 atol = 1.0e-9
+            @test Array(new_chains.state.θ)[:, k] ≈ expected[k].state.θ rtol = 1.0e-9 atol = 1.0e-9
+            @test Array(sources[k].used) == expected[k].used
+        end
+
+        rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
+        args = (rngs, traced(params), traced(chains))
+        _, trace = (@compile sample(args...))(args...)
+        positions = Array(trace.positions)
+        @test allunique(positions[:, end, k] for k in 1:K)
+        @test all(Array(rngs[k].seed) != UInt64[k, 2k] for k in 1:K)
+    end
 end

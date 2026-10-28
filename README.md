@@ -51,6 +51,22 @@ state, trace = Walnuts.run(rng, alg, ℓ, params, astate.state, 1000)
 fields of `trace` hold the depth, trajectory size, number of macro steps and gradients, mean
 acceptance statistic and leaf failure of each transition. `Walnuts.step` takes a single transition or adaptation iteration.
 
+### Several chains
+
+`Walnuts.init_chains` starts one chain per column of a matrix, and `Walnuts.run` with a vector
+of generators, one per chain, advances them together with shared parameters:
+
+```julia
+chains = Walnuts.init_chains(alg, ℓ, randn(3, 4))
+chains, trace = Walnuts.run(Xoshiro.(1:4), alg, ℓ, params, chains, 1000)
+```
+
+`trace.positions` is then `d × n × K` for `K` chains, and the other fields gain a trailing
+chain dimension. `Walnuts.chain(chains, k)` is the state of chain `k`. On ordinary arrays the
+chains take turns; under Reactant, with a vector of `ReactantRNG`s, each step of all chains is
+one batched program, so log densities and products with the inverse mass are evaluated for all
+chains at once. A WALNUTS or MAMS step's own loops run once per chain within that program.
+
 ## Defaults and options
 
 The defaults are the settings that did best on posteriordb posteriors with reference draws:

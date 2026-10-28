@@ -1,0 +1,140 @@
+"""
+    Chains(state)
+
+`K` chains of one sampler held as a single state of its type, whose arrays have a trailing
+chain dimension: a position vector of each chain becomes a `d × K` matrix, and a number of
+each chain (such as the log density) a vector of length `K`. Make one with
+[`Walnuts.init_chains`](@ref) and advance it with [`Walnuts.run`](@ref) and a vector of random
+number generators, one per chain. [`Walnuts.chain`](@ref) extracts one chain's state.
+"""
+struct Chains{S}
+    state::S
+end
+
+Base.copy(chains::Chains) = Chains(copy(chains.state))
+
+num_chains(chains::Chains) = size(chains.state.θ, 2)
+
+"""
+    Walnuts.init_chains(alg, ℓ, Θ; rngs)
+
+[`Chains`](@ref) started at the columns of `Θ`, one chain per column, each from
+[`Walnuts.init`](@ref) with its generator in `rngs` (which [`WALNUTS`](@ref) does not use).
+"""
+function init_chains(alg, ℓ, Θ; rngs = nothing)
+    states = map(k -> init_chain(alg, ℓ, Θ[:, k], rngs, k), axes(Θ, 2))
+    return Chains(stack_chains(states))
+end
+
+init_chain(alg::WALNUTS, ℓ, θ, rngs, k) = init(alg, ℓ, θ)
+init_chain(alg, ℓ, θ, rngs, k) = init(alg, ℓ, θ; rng = rngs[k])
+
+"""
+    Walnuts.chain(chains::Chains, k)
+
+The state of chain `k`.
+"""
+chain(chains::Chains, k) = unstack_chain(chains.state, k)
+
+"""
+    Walnuts.step(rngs, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, chains::Chains)
+
+One [`Walnuts.step`](@ref) of each chain in `chains`, chain `k` drawing from `rngs[k]`, with
+the shared parameters `params`. Returns `(chains′, info)`, where each field of `info` holds the
+chains' values of that field of a single chain's `info`, as a vector. Under Reactant, the
+chains step together in one batched program.
+"""
+function step(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains)
+    length(rngs) == num_chains(chains) || throw(
+        DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
+    )
+    state, info = step_chains(rngs, alg, ℓ, params, chains.state)
+    return Chains(state), info
+end
+
+"""
+    Walnuts.draws_per_step(alg)
+
+Upper bounds on the random values one [`Walnuts.step`](@ref) of `alg` draws, as
+`(momenta, directions, uniforms)`: momentum vectors, trajectory directions and uniform numbers.
+"""
+draws_per_step(alg::MCLMC) = (2, 0, 0)
+draws_per_step(alg::MAMS) = (alg.thin, 0, 2 * alg.thin)
+draws_per_step(alg::WALNUTS) = (1, alg.max_depth, 2^(alg.max_depth + 1) + alg.max_depth)
+
+function step_chains(rngs, alg, ℓ, params, state)
+    steps = map(eachindex(rngs), axes(state.θ, 2)) do i, k
+        step(rngs[i], alg, ℓ, params, unstack_chain(state, k))
+    end
+    return stack_chains(first.(steps)), stack_chains(last.(steps))
+end
+
+"""
+    Walnuts.run(rngs, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, chains::Chains, n)
+
+`n` calls of the [`Walnuts.step`](@ref) of `chains` in one loop, which is one compiled program
+under Reactant. Returns `(chains′, trace)`, where each field of `trace` is that of a single
+chain's [`Walnuts.run`](@ref) with a trailing chain dimension: `trace.positions` is
+`d × n × K` and `trace.logp` is `n × K`.
+"""
+function run(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n::Integer)
+    length(rngs) == num_chains(chains) || throw(
+        DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
+    )
+    θ = chains.state.θ
+    template = sampler_trace(alg, θ[:, begin], n)
+    trace = rebuild_from(template, map(x -> similar(x, (axes(x)..., axes(θ, 2))), leaves(template)))
+    state = copy(chains.state)
+    i = traced(0)
+    @trace track_numbers = false while i < n
+        i += 1
+        state, info = step_chains(rngs, alg, ℓ, params, state)
+        record_chains!(trace, i, state, info)
+    end
+    return Chains(state), trace
+end
+
+function record_chains!(trace, i, state, info)
+    record_step!(trace.positions, i, state.θ)
+    record_step!(trace.logp, i, state.logp)
+    for name in keys(info)
+        record_step!(getfield(trace, name), i, getfield(info, name))
+    end
+    return trace
+end
+
+# Write the chains' values `x` at step `i` of `steps`, whose last two dimensions are the
+# steps and the chains.
+record_step!(steps, i, x) = steps[ntuple(_ -> Colon(), ndims(steps) - 2)..., i, :] = x
+
+# A value's array and number leaves, in order, and its skeleton: the same structure with
+# each leaf replaced by `Leaf()`. Chains stack and batch values leaf by leaf.
+struct Leaf end
+
+fields(x) = ntuple(i -> getfield(x, i), fieldcount(typeof(x)))
+
+leaves(x::Union{AbstractArray, Number}) = (x,)
+leaves(x) = leaves_of(fields(x))
+leaves_of(t::Tuple) = isempty(t) ? () : (leaves(first(t))..., leaves_of(Base.tail(t))...)
+
+skeleton(x::Union{AbstractArray, Number}) = Leaf()
+skeleton(x::Tuple) = map(skeleton, x)
+skeleton(x::NamedTuple{K}) where {K} = NamedTuple{K}(map(skeleton, values(x)))
+skeleton(x) = (typeof(x).name.wrapper, map(skeleton, fields(x)))
+
+rebuild(::Leaf, leaves) = popfirst!(leaves)
+rebuild(t::Tuple{UnionAll, Tuple}, leaves) = t[1](map(f -> rebuild(f, leaves), t[2])...)
+rebuild(t::Tuple, leaves) = map(f -> rebuild(f, leaves), t)
+rebuild(t::NamedTuple{K}, leaves) where {K} = NamedTuple{K}(map(f -> rebuild(f, leaves), values(t)))
+
+# Rebuild the structure `template` from `new_leaves`, in the order of `leaves(template)`.
+rebuild_from(template, new_leaves) = rebuild(skeleton(template), Iterators.Stateful(new_leaves))
+
+# The values of `xs`, one per chain, stacked leaf by leaf along a new trailing dimension.
+stack_chains(xs) =
+    rebuild_from(first(xs), map(stack, zip(map(leaves, xs)...)))
+
+# Chain `k` of a stacked value: a number from a vector leaf, a slice of the others.
+unstack_chain(x, k) = rebuild_from(
+    x, map(l -> ndims(l) == 1 ? l[k] : copy(selectdim(l, ndims(l), k)), leaves(x))
+)
