@@ -22,12 +22,14 @@ num_chains(chains::Chains) = size(chains.state.θ, 2)
 [`Walnuts.init`](@ref) with its generator in `rngs` (which [`WALNUTS`](@ref) does not use).
 """
 function init_chains(alg, ℓ, Θ; rngs = nothing)
-    states = map(k -> init_chain(alg, ℓ, Θ[:, k], rngs, k), axes(Θ, 2))
+    columns = axes(Θ, 2)
+    # `ntuple` keeps the chain index a plain integer under Reactant, which traces `map`.
+    states = ntuple(j -> init_chain(alg, ℓ, Θ[:, columns[j]], rngs, j), length(columns))
     return Chains(stack_chains(states))
 end
 
-init_chain(alg::WALNUTS, ℓ, θ, rngs, k) = init(alg, ℓ, θ)
-init_chain(alg, ℓ, θ, rngs, k) = init(alg, ℓ, θ; rng = rngs[k])
+init_chain(alg::WALNUTS, ℓ, θ, rngs, j) = init(alg, ℓ, θ)
+init_chain(alg, ℓ, θ, rngs, j) = init(alg, ℓ, θ; rng = rngs[firstindex(rngs) + j - 1])
 
 """
     Walnuts.chain(chains::Chains, k)

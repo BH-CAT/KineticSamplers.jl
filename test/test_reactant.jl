@@ -540,8 +540,13 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             @test Array(sources[k].used) == expected[k].used
         end
 
+        start(rngs, Θ) = Walnuts.init_chains(alg, ℓ, Θ; rngs)
+        Θ = randn(Xoshiro(1), d, K)
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
-        args = (rngs, traced(params), traced(chains))
+        compiled_chains = (@compile start(rngs, Reactant.to_rarray(Θ)))(rngs, Reactant.to_rarray(Θ))
+        @test Array(compiled_chains.state.θ) == Θ
+        @test Array(compiled_chains.state.logp) ≈ chains.state.logp rtol = 1.0e-12
+        args = (rngs, traced(params), compiled_chains)
         _, trace = (@compile sample(args...))(args...)
         positions = Array(trace.positions)
         @test allunique(positions[:, end, k] for k in 1:K)
