@@ -14,6 +14,8 @@ makedocs(;
     ),
     pages = [
         "Home" => "index.md",
+        "Pooled adaptation" => "pooled.md",
+        "Stiff modes in MCLMC" => "stiff_modes.md",
         "Step halving in MCLMC" => "halving.md",
     ],
 )

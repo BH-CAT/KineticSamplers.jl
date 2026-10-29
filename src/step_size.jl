@@ -46,8 +46,16 @@ averaged(rule, state, x) = x
 
 The adapter after one step of its rule with acceptance statistic `α`.
 """
-function update(adapter::StepSizeAdapter, α)
-    gradient = fill!(similar(adapter.log_step_size), adapter.target_accept - α)
+update(adapter::StepSizeAdapter, α) = descend(adapter, adapter.target_accept - α)
+
+"""
+    descend(adapter::StepSizeAdapter, gradient)
+
+The adapter after one step of its rule with `gradient`, the gradient of the log step size: a
+positive one shrinks the step size.
+"""
+function descend(adapter::StepSizeAdapter, gradient)
+    gradient = fill!(similar(adapter.log_step_size), gradient)
     state, Δ = Optimisers.apply!(
         adapter.rule, copy_state(adapter.state), adapter.log_step_size, gradient
     )
@@ -91,11 +99,11 @@ end
 averaged(rule::Decayed, (inner, _), x) = averaged(rule.rule, inner, x)
 
 """
-    DualAveraging(; gamma=0.05, t0=10, kappa=0.75)
+    DualAveraging(; gamma=0.05, t0=10, kappa=0.75, shift=log(10))
 
 Nesterov's dual averaging as in Stan, as an Optimisers.jl rule: at step `t` the parameter
 moves to `μ - sqrt(t) / gamma * H̄ₜ`, where `H̄ₜ` is the running mean of the gradients with
-`t0` pseudo-observations at zero and `μ` is the initial parameter plus `log(10)`. The state
+`t0` pseudo-observations at zero and `μ` is the initial parameter plus `shift`. The state
 keeps the average of these iterates with weights `t^-kappa`, which
 [`adapted_step_size`](@ref) returns for the step size.
 """
@@ -103,14 +111,15 @@ struct DualAveraging{T} <: Optimisers.AbstractRule
     gamma::T
     t0::T
     kappa::T
+    shift::T
 end
 
-DualAveraging(; gamma = 0.05, t0 = 10.0, kappa = 0.75) =
-    DualAveraging(promote(float(gamma), float(t0), float(kappa))...)
+DualAveraging(; gamma = 0.05, t0 = 10.0, kappa = 0.75, shift = log(10.0)) =
+    DualAveraging(promote(float(gamma), float(t0), float(kappa), float(shift))...)
 
-function Optimisers.init(::DualAveraging, x)
+function Optimisers.init(rule::DualAveraging, x)
     T = eltype(x)
-    return (; hbar = zero(x), t = zero(T), mu = x .+ log(T(10)), mean = copy(x))
+    return (; hbar = zero(x), t = zero(T), mu = x .+ T(rule.shift), mean = copy(x))
 end
 
 function Optimisers.apply!(rule::DualAveraging, state, x, dx)

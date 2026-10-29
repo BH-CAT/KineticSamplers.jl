@@ -1,0 +1,100 @@
+```@meta
+CurrentModule = Walnuts
+```
+
+# Stiff modes in MCLMC
+
+A stiff direction is one where the target's curvature, in the coordinates whitened by the
+inverse mass, is far above that of the bulk. This page explains why stiff directions bias
+[`MCLMC`](@ref) at step sizes that the energy-error statistic accepts, and what limits the step
+size along them. Claims are labeled as on the page on step halving: **Proven**, **Measured**
+(by simulation with Walnuts), or **Heuristic**.
+
+## The step along one mode
+
+Take a Gaussian target whose whitened Hessian has eigenvalue ``\lambda`` along a direction. In
+MCLMC the velocity has unit norm in ``d`` dimensions, so along one direction it is of order
+``1/\sqrt d``, and a step of size ``h`` advances the mode by a phase of about
+
+```math
+x = h \sqrt{\lambda} / \sqrt d .
+```
+
+**Claim 1 (Heuristic).** The bias of MCLMC along a mode depends on ``h`` and ``\lambda`` through
+``x`` alone.
+
+## The variance of one mode
+
+On a harmonic mode the integrator's one-step map is linear: ``q' = A q + B p``, with
+``p' = C q + D p``. If the velocity along the mode were redrawn from its stationary
+distribution before every step, the stationary variance of ``q`` would be the fixed point of
+``v = A^2 v + B^2``.
+
+**Claim 2 (Proven).** With a full velocity refresh before every step, the stationary variance
+of the mode, relative to the target's, is ``B^2 / (1 - A^2)``, for ``|A| < 1``.
+
+For leapfrog, ``A = 1 - x^2/2`` and ``B = x``, so the factor is ``1/(1 - x^2/4)``. It grows
+without bound as ``x \to 2``, the stability limit. For McLachlan's minimal-norm scheme, with
+coefficient ``b = 0.19318``, ``A`` and ``B`` come from the product of its five substeps:
+
+| ``x`` | leapfrog | McLachlan |
+|---|---|---|
+| 0.2 | 1.010 | 1.0001 |
+| 0.3 | 1.023 | 1.0002 |
+| 0.5 | 1.067 | 1.0003 |
+| 1.0 | 1.333 | 0.996 |
+| 1.2 | 1.563 | 0.989 |
+| 1.5 | 2.286 | 0.965 |
+| 1.8 | 5.26 | 0.906 |
+| 2.0 | unstable | 0.825 |
+| 2.4 | unstable | 0.398 |
+| 2.6 | unstable | unstable |
+
+Leapfrog widens a stiff mode and McLachlan narrows it. A bias of at most 1% needs ``x \le 0.2``
+for leapfrog and ``x \le 1.2`` for McLachlan.
+
+**Claim 3 (Measured).** MCLMC with its partial velocity refresh and no step halving has the
+variance factor of Claim 2. On a Gaussian with ``d = 148459`` and groups of 20 coordinates per
+curvature, McLachlan gave 0.958, 0.826, 0.669 and 0.310 at ``x = `` 1.55, 2.00, 2.22 and 2.44,
+against 0.958, 0.826, 0.658 and 0.310 from Claim 2. Leapfrog gave 1.97 at ``x = 1.42`` and 1.45
+at ``x = 1.13``, against 2.01 and 1.47.
+
+## Why the energy error does not see a stiff mode
+
+The MCLMC step-size adaptation controls the energy error variance per dimension,
+``\mathrm{Var}(\Delta E)/d``.
+
+**Claim 4 (Heuristic).** A stable mode contributes a bounded amount to ``\mathrm{Var}(\Delta E)``,
+so its share of ``\mathrm{Var}(\Delta E)/d`` is of order ``1/d``. A few dozen modes at ``x``
+near the stability limit can bias their own variances by tens of percent while changing
+``\mathrm{Var}(\Delta E)/d`` by much less than its target.
+
+The step size must therefore also satisfy ``h \le x^\star \sqrt d / \sqrt{\lambda_{\max}}``,
+where ``x^\star`` is the largest ``x`` the bias allows and ``\lambda_{\max}`` is the largest
+whitened curvature at the positions the chains visit. Alternatively, the inverse mass can be
+shrunk along the stiff directions so that ``\lambda_{\max}`` falls to ``(x^\star \sqrt d / h)^2``.
+A direction shrunk to that curvature still has a higher frequency than the bulk, so it still
+mixes faster than the bulk does.
+
+## The mean energy error
+
+For a deterministic step map ``\Phi`` with Jacobian ``J``, the MAMS acceptance identity gives
+``-\Delta E = \log \pi(\Phi(z)) - \log \pi(z) + \log|J(z)|`` on the joint space of position and
+velocity.
+
+**Claim 5 (Proven).** For any distribution ``\rho`` of ``z``,
+``E_\rho[\Delta E] = \mathrm{KL}(\Phi_\# \rho \,\|\, \pi) - \mathrm{KL}(\rho \,\|\, \pi)``. If ``\rho``
+is the stationary distribution of a chain that alternates ``\Phi`` with a ``\pi``-invariant
+velocity refresh ``R``, then ``\rho = R_\#(\Phi_\# \rho)``, and the data-processing inequality
+gives ``E_\rho[\Delta E] \ge 0``: the mean energy error is the divergence from ``\pi`` that the
+refresh removes per step.
+
+The mean energy error can be negative only while the chain is not stationary, for example right
+after the inverse mass or the step size changes. It measures the part of the bias that the
+refresh has to undo, not the bias of a stiff mode. For a Gaussian target and a linear step map
+it is zero.
+
+**Claim 6 (Measured).** With step halving, Claim 5 does not hold, because the step map
+depends on the state. On a Gaussian with ``d = 148459``, the mean energy error was
+``-7 \times 10^{-5} \pm 0.026`` without halving and about 1.1 with halving triggered at every
+step, the same at ``d = 594000``.

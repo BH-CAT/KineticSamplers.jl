@@ -20,5 +20,6 @@ include("history_adaptation.jl")
 include("adaptation.jl")
 include("host_adaptation.jl")
 include("isokinetic_adaptation.jl")
+include("pooled_adaptation.jl")
 
 end

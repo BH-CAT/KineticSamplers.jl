@@ -169,6 +169,20 @@ select_chains(mask, a, b) = Walnuts.rebuild_from(
 
 chain_mask(mask, y) = reshape(mask, ntuple(_ -> 1, ndims(y) - 1)..., length(mask))
 
+pick_rows(positions, rows) = positions[rows, :, :]
+
+const ROW_PICKERS = Dict{Any, Any}()
+
+# Rows are picked by a compiled program, compiled once per shape, so that only they reach the
+# host.
+function Walnuts.host_rows(positions::Reactant.ConcreteRArray, rows)
+    traced_rows = Reactant.to_rarray(collect(rows))
+    pick = get!(ROW_PICKERS, (size(positions), length(rows))) do
+        Reactant.@compile pick_rows(positions, traced_rows)
+    end
+    return Array(pick(positions, traced_rows))
+end
+
 # The arrays `xs` stacked along a new trailing dimension.
 stack_traced(xs) = cat((reshape(x, size(x)..., 1) for x in xs)...; dims = ndims(first(xs)) + 1)
 

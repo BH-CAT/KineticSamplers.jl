@@ -606,4 +606,32 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test allunique(positions[:, end, k] for k in 1:K)
         @test all(Array(rngs[k].seed) != UInt64[k, 2k] for k in 1:K)
     end
+
+    @testset "pooled warmup reuses one compiled block run" begin
+        d, K, n = 6, 2, 20
+        ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
+        alg = Walnuts.MCLMC()
+        adapt = Walnuts.PooledAdaptation(8000; block = n, window = 400, window_coordinates = 3)
+        Θ = randn(Xoshiro(1), d, K)
+        rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
+        start(rngs, Θ) = Walnuts.init_chains(alg, ℓ, Θ; rngs)
+        sample(rngs, params, chains) = Walnuts.run(rngs, alg, ℓ, params, chains, n)
+        compiled_start = @compile start(rngs, Reactant.to_rarray(Θ))
+        chains = compiled_start(rngs, Reactant.to_rarray(Θ))
+        params = traced(Walnuts.current_parameters(adapt, Walnuts.init(adapt, alg, Θ)))
+        compiled_sample = @compile sample(rngs, params, chains)
+        phases = Symbol[]
+        block_run(rngs, alg, ℓ, params, chains, len) = compiled_sample(rngs, params, chains)
+        hook(chains, info) = (push!(phases, info.phase); chains)
+        chains, params, history = Walnuts.warmup(
+            rngs, adapt, alg, ℓ, Θ; run = block_run, start = compiled_start, device = traced,
+            between_blocks = hook
+        )
+        @test count(history.refit) == length(adapt.refits)
+        @test count(==(:adaptation), phases) == length(history.step_size)
+        @test count(==(:window), phases) > 0
+        @test isfinite(params.trajectory_length) && params.trajectory_length > 0
+        @test chains.state.θ isa Reactant.ConcreteRArray
+        @test !all(isone, params.inverse_mass.stds)
+    end
 end
