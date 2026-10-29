@@ -501,6 +501,20 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test count("stablehlo.cosine", hlo) == 3 * Walnuts.gradients_per_step(alg)
     end
 
+    @testset "MAMS chains integrate in one loop with batched gradients" begin
+        d, K = 10, 3
+        ℓ = EnzymeTarget(tagged_logp, d)
+        alg = Walnuts.MAMS()
+        params = Walnuts.IsokineticParameters(0.4, 1.5, ones(d))
+        chains = Walnuts.init_chains(alg, ℓ, randn(Xoshiro(1), d, K); rngs = Xoshiro.(1:K))
+        rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
+        sample(rngs, params, chains) = Walnuts.run(rngs, alg, ℓ, params, chains, 5)
+        hlo = string(@code_hlo sample(rngs, traced(params), traced(chains)))
+        # The run and the trajectories, with one gradient of all chains.
+        @test count("stablehlo.while", hlo) == 2
+        @test count("stablehlo.cosine", hlo) == Walnuts.gradients_per_step(alg)
+    end
+
     @testset "ReactantRNG run samples a standard normal" begin
         d = 10
         ℓ = EnzymeTarget(gaussian_logp(ones(d)), d)
@@ -527,6 +541,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
                 "MCLMC, halving, low rank",
                 Walnuts.MCLMC(; max_error = 1.0e-4, max_step_halvings = 3), :low_rank,
             ),
+            ("MAMS, low rank", Walnuts.MAMS(), :low_rank),
             ("MAMS, thin = 2", Walnuts.MAMS(; thin = 2), :diagonal),
             ("WALNUTS", WALNUTS(; max_depth = 5), :walnuts),
         ]
@@ -563,6 +578,14 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             if alg isa Walnuts.MCLMC
                 @test Array(trace.step_halvings)[:, k] == expected[k].trace.step_halvings
             end
+            if alg isa Walnuts.MAMS
+                @test Array(trace.num_steps)[:, k] == expected[k].trace.num_steps
+                @test Array(trace.accepted)[:, k] == expected[k].trace.accepted
+            end
+        end
+        if alg isa Walnuts.MAMS
+            num_steps = reduce(hcat, (expected[k].trace.num_steps for k in 1:K))
+            @test any(row -> !allequal(row), eachrow(num_steps))
         end
         if alg isa Walnuts.MCLMC && alg.max_step_halvings > 0
             halvings = reduce(hcat, (expected[k].trace.step_halvings for k in 1:K))

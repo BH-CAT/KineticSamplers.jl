@@ -312,21 +312,36 @@ function step(rng, alg::MAMS, ℓ, params::IsokineticParameters, state::Isokinet
 end
 
 function transition(rng, alg::MAMS, ℓ, params::IsokineticParameters, state::IsokineticState)
+    proposal, n = start_transition(rng, alg, params, state)
+    kinetic_change = traced(zero(state.logp))
+    g = whitened(params.inverse_mass, proposal.grad)
+    i = traced(0)
+    @trace track_numbers = false while i < n
+        proposal, k, g = isokinetic_step(
+            alg, ℓ, params.inverse_mass, proposal, params.step_size, g
+        )
+        kinetic_change += k
+        i += 1
+    end
+    return finish_transition(rng, alg, state, proposal, kinetic_change, n)
+end
+
+# The start of a proposal from `state`, a copy with a new velocity, and its number of
+# integrator steps.
+function start_transition(rng, alg::MAMS, params, state)
     h, inv_mass = params.step_size, params.inverse_mass
     check_axes(state, inv_mass)
     T = typeof(state.logp)
     u0 = unit_vector(draw_momentum(rng, state.θ))
     scale = num_steps_scale(params.trajectory_length / h)
     n = max(unsafe_trunc(Int, ceil(draw_uniform(rng, T) * scale)), 1)
-    proposal = IsokineticState(copy(state.θ), u0, copy(state.logp), copy(state.grad))
-    kinetic_change = traced(zero(T))
-    g = whitened(inv_mass, proposal.grad)
-    i = traced(0)
-    @trace track_numbers = false while i < n
-        proposal, k, g = isokinetic_step(alg, ℓ, inv_mass, proposal, h, g)
-        kinetic_change += k
-        i += 1
-    end
+    return IsokineticState(copy(state.θ), u0, copy(state.logp), copy(state.grad)), n
+end
+
+# The accept/reject of `proposal`, reached from `state` in `n` integrator steps that changed
+# the kinetic energy by `kinetic_change`. Returns the new state and the transition's info.
+function finish_transition(rng, alg::MAMS, state, proposal, kinetic_change, n)
+    T = typeof(state.logp)
     raw_error = kinetic_change - (proposal.logp - state.logp)
     energy_error = ifelse(isnan(raw_error), oftype(raw_error, Inf), raw_error)
     accept_prob = min(one(T), exp(-energy_error))

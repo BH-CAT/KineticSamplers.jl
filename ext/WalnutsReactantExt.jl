@@ -160,6 +160,69 @@ function halving_chains(alg, ℓ, params, start, g, taken)
     return taken
 end
 
+# MAMS: the starts and the accept/rejects of the transitions are batched over the chains, and
+# the trajectories are one loop over all chains, which `Ops.batch` would split into a loop per
+# chain. The info sums or averages over the transitions as `Walnuts.step` does.
+function step_scripted(draws, alg::Walnuts.MAMS, ℓ, params, state, carry)
+    state, info, used = transition_chains(draws, alg, ℓ, params, state)
+    alg.thin == 1 && return state, info, carry, used
+    num_steps, num_grads, accepted = info.num_steps, info.num_grads, info.accepted
+    energy_total, accept_total = info.energy_error, info.accept_prob
+    i = Walnuts.traced(1)
+    @trace track_numbers = false while i < alg.thin
+        state, next, used = transition_chains(merge(draws, (; used)), alg, ℓ, params, state)
+        num_steps = num_steps .+ next.num_steps
+        num_grads = num_grads .+ next.num_grads
+        energy_total = energy_total .+ next.energy_error
+        accept_total = accept_total .+ next.accept_prob
+        accepted = accepted .| next.accepted
+        i += 1
+    end
+    info = (;
+        num_steps, num_grads, energy_error = energy_total ./ alg.thin,
+        accept_prob = accept_total ./ alg.thin, accepted,
+    )
+    return state, info, carry, used
+end
+
+# One MAMS transition of each chain. Returns the states, the info and the draws each chain used.
+function transition_chains(draws, alg, ℓ, params, state)
+    K = size(state.θ, 2)
+    start_chain(shared, fields, from) = let source = Walnuts.ScriptedDraws(fields...)
+        start, steps = Walnuts.start_transition(source, alg, shared, from)
+        (start, Walnuts.whitened(shared.inverse_mass, start.grad), steps, source.used)
+    end
+    proposal, g, n, used = batch_chains(start_chain, K, params, draws, state)
+    proposal, kinetic_change = trajectory_chains(alg, ℓ, params, proposal, g, n)
+    finish_chain(shared, fields, from, to, change, steps) =
+        let source = Walnuts.ScriptedDraws(fields...)
+            next, chain_info = Walnuts.finish_transition(source, alg, from, to, change, steps)
+            (next, map(to_traced, chain_info), source.used)
+        end
+    draws = merge(draws, (; used))
+    return batch_chains(finish_chain, K, params, draws, state, proposal, kinetic_change, n)
+end
+
+# `n[k]` integrator steps of chain `k` from `proposal` (stacked), whose whitened gradient is
+# `g`, as one loop over all chains that runs until the longest trajectory ends; a chain keeps
+# its state once it has taken its steps. Returns the end states and their kinetic energy
+# changes.
+function trajectory_chains(alg, ℓ, params, proposal, g, n)
+    K = size(proposal.θ, 2)
+    integrate(shared, from, from_g) =
+        Walnuts.isokinetic_step(alg, ℓ, shared.inverse_mass, from, shared.step_size, from_g)
+    kinetic_change = zero(proposal.logp)
+    i = Walnuts.traced(0)
+    @trace track_numbers = false while any(i .< n)
+        moved, k, g_moved = batch_chains(integrate, K, params, proposal, g)
+        proposal, kinetic_change, g = select_chains(
+            i .< n, (moved, kinetic_change .+ k, g_moved), (proposal, kinetic_change, g)
+        )
+        i += 1
+    end
+    return proposal, kinetic_change
+end
+
 # `a` where `mask` holds for the chain and `b` elsewhere, leaf by leaf; a number leaf of `a` is
 # the same for every chain.
 select_chains(mask, a, b) = Walnuts.rebuild_from(
