@@ -487,6 +487,20 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test count("stablehlo.cosine", hlo) == 1
     end
 
+    @testset "MCLMC chains halve in one loop with batched gradients" begin
+        d, K = 10, 3
+        ℓ = EnzymeTarget(tagged_logp, d)
+        alg = Walnuts.MCLMC(; max_step_halvings = 3)
+        params = Walnuts.IsokineticParameters(0.4, 1.5, ones(d))
+        chains = Walnuts.init_chains(alg, ℓ, randn(Xoshiro(1), d, K); rngs = Xoshiro.(1:K))
+        rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
+        sample(rngs, params, chains) = Walnuts.run(rngs, alg, ℓ, params, chains, 5)
+        hlo = string(@code_hlo sample(rngs, traced(params), traced(chains)))
+        # The run, the halvings and the steps of one halving, each with one gradient of all chains.
+        @test count("stablehlo.while", hlo) == 3
+        @test count("stablehlo.cosine", hlo) == 3 * Walnuts.gradients_per_step(alg)
+    end
+
     @testset "ReactantRNG run samples a standard normal" begin
         d = 10
         ℓ = EnzymeTarget(gaussian_logp(ones(d)), d)
@@ -511,7 +525,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             ("MCLMC, low rank", Walnuts.MCLMC(), :low_rank),
             (
                 "MCLMC, halving, low rank",
-                Walnuts.MCLMC(; max_error = 5.0e-4, max_step_halvings = 3), :low_rank,
+                Walnuts.MCLMC(; max_error = 1.0e-4, max_step_halvings = 3), :low_rank,
             ),
             ("MAMS, thin = 2", Walnuts.MAMS(; thin = 2), :diagonal),
             ("WALNUTS", WALNUTS(; max_depth = 5), :walnuts),
@@ -551,7 +565,9 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             end
         end
         if alg isa Walnuts.MCLMC && alg.max_step_halvings > 0
-            @test any(k -> any(>(0), expected[k].trace.step_halvings), 1:K)
+            halvings = reduce(hcat, (expected[k].trace.step_halvings for k in 1:K))
+            @test any(>(1), halvings)
+            @test any(row -> !allequal(row), eachrow(halvings))
         end
 
         start(rngs, Θ) = Walnuts.init_chains(alg, ℓ, Θ; rngs)

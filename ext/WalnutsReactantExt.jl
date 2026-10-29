@@ -1,6 +1,6 @@
 module WalnutsReactantExt
 
-using Reactant: Reactant, ReactantRNG, TracedRArray, TracedRNumber, @allowscalar
+using Reactant: Reactant, ReactantRNG, TracedRArray, TracedRNumber, @allowscalar, @trace
 using Walnuts: Walnuts
 
 # Reactant's bit generator has no 1-bit type, so take the direction from the top bit of a UInt32.
@@ -90,7 +90,10 @@ const DRAW_FIELDS = (:normals, :directions, :uniforms, :used)
 # One step of each chain, chain `k` reading its draws from the last dimension of the fields
 # of `draws`, which are those of a `ScriptedDraws`. Returns the state, info and carry, and the
 # draws each chain used.
-function step_scripted(draws, alg, ℓ, params, state, carry)
+step_scripted(draws, alg, ℓ, params, state, carry) =
+    step_each_chain(draws, alg, ℓ, params, state, carry)
+
+function step_each_chain(draws, alg, ℓ, params, state, carry)
     # The names here differ from the enclosing function's locals, which the closure would
     # otherwise capture: `Ops.batch` would find the traced values assigned to them.
     step_chain(shared, fields, start, start_carry) = let source = Walnuts.ScriptedDraws(fields...)
@@ -101,6 +104,69 @@ function step_scripted(draws, alg, ℓ, params, state, carry)
     end
     return batch_chains(step_chain, size(state.θ, 2), params, draws, state, carry)
 end
+
+# MCLMC with step halving: the plain steps and the refreshes are batched over the chains, and
+# the halving is one loop over all chains, which `Ops.batch` would split into a loop per chain.
+function step_scripted(draws, alg::Walnuts.MCLMC, ℓ, params, state, carry)
+    alg.max_step_halvings == 0 && return step_each_chain(draws, alg, ℓ, params, state, carry)
+    K = size(state.θ, 2)
+    first_chain(shared, fields, start_state, g) = let source = Walnuts.ScriptedDraws(fields...)
+        (Walnuts.first_step(source, alg, ℓ, shared, start_state, g)..., source.used)
+    end
+    start, taken, used = batch_chains(first_chain, K, params, draws, state, carry)
+    taken = halving_chains(alg, ℓ, params, start, carry, taken)
+    finish_chain(shared, fields, last_state, g, step_taken) =
+        let source = Walnuts.ScriptedDraws(fields...)
+            next, chain_info, next_carry = Walnuts.finish_step(
+                source, alg, shared, last_state, g, step_taken
+            )
+            (next, map(to_traced, chain_info), next_carry, source.used)
+        end
+    draws = merge(draws, (; used))
+    return batch_chains(finish_chain, K, params, draws, state, carry, taken)
+end
+
+# `Walnuts.halving_step` of each chain's step `taken` (stacked), as one loop over all chains
+# that runs while any of them needs halving. Every chain still halving has halved the same
+# number of times, so each pass takes the same number of steps for all chains and keeps the
+# results only for those chains.
+function halving_chains(alg, ℓ, params, start, g, taken)
+    K = size(start.θ, 2)
+    d = size(start.θ, 1)
+    integrate(shared, from, from_g) =
+        Walnuts.isokinetic_step(alg, ℓ, shared.inverse_mass, from, shared.step, from_g)
+    halving = Walnuts.needs_halving.(Ref(alg), taken.step_halvings, taken.energy_error, d)
+    step_halvings = Walnuts.traced(0)
+    num_micro_steps = Walnuts.traced(1)
+    @trace track_numbers = false while any(halving)
+        step_halvings += 1
+        num_micro_steps *= 2
+        shared = (; params.inverse_mass, step = params.step_size / num_micro_steps)
+        moved, kinetic_change, g_moved = batch_chains(integrate, K, shared, start, g)
+        i = Walnuts.traced(1)
+        @trace track_numbers = false while i < num_micro_steps
+            moved, more_change, g_moved = batch_chains(integrate, K, shared, moved, g_moved)
+            kinetic_change = kinetic_change .+ more_change
+            i += 1
+        end
+        redone = (;
+            moved, energy_error = kinetic_change .- (moved.logp .- start.logp), g_moved,
+            step_halvings, num_steps = taken.num_steps .+ num_micro_steps,
+        )
+        taken = select_chains(halving, redone, taken)
+        halving = halving .&
+            Walnuts.needs_halving.(Ref(alg), taken.step_halvings, taken.energy_error, d)
+    end
+    return taken
+end
+
+# `a` where `mask` holds for the chain and `b` elsewhere, leaf by leaf; a number leaf of `a` is
+# the same for every chain.
+select_chains(mask, a, b) = Walnuts.rebuild_from(
+    b, map((x, y) -> ifelse.(chain_mask(mask, y), x, y), Walnuts.leaves(a), Walnuts.leaves(b))
+)
+
+chain_mask(mask, y) = reshape(mask, ntuple(_ -> 1, ndims(y) - 1)..., length(mask))
 
 # The arrays `xs` stacked along a new trailing dimension.
 stack_traced(xs) = cat((reshape(x, size(x)..., 1) for x in xs)...; dims = ndims(first(xs)) + 1)

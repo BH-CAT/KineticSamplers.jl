@@ -369,13 +369,54 @@ end
 
 # A step from `state` with its whitened gradient `g`; also returns that of the new state.
 function carried_step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::IsokineticState, g)
+    start, taken = first_step(rng, alg, ℓ, params, state, g)
+    taken = halving_step(alg, ℓ, params, start, g, taken)
+    return finish_step(rng, alg, params, state, g, taken)
+end
+
+# The velocity refresh and one integrator step of time `h` from `state`. Returns the refreshed
+# start and the step taken: its end state, energy error, end whitened gradient, number of
+# halvings and number of integrator steps.
+function first_step(rng, alg::MCLMC, ℓ, params, state, g)
     h, L, inv_mass = params.step_size, params.trajectory_length, params.inverse_mass
     check_axes(state, inv_mass)
     u = partial_refresh(rng, state.u, h / 2, L)
     start = IsokineticState(state.θ, u, state.logp, state.grad)
-    moved, energy_error, g_moved, step_halvings, num_steps = halving_step(
-        alg, ℓ, inv_mass, start, h, g
-    )
+    moved, kinetic_change, g_moved = isokinetic_step(alg, ℓ, inv_mass, start, h, g)
+    energy_error = kinetic_change - (moved.logp - start.logp)
+    taken = (; moved, energy_error, g_moved, step_halvings = traced(0), num_steps = traced(1))
+    return start, taken
+end
+
+needs_halving(alg::MCLMC, step_halvings, energy_error, d) =
+    (step_halvings < alg.max_step_halvings) & !(abs(energy_error) <= alg.max_error * sqrt(d))
+
+# The step `taken` from `start`, redone as `2^k` steps for the smallest `k` up to
+# `alg.max_step_halvings` that meets `alg.max_error`.
+function halving_step(alg::MCLMC, ℓ, params, start, g, taken)
+    alg.max_step_halvings == 0 && return taken
+    h, inv_mass = params.step_size, params.inverse_mass
+    num_micro_steps = traced(1)
+    @trace track_numbers = false while needs_halving(
+            alg, taken.step_halvings, taken.energy_error, length(start.θ)
+        )
+        num_micro_steps *= 2
+        moved, energy_error, g_moved = micro_steps(
+            alg, ℓ, inv_mass, start, h / num_micro_steps, g, num_micro_steps
+        )
+        taken = (;
+            moved, energy_error, g_moved, step_halvings = taken.step_halvings + 1,
+            num_steps = taken.num_steps + num_micro_steps,
+        )
+    end
+    return taken
+end
+
+# The second velocity refresh after the step `taken` from `state`, or a new velocity if the
+# step diverged. Returns the new state, the step's info and the new whitened gradient.
+function finish_step(rng, alg::MCLMC, params, state, g, taken)
+    h, L = params.step_size, params.trajectory_length
+    (; moved, energy_error, g_moved, step_halvings) = taken
     noise = draw_momentum(rng, moved.u)
     diverged = !(abs(energy_error) <= alg.divergence_threshold * sqrt(length(state.θ)))
     # A diverged step must not keep its velocity: a slowly refreshed one would repeat it.
@@ -383,32 +424,9 @@ function carried_step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state:
         diverged, IsokineticState(state.θ, unit_vector(noise), state.logp, state.grad),
         IsokineticState(moved.θ, refreshed(moved.u, noise, h / 2, L), moved.logp, moved.grad)
     )
-    num_grads = gradients_per_step(alg) * num_steps
+    num_grads = gradients_per_step(alg) * taken.num_steps
     info = (; num_grads, energy_error, step_halvings, diverged)
     return new_state, info, select(diverged, g, g_moved)
-end
-
-# The step of time `h` from `start`, redone as `2^k` steps for the smallest `k` up to
-# `alg.max_step_halvings` that meets `alg.max_error`. Returns the end state, its energy error
-# and whitened gradient, `k`, and the number of integrator steps taken in all.
-function halving_step(alg::MCLMC, ℓ, inv_mass, start, h, g)
-    moved, kinetic_change, g_moved = isokinetic_step(alg, ℓ, inv_mass, start, h, g)
-    energy_error = kinetic_change - (moved.logp - start.logp)
-    alg.max_step_halvings == 0 && return moved, energy_error, g_moved, 0, 1
-    max_error = alg.max_error * sqrt(length(start.θ))
-    step_halvings = traced(0)
-    num_micro_steps = traced(1)
-    num_steps = traced(1)
-    @trace track_numbers = false while (step_halvings < alg.max_step_halvings) &
-            !(abs(energy_error) <= max_error)
-        step_halvings += 1
-        num_micro_steps *= 2
-        moved, energy_error, g_moved = micro_steps(
-            alg, ℓ, inv_mass, start, h / num_micro_steps, g, num_micro_steps
-        )
-        num_steps += num_micro_steps
-    end
-    return moved, energy_error, g_moved, step_halvings, num_steps
 end
 
 # `n` integrator steps of size `step` from `start`. Returns the end state, the energy error
