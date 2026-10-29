@@ -496,9 +496,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
         sample(rngs, params, chains) = Walnuts.run(rngs, alg, ℓ, params, chains, 5)
         hlo = string(@code_hlo sample(rngs, traced(params), traced(chains)))
-        # The run, the halvings and the steps of one halving, each with one gradient of all chains.
-        @test count("stablehlo.while", hlo) == 3
-        @test count("stablehlo.cosine", hlo) == 3 * Walnuts.gradients_per_step(alg)
+        # The run and the halving steps; the first step and a halving step each have one
+        # gradient of all chains.
+        @test count("stablehlo.while", hlo) == 2
+        @test count("stablehlo.cosine", hlo) == 2 * Walnuts.gradients_per_step(alg)
     end
 
     @testset "MAMS chains integrate in one loop with batched gradients" begin

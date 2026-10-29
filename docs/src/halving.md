@@ -42,7 +42,7 @@ Each result is a numbered claim with its assumptions and one of four labels:
 
 ## Setting and notation
 
-The sampler is the one in `src/isokinetic.jl` (`first_step`, `halving_step` and `finish_step`).
+The sampler is the one in `src/isokinetic.jl` (`start_step`, `advance_step` and `finish_step`).
 
 - ``z = (x, u) \in \mathbb R^d \times S^{d-1}``. The target is
   ``\mu(dx\,du) \propto e^{-S(x)}\,dx\,\sigma(du)``, with ``\sigma`` uniform on the sphere.

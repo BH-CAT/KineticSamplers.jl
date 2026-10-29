@@ -38,17 +38,28 @@ function batch_chains(f, K, shared, stacked...)
     ]
     shared_template = Walnuts.skeleton(shared)
     template = Walnuts.skeleton(stacked)
-    # The result's skeleton, which holds no traced values: `Ops.batch` scans this closure for
-    # captured traced values after tracing it.
+    # The result's skeleton and the output each of its leaves is, which hold no traced values:
+    # `Ops.batch` scans this closure for captured traced values after tracing it. A value in
+    # several leaves is one output, as `Ops.batch` returns it only once.
     result = Ref{Any}()
     outputs = Reactant.Ops.batch(inputs, [K]) do args...
         values = Iterators.Stateful(map(per_chain, args))
         own_shared = Walnuts.rebuild(shared_template, values)
         value = f(own_shared, Walnuts.rebuild(template, values)...)
-        result[] = Walnuts.skeleton(value)
-        return Walnuts.leaves(value)
+        value_leaves = Walnuts.leaves(value)
+        firsts = map(x -> findfirst(y -> y === x, value_leaves), value_leaves)
+        kept = unique(firsts)
+        result[] = (Walnuts.skeleton(value), map(k -> findfirst(==(k), kept), firsts))
+        return map(k -> value_leaves[k], Tuple(kept))
     end
-    return Walnuts.rebuild(result[], Iterators.Stateful(chain_last(x) for x in outputs))
+    value_skeleton, positions = result[]
+    # Leaves that share an output get copies: a traced loop rejects aliased variables.
+    batched = map(k -> chain_last(outputs[k]), positions)
+    distinct = ntuple(
+        i -> any(j -> positions[j] == positions[i], 1:(i - 1)) ? copy(batched[i]) : batched[i],
+        length(batched)
+    )
+    return Walnuts.rebuild(value_skeleton, Iterators.Stateful(distinct))
 end
 
 # Each chain's random values for one step are drawn outside the batched program, from the
@@ -105,123 +116,50 @@ function step_each_chain(draws, alg, ℓ, params, state, carry)
     return batch_chains(step_chain, size(state.θ, 2), params, draws, state, carry)
 end
 
-# MCLMC with step halving: the plain steps and the refreshes are batched over the chains, and
-# the halving is one loop over all chains, which `Ops.batch` would split into a loop per chain.
-function step_scripted(draws, alg::Walnuts.MCLMC, ℓ, params, state, carry)
-    alg.max_step_halvings == 0 && return step_each_chain(draws, alg, ℓ, params, state, carry)
+# A sampler stepped by the loop of `Walnuts.carried_step`: its start, each advance and its
+# finish are batched over the chains, and the advances are one loop over all chains that runs
+# until none is advancing, in which a chain that has stopped keeps its step in progress.
+function step_scripted(draws, alg::Walnuts.StepMachine, ℓ, params, state, carry)
     K = size(state.θ, 2)
-    first_chain(shared, fields, start_state, g) = let source = Walnuts.ScriptedDraws(fields...)
-        (Walnuts.first_step(source, alg, ℓ, shared, start_state, g)..., source.used)
+    start_chain(shared, fields, from, from_carry) = let source = Walnuts.ScriptedDraws(fields...)
+        (Walnuts.start_step(source, alg, ℓ, shared, from, from_carry), source.used)
     end
-    start, taken, used = batch_chains(first_chain, K, params, draws, state, carry)
-    taken = halving_chains(alg, ℓ, params, start, carry, taken)
-    finish_chain(shared, fields, last_state, g, step_taken) =
+    m, used = batch_chains(start_chain, K, params, draws, state, carry)
+    if Walnuts.may_advance(alg)
+        advancing_chain(shared, step) = Walnuts.advancing(alg, step)
+        advance_chain(shared, fields, step) = let source = Walnuts.ScriptedDraws(fields...)
+            (Walnuts.advance_step(source, alg, ℓ, shared, step), source.used)
+        end
+        running = batch_chains(advancing_chain, K, params, m)
+        @trace track_numbers = false while any(running)
+            advanced = batch_chains(advance_chain, K, params, merge(draws, (; used)), m)
+            m, used = select_chains(running, advanced, (m, used))
+            running = batch_chains(advancing_chain, K, params, m)
+        end
+    end
+    finish_chain(shared, fields, from, from_carry, step) =
         let source = Walnuts.ScriptedDraws(fields...)
             next, chain_info, next_carry = Walnuts.finish_step(
-                source, alg, shared, last_state, g, step_taken
+                source, alg, shared, from, from_carry, step
             )
             (next, map(to_traced, chain_info), next_carry, source.used)
         end
     draws = merge(draws, (; used))
-    return batch_chains(finish_chain, K, params, draws, state, carry, taken)
+    return batch_chains(finish_chain, K, params, draws, state, carry, m)
 end
 
-# `Walnuts.halving_step` of each chain's step `taken` (stacked), as one loop over all chains
-# that runs while any of them needs halving. Every chain still halving has halved the same
-# number of times, so each pass takes the same number of steps for all chains and keeps the
-# results only for those chains.
-function halving_chains(alg, ℓ, params, start, g, taken)
-    K = size(start.θ, 2)
-    d = size(start.θ, 1)
-    integrate(shared, from, from_g) =
-        Walnuts.isokinetic_step(alg, ℓ, shared.inverse_mass, from, shared.step, from_g)
-    halving = Walnuts.needs_halving.(Ref(alg), taken.step_halvings, taken.energy_error, d)
-    step_halvings = Walnuts.traced(0)
-    num_micro_steps = Walnuts.traced(1)
-    @trace track_numbers = false while any(halving)
-        step_halvings += 1
-        num_micro_steps *= 2
-        shared = (; params.inverse_mass, step = params.step_size / num_micro_steps)
-        moved, kinetic_change, g_moved = batch_chains(integrate, K, shared, start, g)
-        i = Walnuts.traced(1)
-        @trace track_numbers = false while i < num_micro_steps
-            moved, more_change, g_moved = batch_chains(integrate, K, shared, moved, g_moved)
-            kinetic_change = kinetic_change .+ more_change
-            i += 1
-        end
-        redone = (;
-            moved, energy_error = kinetic_change .- (moved.logp .- start.logp), g_moved,
-            step_halvings, num_steps = taken.num_steps .+ num_micro_steps,
-        )
-        taken = select_chains(halving, redone, taken)
-        halving = halving .&
-            Walnuts.needs_halving.(Ref(alg), taken.step_halvings, taken.energy_error, d)
-    end
-    return taken
+# A draw from `rng` after which its state has advanced only where `take` holds.
+function masked_draw(draw, rng, take)
+    seed = copy(rng.seed)
+    value = draw(rng)
+    copyto!(rng.seed, ifelse.(take, rng.seed, seed))
+    return value
 end
 
-# MAMS: the starts and the accept/rejects of the transitions are batched over the chains, and
-# the trajectories are one loop over all chains, which `Ops.batch` would split into a loop per
-# chain. The info sums or averages over the transitions as `Walnuts.step` does.
-function step_scripted(draws, alg::Walnuts.MAMS, ℓ, params, state, carry)
-    state, info, used = transition_chains(draws, alg, ℓ, params, state)
-    alg.thin == 1 && return state, info, carry, used
-    num_steps, num_grads, accepted = info.num_steps, info.num_grads, info.accepted
-    energy_total, accept_total = info.energy_error, info.accept_prob
-    i = Walnuts.traced(1)
-    @trace track_numbers = false while i < alg.thin
-        state, next, used = transition_chains(merge(draws, (; used)), alg, ℓ, params, state)
-        num_steps = num_steps .+ next.num_steps
-        num_grads = num_grads .+ next.num_grads
-        energy_total = energy_total .+ next.energy_error
-        accept_total = accept_total .+ next.accept_prob
-        accepted = accepted .| next.accepted
-        i += 1
-    end
-    info = (;
-        num_steps, num_grads, energy_error = energy_total ./ alg.thin,
-        accept_prob = accept_total ./ alg.thin, accepted,
-    )
-    return state, info, carry, used
-end
-
-# One MAMS transition of each chain. Returns the states, the info and the draws each chain used.
-function transition_chains(draws, alg, ℓ, params, state)
-    K = size(state.θ, 2)
-    start_chain(shared, fields, from) = let source = Walnuts.ScriptedDraws(fields...)
-        start, steps = Walnuts.start_transition(source, alg, shared, from)
-        (start, Walnuts.whitened(shared.inverse_mass, start.grad), steps, source.used)
-    end
-    proposal, g, n, used = batch_chains(start_chain, K, params, draws, state)
-    proposal, kinetic_change = trajectory_chains(alg, ℓ, params, proposal, g, n)
-    finish_chain(shared, fields, from, to, change, steps) =
-        let source = Walnuts.ScriptedDraws(fields...)
-            next, chain_info = Walnuts.finish_transition(source, alg, from, to, change, steps)
-            (next, map(to_traced, chain_info), source.used)
-        end
-    draws = merge(draws, (; used))
-    return batch_chains(finish_chain, K, params, draws, state, proposal, kinetic_change, n)
-end
-
-# `n[k]` integrator steps of chain `k` from `proposal` (stacked), whose whitened gradient is
-# `g`, as one loop over all chains that runs until the longest trajectory ends; a chain keeps
-# its state once it has taken its steps. Returns the end states and their kinetic energy
-# changes.
-function trajectory_chains(alg, ℓ, params, proposal, g, n)
-    K = size(proposal.θ, 2)
-    integrate(shared, from, from_g) =
-        Walnuts.isokinetic_step(alg, ℓ, shared.inverse_mass, from, shared.step_size, from_g)
-    kinetic_change = zero(proposal.logp)
-    i = Walnuts.traced(0)
-    @trace track_numbers = false while any(i .< n)
-        moved, k, g_moved = batch_chains(integrate, K, params, proposal, g)
-        proposal, kinetic_change, g = select_chains(
-            i .< n, (moved, kinetic_change .+ k, g_moved), (proposal, kinetic_change, g)
-        )
-        i += 1
-    end
-    return proposal, kinetic_change
-end
+Walnuts.masked_momentum(rng::ReactantRNG, θ, take) =
+    masked_draw(r -> Walnuts.draw_momentum(r, θ), rng, take)
+Walnuts.masked_uniform(rng::ReactantRNG, ::Type{T}, take) where {T} =
+    masked_draw(r -> Walnuts.draw_uniform(r, T), rng, take)
 
 # `a` where `mask` holds for the chain and `b` elsewhere, leaf by leaf; a number leaf of `a` is
 # the same for every chain.

@@ -85,3 +85,36 @@ function draw_uniform(source::ScriptedDraws, ::Type{T}) where {T}
     k = next_index!(source, 3, length(source.uniforms), "uniform")
     return convert(T, @allowscalar source.uniforms[firstindex(source.uniforms) + k - 1])
 end
+
+"""
+    draw_momentum(source, θ, take)
+    draw_uniform(source, T, take)
+
+A draw that is taken only where `take` holds: otherwise `source` is unchanged and the value is
+meaningless. `take` is a `Bool`, or traced under Reactant, where the draw is masked rather
+than branched on, so that a batched program has no branch per chain.
+"""
+draw_momentum(source, θ, take::Bool) =
+    take ? draw_momentum(source, θ) : fill!(similar(θ, float(eltype(θ))), 0)
+draw_momentum(source, θ, take) = masked_momentum(source, θ, take)
+
+draw_uniform(source, ::Type{T}, take::Bool) where {T} = take ? draw_uniform(source, T) : zero(T)
+draw_uniform(source, ::Type{T}, take) where {T} = masked_uniform(source, T, take)
+
+# The index of the next draw of `stream`, which counts as used only where `take` holds.
+function masked_index!(source::ScriptedDraws, stream, available, take)
+    used = @allowscalar source.used[stream]
+    @allowscalar source.used[stream] = ifelse(take, used + 1, used)
+    return min(used + 1, available)
+end
+
+function masked_momentum(source::ScriptedDraws, θ, take)
+    k = masked_index!(source, 1, size(source.normals, 2), take)
+    column = source.normals[:, firstindex(source.normals, 2) + k - 1]
+    return copyto!(similar(θ, eltype(column)), column)
+end
+
+function masked_uniform(source::ScriptedDraws, ::Type{T}, take) where {T}
+    k = masked_index!(source, 3, length(source.uniforms), take)
+    return convert(T, @allowscalar source.uniforms[firstindex(source.uniforms) + k - 1])
+end

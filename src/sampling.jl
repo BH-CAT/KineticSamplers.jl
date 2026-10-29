@@ -31,7 +31,49 @@ struct Carried{S, C}
 end
 
 initial_carry(alg, params, state) = ()
-carried_step(rng, alg, ℓ, params, state, ::Tuple{}) = (step(rng, alg, ℓ, params, state)..., ())
+carried_step(rng, alg::WALNUTS, ℓ, params, state, ::Tuple{}) =
+    (step(rng, alg, ℓ, params, state)..., ())
+
+const StepMachine = Union{MAMS, MCLMC}
+
+"""
+    carried_step(rng, alg, ℓ, params, state, carry)
+
+One step of `alg` from `state` and its carry (see `Carried`), returning
+`(state′, info, carry′)`, run as
+
+    m = start_step(rng, alg, ℓ, params, state, carry)
+    while advancing(alg, m)
+        m = advance_step(rng, alg, ℓ, params, m)
+    end
+    finish_step(rng, alg, params, state, carry, m)
+
+where `m` holds the step in progress and the loop is left out when `may_advance(alg)` is
+false. A sampler implements these five functions. Each `advance_step` takes at most one
+integrator step, and `start_step`, `advance_step` and `finish_step` have no loops or branches
+on traced values: the Reactant extension batches each of them over chains and runs one loop
+for all chains, until none is advancing, so every pass shares one batched gradient among the
+chains. A draw that only some calls take uses the masked forms such as
+`draw_uniform(source, T, take)`.
+"""
+function carried_step(rng, alg::StepMachine, ℓ, params, state, carry)
+    m = start_step(rng, alg, ℓ, params, state, carry)
+    if may_advance(alg)
+        # A traced loop writes its final values into the objects it starts from.
+        m = within_compile() ? rebuild_from(m, map(copy, leaves(m))) : m
+        @trace track_numbers = false while advancing(alg, m)
+            m = advance_step(rng, alg, ℓ, params, m)
+        end
+    end
+    return finish_step(rng, alg, params, state, carry, m)
+end
+
+# `a` where `condition` holds and `b` elsewhere, leaf by leaf.
+select_leaves(condition, a, b) =
+    rebuild_from(b, map((x, y) -> select_leaf(condition, x, y), leaves(a), leaves(b)))
+
+select_leaf(condition, x::AbstractArray, y) = select(condition, x, y)
+select_leaf(condition, x, y) = ifelse(condition, x, y)
 
 """
 The adaptation state a run advances: a copy of `astate`, or under Reactant `astate` itself,
