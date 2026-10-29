@@ -215,7 +215,8 @@ isokinetic_velocity(inv_mass, u, grad, step) =
 function isokinetic_velocity(u, g, step)
     g_norm = norm(g)
     e = ifelse(g_norm > 0, one(g_norm) / g_norm, zero(g_norm)) .* g
-    ue = dot(u, e)
+    # Rounding can put |u ⋅ e| above 1, which would make `stretch` negative.
+    ue = clamp(dot(u, e), -one(g_norm), one(g_norm))
     d1 = length(u) - 1
     δ = step * g_norm / d1
     ζ = exp(-δ)

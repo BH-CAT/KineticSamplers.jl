@@ -1,5 +1,5 @@
 using Walnuts: MAMS, MCLMC, IsokineticAdaptation, IsokineticParameters, IsokineticState
-using LinearAlgebra: Adjoint
+using LinearAlgebra: Adjoint, dot, norm
 
 function correlated_target(d)
     A = randn(Xoshiro(1), d, d)
@@ -124,6 +124,16 @@ end
         new_u, k = Walnuts.isokinetic_velocity(ones(2), u, zeros(2), 0.5)
         @test new_u == u
         @test k == 0
+    end
+
+    @testset "a velocity against the gradient survives rounding" begin
+        g = randn(Xoshiro(1), 5)
+        e = (1 / norm(g)) .* g
+        @test dot(-e, e) < -1
+        # δ = 20 makes ζ² far below the rounding error of u ⋅ e.
+        new_u, k = Walnuts.isokinetic_velocity(-e, g, 20 * 4 / norm(g))
+        @test isfinite(k)
+        @test norm(new_u) ≈ 1
     end
 
     @testset "trajectories pass on the whitened gradient: $integrator" for integrator in
