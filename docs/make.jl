@@ -14,6 +14,7 @@ makedocs(;
     ),
     pages = [
         "Home" => "index.md",
+        "Step halving in MCLMC" => "halving.md",
     ],
 )
 

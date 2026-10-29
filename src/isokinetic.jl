@@ -46,6 +46,7 @@ final energy error exceeds `divergence_threshold * √d` in magnitude, or is not
 diverges: it keeps its starting position and draws a new velocity direction. The energy error
 of a step grows as `√d` at a fixed error per dimension, which is what the step-size adaptation
 targets; the default threshold is about 8 standard deviations at `desired_energy_var = 1e-3`.
+[Step halving in MCLMC](@ref) analyzes how halving changes the bias of the draws.
 
 `integrator` is as for [`MAMS`](@ref).
 """
