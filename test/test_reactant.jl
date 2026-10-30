@@ -793,8 +793,9 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         chains, params, history = Walnuts.warmup(
             rngs, adapt, alg, target, Θ; between_blocks = hook
         )
-        # One chain constructor, one block run and one curvature program serve the warmup.
-        @test sort(collect(first.(keys(target.programs)))) == [:curvature, :run, :start]
+        # One chain constructor, one curvature program, and one block for the adaptation and one
+        # for the window serve the warmup.
+        @test sort(collect(first.(keys(target.programs)))) == [:block, :block, :curvature, :start]
         L = stack(i -> Walnuts.unwhitened(params.inverse_mass, Float64.(1:d .== i)), 1:d)
         λ = eigmax(Symmetric(L' * Diagonal(1 ./ scales .^ 2) * L))
         @test all(x -> isapprox(x, λ; rtol = 1.0e-10), history.curvature.curvatures)
@@ -804,18 +805,32 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test count(==(:window), phases) > 0
         @test isfinite(params.trajectory_length) && params.trajectory_length > 0
         @test all(isfinite, only(history.windows).projections)
-        # The window's projections come from a compiled program.
-        positions = randn(Xoshiro(2), d, 5, K)
-        stds, vecs = exp.(0.2 .* randn(Xoshiro(3), d)), Matrix(qr(randn(Xoshiro(4), d, 2)).Q)
-        @test Walnuts.host_projections(Reactant.to_rarray(positions), stds, vecs) ≈
-            Walnuts.projections(positions, stds, vecs)
-        @test size(Walnuts.host_projections(Reactant.to_rarray(positions), stds, vecs[:, 1:0])) ==
-            (0, 5, K)
         @test chains.state.θ isa Reactant.ConcreteRArray
         @test !all(isone, params.inverse_mass.stds)
-        # Sampling after the warmup reuses its block run.
         Walnuts.run(rngs, alg, target, params, chains, n)
-        @test length(target.programs) == 3
+        @test length(target.programs) == 5
+        # The window block records the rows and projections of the positions of a run, and runs
+        # in the memory of its chains and trace.
+        seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
+        start() = Walnuts.init_chains(alg, target, Θ; rngs = [Xoshiro(k) for k in 1:K])
+        plain_chains, plain = Walnuts.run(seeds(), alg, target, params, start(), n)
+        rows, recorder = [1, 2, 6], Walnuts.RecordWindow([1, 2, 6])
+        block_chains = start()
+        next_chains, window = Walnuts.run_block(
+            target, seeds(), alg, params, block_chains, nothing, n, recorder
+        )
+        @test next_chains === block_chains
+        @test Array(block_chains.state.θ) ≈ Array(plain_chains.state.θ)
+        positions = Array(plain.positions)
+        @test Array(window.coordinates) ≈ positions[rows, :, :]
+        (; stds, vecs) = params.inverse_mass
+        @test Array(window.projections) ≈
+            reshape(vecs' * (reshape(positions, d, :) ./ stds), :, n, K)
+        again_chains, again = Walnuts.run_block(
+            target, seeds(), alg, params, block_chains, window, n, recorder
+        )
+        @test again === window && again_chains === block_chains
+        @test length(target.programs) == 5
         # Equal host generators give equal warmups.
         host_warmup() = Walnuts.warmup([Xoshiro(k) for k in 1:K], adapt, alg, target, Θ)
         first_chains, first_params, first_history = host_warmup()
@@ -834,6 +849,6 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         ) Walnuts.warmup(rngs, frozen, alg, Walnuts.Target(freezing), Θ; check = false)
         @test all(==(1), history.restarted)
         @test length(freezing.starts) == 1 + length(history.restarted)
-        @test sort(collect(first.(keys(freezing.target.programs)))) == [:run, :start]
+        @test sort(collect(first.(keys(freezing.target.programs)))) == [:block, :start]
     end
 end

@@ -82,12 +82,13 @@ instead of holding a second copy of the stored draws.
 """
 working_copy(astate) = within_compile() ? astate : copy(astate)
 
-function sampler_trace(alg, θ, n)
+sampler_trace(alg, θ, n) =
+    (; positions = similar(θ, (axes(θ, 1), Base.OneTo(n))), step_trace(alg, θ, n)...)
+
+# The trace of `n` steps without the positions.
+function step_trace(alg, θ, n)
     indices = Base.OneTo(n)
-    return (;
-        positions = similar(θ, (axes(θ, 1), indices)), logp = similar(θ, indices),
-        info_vectors(alg, θ, indices)...,
-    )
+    return (; logp = similar(θ, indices), info_vectors(alg, θ, indices)...)
 end
 
 function adaptation_trace(adapt, alg, θ, n)

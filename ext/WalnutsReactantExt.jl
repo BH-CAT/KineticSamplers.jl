@@ -231,37 +231,12 @@ select_chains(mask, a, b) = Walnuts.rebuild_from(
 
 chain_mask(mask, y) = reshape(mask, ntuple(_ -> 1, ndims(y) - 1)..., length(mask))
 
-pick_rows(positions, rows) = positions[rows, :, :]
+# Arrays and numbers moved to the device leaf by leaf, keeping those already there: `to_rarray`
+# copies arrays that are.
+device(x) = all(on_device, Walnuts.leaves(x)) ? x :
+    Walnuts.rebuild_from(x, map(device_leaf, Walnuts.leaves(x)))
 
-const ROW_PICKERS = Dict{Any, Any}()
-
-# Rows are picked by a compiled program, compiled once per shape, so that only they reach the
-# host.
-function Walnuts.host_rows(positions::Reactant.ConcreteRArray, rows)
-    traced_rows = Reactant.to_rarray(collect(rows))
-    pick = get!(ROW_PICKERS, (size(positions), length(rows))) do
-        Reactant.@compile pick_rows(positions, traced_rows)
-    end
-    return Array(pick(positions, traced_rows))
-end
-
-const PROJECTORS = Dict{Any, Any}()
-
-# The projections are computed by a compiled program, compiled once per shape, so that only
-# they reach the host.
-function Walnuts.host_projections(positions::Reactant.ConcreteRArray, stds, vecs)
-    _, n, K = size(positions)
-    size(vecs, 2) == 0 && return zeros(Reactant.unwrapped_eltype(positions), 0, n, K)
-    traced_stds, traced_vecs = Reactant.to_rarray(stds), Reactant.to_rarray(vecs)
-    project = get!(PROJECTORS, (size(positions), size(vecs))) do
-        Reactant.@compile Walnuts.projections(positions, traced_stds, traced_vecs)
-    end
-    return Array(project(positions, traced_stds, traced_vecs))
-end
-
-# Arrays and numbers moved to the device, unless all are already there: `to_rarray` copies
-# arrays that are.
-device(x) = all(on_device, Walnuts.leaves(x)) ? x : Reactant.to_rarray(x; track_numbers = Number)
+device_leaf(x) = on_device(x) ? x : Reactant.to_rarray(x; track_numbers = Number)
 
 on_device(x) = x isa Union{Reactant.ConcreteRArray, Reactant.ConcreteRNumber}
 
@@ -309,6 +284,33 @@ function Walnuts.run_chains(backend::AutoReactant, target, rngs, alg, params, ch
         @compile block(args...)
     end
     return program(args...)
+end
+
+# The block writes its results into the memory of `chains` and `trace` with `copyto!`, so the
+# compiled program donates them and reuses their memory for its outputs.
+function Walnuts.run_block_chains(
+        backend::AutoReactant, target, rngs, alg, params, chains, trace, n, recorder
+    )
+    rngs = Walnuts.backend_rngs(backend, rngs)
+    params, chains, recorder = device(params), device(chains), device(recorder)
+    if isnothing(trace)
+        Θ = Array{Reactant.unwrapped_eltype(chains.state.θ)}(undef, size(chains.state.θ))
+        trace = device(Walnuts.chains_trace(recorder, alg, Θ, n, params))
+    end
+    args = (rngs, params, chains, trace, recorder)
+    key = (:block, alg, n, map(signature, args)...)
+    program = compiled!(target, key) do
+        ℓ = target.ℓ
+        function block!(rngs, params, chains, trace, recorder)
+            next, next_trace = Walnuts.run_recorded(rngs, alg, ℓ, params, chains, n, recorder)
+            foreach(copyto!, Walnuts.leaves(chains), Walnuts.leaves(next))
+            foreach(copyto!, Walnuts.leaves(trace), Walnuts.leaves(next_trace))
+            return nothing
+        end
+        @compile block!(args...)
+    end
+    program(args...)
+    return chains, trace
 end
 
 Walnuts.to_backend(::AutoReactant, x) = device(x)

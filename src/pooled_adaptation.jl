@@ -666,13 +666,16 @@ default_step_size(::MCLMC, d) = sqrt(d) / 4
 default_step_size(::WALNUTS, d) = 1.0
 
 """
-    current_parameters(adapt::PooledAdaptation, pstate::PooledState)
+    current_parameters(adapt::PooledAdaptation, pstate::PooledState,
+                       inverse_mass=pstate.inverse_mass)
 
-The parameters the next block runs with: the current step size, the inverse mass and, for MAMS
-and MCLMC, the trajectory length.
+The parameters the next block runs with: the current step size, the inverse mass (the inverse
+mass of `pstate`, or `inverse_mass` holding its values, such as a copy on the device) and, for
+MAMS and MCLMC, the trajectory length.
 """
-current_parameters(adapt::PooledAdaptation, pstate::PooledState) =
-    sampler_parameters(adapt, pstate, current_step_size(pstate))
+current_parameters(
+    adapt::PooledAdaptation, pstate::PooledState, inverse_mass = pstate.inverse_mass
+) = sampler_parameters(adapt, pstate, current_step_size(pstate), inverse_mass)
 
 current_step_size(pstate::PooledState) =
     min(step_size(pstate.step_size), step_size_cap(pstate))
@@ -684,19 +687,18 @@ The parameters reached: the adapted step size (see [`adapted_step_size`](@ref)) 
 curvature cap, the inverse mass and, for MAMS and MCLMC, the current trajectory length.
 """
 parameters(adapt::PooledAdaptation, pstate::PooledState) =
-    sampler_parameters(adapt, pstate, capped_step_size(pstate))
+    sampler_parameters(adapt, pstate, capped_step_size(pstate), pstate.inverse_mass)
 
 capped_step_size(pstate::PooledState) =
     min(adapted_step_size(pstate.step_size), step_size_cap(pstate))
 
-sampler_parameters(adapt, pstate::PooledState{<:WALNUTS}, h) =
-    WalnutsParameters(h, pstate.inverse_mass)
-sampler_parameters(adapt, pstate::PooledState{<:MAMS}, h) = IsokineticParameters(
-    h, pstate.tied ? adapt.trajectory_steps * h : pstate.trajectory_length,
-    pstate.inverse_mass
+sampler_parameters(adapt, pstate::PooledState{<:WALNUTS}, h, inverse_mass) =
+    WalnutsParameters(h, inverse_mass)
+sampler_parameters(adapt, pstate::PooledState{<:MAMS}, h, inverse_mass) = IsokineticParameters(
+    h, pstate.tied ? adapt.trajectory_steps * h : pstate.trajectory_length, inverse_mass
 )
-sampler_parameters(adapt, pstate::PooledState{<:MCLMC}, h) =
-    IsokineticParameters(h, pstate.trajectory_length, pstate.inverse_mass)
+sampler_parameters(adapt, pstate::PooledState{<:MCLMC}, h, inverse_mass) =
+    IsokineticParameters(h, pstate.trajectory_length, inverse_mass)
 
 refit_gradients(adapt::PooledAdaptation, i) = adapt.refits[i] * adapt.num_warmup
 
@@ -787,7 +789,7 @@ function observe_block!(
     )
     Θ = Array(chains.state.θ)
     d, K = size(Θ)
-    n = size(trace.positions, 2)
+    n = size(trace.logp, 1)
     pstate.unmoved = ifelse.(unmoved_chains(from, Θ), pstate.unmoved .+ n, 0)
     stuck = pstate.unmoved .>= STUCK_STEPS
     moving = findall(!, stuck)
@@ -974,38 +976,9 @@ block_time(adapt, ::MCLMC, h, n) = n * h
 block_time(adapt, ::MAMS, h, n) = n * adapt.trajectory_steps * h
 block_time(adapt, ::WALNUTS, h, n) = oftype(h, Inf)
 
-"""
-    host_rows(positions, rows)
-
-The rows `rows` of the `d × n × K` array `positions`, on the host.
-"""
-host_rows(positions, rows) = Array(positions[rows, :, :])
-
-"""
-    projections(positions, stds, vecs)
-
-The `r × n × K` coordinates of the `d × n × K` array `positions`, scaled by `stds`, along the
-`r` orthonormal columns of `vecs`.
-"""
-function projections(positions, stds, vecs)
-    d, n, K = size(positions)
-    return reshape(vecs' * (reshape(positions, d, n * K) ./ stds), size(vecs, 2), n, K)
-end
-
-"""
-    host_projections(positions, stds, vecs)
-
-The [`projections`](@ref) of `positions`, on the host.
-"""
-host_projections(positions, stds, vecs) = Array(projections(positions, stds, vecs))
-
-# The scale and the directions of the inverse mass whose eigenvalue is not 1, which the
-# window records the positions along.
-function projected_directions(inverse_mass::LowRankInverseMass)
-    (; stds, vecs, vals) = inverse_mass
-    columns = findall(!isone, Array(vals))
-    return Array(stds), Array(vecs)[:, columns]
-end
+# The columns of the inverse mass whose eigenvalue is not 1, whose projections (see
+# `window_projections`) the window keeps.
+projected_columns(inverse_mass::LowRankInverseMass) = findall(!isone, Array(inverse_mass.vals))
 
 """
     multichain_times(x)
@@ -1097,11 +1070,15 @@ final_length(adapt::PooledAdaptation, alg) =
 All phases of `adapt` for chains started at the columns of `Θ` (on the host), chain `k`
 drawing from `rngs[k]`, for the [`Walnuts.Target`](@ref) `target`, or a log density `ℓ` run as
 `Walnuts.Target(ℓ)` on the host. The chains start and restart with
-[`Walnuts.init_chains`](@ref), and each block of `n` steps is the
-[`Walnuts.run`](@ref)`(rngs, alg, target, params, chains, n)` of [`Chains`](@ref), so with
-Reactant the warmup compiles the chain constructor and the block run once and reuses them for
-every block. After each block, `between_blocks(chains, (; phase, block, gradients))`, if given,
-returns the chains to continue with; `phase` is `:adaptation`, `:window` or `:final`.
+[`Walnuts.init_chains`](@ref), and each block of `n` steps is a [`run_block`](@ref) of
+[`Chains`](@ref), which records no positions in the adaptation and final blocks, and only the
+window's coordinates and projections in the window blocks (see [`RecordWindow`](@ref)). With
+Reactant the warmup compiles the chain constructor and each kind of block once and reuses them
+for every block, moves the inverse mass to the device once per fit, and runs each block in the
+memory of the chains and the trace of the block before it. After each block,
+`between_blocks(chains, (; phase, block, gradients))`, if given, returns the chains to continue
+with; `phase` is `:adaptation`, `:window` or `:final`. With Reactant the next block writes into
+the memory of the chains it returns, so a hook that keeps them must keep a copy.
 
 [`StiffDirections`](@ref) of `adapt.mass` without `hvp` take the Hessian-vector product from
 `target` (see [`Walnuts.negative_hessian_products`](@ref)); an `hvp` passed to them is used
@@ -1135,16 +1112,20 @@ function warmup(
         between_blocks(chains, (; phase, block, gradients))
     block_gradients(trace) = round(Int, sum(Array(trace.num_grads)) / K)
     chains = init_chains(alg, target, Θ; rngs)
+    mass = to_backend(target.backend, pstate.inverse_mass)
+    trace = nothing
     block = 0
     # The energy errors of the blocks of the current phase.
     energies = []
     while pstate.gradients < adapt.num_warmup
         block += 1
         from = Array(chains.state.θ)
-        chains, trace = run(rngs, alg, target, current_parameters(adapt, pstate), chains, n)
+        params = current_parameters(adapt, pstate, mass)
+        chains, trace = run_block(target, rngs, alg, params, chains, trace, n, NoPositions())
         restart = observe_block!(pstate, adapt, from, chains, trace; stiff, target)
         isnothing(restart) || (chains = init_chains(alg, target, restart; rngs))
         if last(pstate.history.refit)
+            mass = to_backend(target.backend, pstate.inverse_mass)
             empty!(energies)
         else
             alg isa MCLMC && push!(energies, host_energy(trace))
@@ -1168,21 +1149,24 @@ function warmup(
     h = capped_step_size(pstate)
     L = sqrt(oftype(h, d))
     rows = unique(round.(Int, range(1, d; length = min(adapt.window_coordinates, d))))
-    stds, directions = projected_directions(pstate.inverse_mass)
+    recorder = RecordWindow(to_backend(target.backend, rows))
+    columns = projected_columns(pstate.inverse_mass)
+    window_trace = nothing
     windows = []
     for _ in 1:adapt.window_iterations
-        params = IsokineticParameters(h, L, pstate.inverse_mass)
+        params = IsokineticParameters(h, L, mass)
         positions, projected, logps = Array{eltype(Θ), 3}[], Array{eltype(Θ), 3}[], Matrix{eltype(Θ)}[]
         empty!(energies)
         gradients = 0
         while gradients < adapt.window
             block += 1
-            chains, trace = run(rngs, alg, target, params, chains, n)
-            push!(positions, host_rows(trace.positions, rows))
-            push!(projected, host_projections(trace.positions, stds, directions))
-            push!(logps, Array(trace.logp))
-            push!(energies, host_energy(trace))
-            gradients += block_gradients(trace)
+            chains, window_trace =
+                run_block(target, rngs, alg, params, chains, window_trace, n, recorder)
+            push!(positions, Array(window_trace.coordinates))
+            push!(projected, Array(window_trace.projections)[columns, :, :])
+            push!(logps, Array(window_trace.logp))
+            push!(energies, host_energy(window_trace))
+            gradients += block_gradients(window_trace)
             chains = hook(chains, :window, block, gradients)
         end
         times = window_times(cat(positions...; dims = 2), cat(projected...; dims = 2), reduce(vcat, logps))
@@ -1197,7 +1181,8 @@ function warmup(
         gradients = 0
         while gradients < final_length(adapt, alg)
             block += 1
-            chains, trace = run(rngs, alg, target, current_parameters(adapt, pstate), chains, n)
+            params = current_parameters(adapt, pstate, mass)
+            chains, trace = run_block(target, rngs, alg, params, chains, trace, n, NoPositions())
             pstate.step_size, _ = update_block(pstate.step_size, adapt, alg, trace, d)
             pstate.step_size = capped_adapter(pstate.step_size, step_size_cap(pstate))
             push!(energies, host_energy(trace))

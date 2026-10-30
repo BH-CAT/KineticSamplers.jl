@@ -13,8 +13,12 @@ with gradients (`capabilities`, `dimension` and `logdensity_and_gradient`) and, 
 the [`Walnuts.run`](@ref) of [`Chains`](@ref) take a target in place of `ℓ`; given `ℓ` itself,
 they run it as `Target(ℓ)`. With Reactant they compile each program the first time they need
 it and keep it in the target, keyed on the algorithm, the block length and the types and shapes
-of the arrays, so later calls with values of the same shapes reuse it. Host arrays passed to
-them (starting positions, parameters, chains) move to the device there. A generator is either a
+of the arrays, so later calls with values of the same shapes reuse it. Host arrays and numbers
+passed to them (starting positions, parameters, chains) move to the device on each call; those
+already on the device are used as they are, so parameters moved once with
+`Reactant.to_rarray(params; track_numbers = Number)` before repeated runs are not copied again.
+Each run returns a new chain state and trace on the device, whose memory Reactant frees when
+Julia's garbage collector finalizes them. A generator is either a
 `Reactant.ReactantRNG` whose seed is on the device, which advances there, or a host
 `Random.AbstractRNG`, from which each call draws two `UInt64`s to seed a `ReactantRNG` for its
 chain (see [`Walnuts.backend_rngs`](@ref)); the warmup draws them once, at its start. Equal host
@@ -159,3 +163,19 @@ run(rngs::AbstractVector, alg::Sampler, target::Target, params, chains::Chains, 
 
 run_chains(::Nothing, target, rngs, alg, params, chains, n) =
     run(rngs, alg, target.ℓ, params, chains, n)
+
+"""
+    run_block(target::Walnuts.Target, rngs, alg, params, chains::Chains, trace, n, recorder)
+
+The [`run_recorded`](@ref) of `chains` for the log density of `target`, on its backend, as
+`(chains′, trace′)`. `trace` is `nothing` or the `trace′` of an earlier call with the same
+`alg`, `n`, `recorder` and shapes. With Reactant the results are written into the memory of
+`chains` and `trace`, which Reactant reuses for them: `chains′` and `trace′` are `chains` and
+`trace` (or a new trace for `nothing`) holding the new values. `chains` and `trace` must not be
+used afterward except as `chains′` and `trace′`.
+"""
+run_block(target::Target, rngs, alg, params, chains, trace, n, recorder) =
+    run_block_chains(target.backend, target, rngs, alg, params, chains, trace, n, recorder)
+
+run_block_chains(::Nothing, target, rngs, alg, params, chains, trace, n, recorder) =
+    run_recorded(rngs, alg, target.ℓ, params, chains, n, recorder)

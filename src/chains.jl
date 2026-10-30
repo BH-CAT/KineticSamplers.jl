@@ -101,31 +101,107 @@ under Reactant. Returns `(chains′, trace)`, where each field of `trace` is tha
 chain's [`Walnuts.run`](@ref) with a trailing chain dimension: `trace.positions` is
 `d × n × K` and `trace.logp` is `n × K`.
 """
-function run(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n::Integer)
+run(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n::Integer) =
+    run_recorded(rngs, alg, ℓ, params, chains, n, RecordPositions())
+
+"""
+    run_recorded(rngs, alg, ℓ, params, chains::Chains, n, recorder)
+
+The [`Walnuts.run`](@ref) of `chains`, with a trace whose positions are recorded as `recorder`
+says: [`RecordPositions`](@ref), [`NoPositions`](@ref) or [`RecordWindow`](@ref).
+"""
+function run_recorded(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n, recorder)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )
-    θ = chains.state.θ
-    template = sampler_trace(alg, θ[:, begin], n)
-    trace = rebuild_from(template, map(x -> similar(x, (axes(x)..., axes(θ, 2))), leaves(template)))
+    trace = chains_trace(recorder, alg, chains.state.θ, n, params)
     state = copy(chains.state)
     carry = initial_carry(alg, params, state)
     i = traced(0)
     @trace track_numbers = false while i < n
         i += 1
         state, info, carry = step_chains(rngs, alg, ℓ, params, state, carry)
-        record_chains!(trace, i, state, info)
+        record_chains!(trace, i, state, info, recorder, params)
     end
     return Chains(state), trace
 end
 
-function record_chains!(trace, i, state, info)
-    record_step!(trace.positions, i, state.θ)
+"""
+    RecordPositions()
+
+Records the chains' positions in the trace of a run as `positions`, `d × n × K`.
+"""
+struct RecordPositions end
+
+"""
+    NoPositions()
+
+Records no positions in the trace of a run.
+"""
+struct NoPositions end
+
+"""
+    RecordWindow(rows)
+
+Records in the trace of a run, in place of the positions, the coordinates `rows` of the
+positions as `coordinates`, `length(rows) × n × K`, and their projections on the directions of
+the low-rank inverse mass of the parameters as `projections`, `r × n × K` (see
+[`window_projections`](@ref)).
+"""
+struct RecordWindow{R}
+    rows::R
+end
+
+"""
+    chains_trace(recorder, alg, Θ, n, params)
+
+The uninitialized trace of `n` steps of chains at the positions `Θ` (`d × K`), with the
+positions recorded as `recorder` says.
+"""
+function chains_trace(recorder, alg, Θ, n, params)
+    template = recorded_trace(recorder, alg, Θ[:, begin], n, params)
+    return rebuild_from(
+        template, map(x -> similar(x, (axes(x)..., axes(Θ, 2))), leaves(template))
+    )
+end
+
+recorded_trace(::RecordPositions, alg, θ, n, params) = sampler_trace(alg, θ, n)
+recorded_trace(::NoPositions, alg, θ, n, params) = step_trace(alg, θ, n)
+
+function recorded_trace(recorder::RecordWindow, alg, θ, n, params)
+    indices = Base.OneTo(n)
+    directions = axes(params.inverse_mass.vecs, 2)
+    return (;
+        coordinates = similar(θ, (axes(recorder.rows, 1), indices)),
+        projections = similar(θ, (directions, indices)), step_trace(alg, θ, n)...,
+    )
+end
+
+"""
+    window_projections(inverse_mass::LowRankInverseMass, Θ)
+
+The coordinates of the columns of `Θ`, scaled by `inverse_mass.stds`, along the orthonormal
+columns of `inverse_mass.vecs`.
+"""
+window_projections(inverse_mass::LowRankInverseMass, Θ) =
+    inverse_mass.vecs' * (Θ ./ inverse_mass.stds)
+
+function record_chains!(trace, i, state, info, recorder, params)
+    record_positions!(trace, i, state.θ, recorder, params)
     record_step!(trace.logp, i, state.logp)
     for name in keys(info)
         record_step!(getfield(trace, name), i, getfield(info, name))
     end
     return trace
+end
+
+record_positions!(trace, i, Θ, ::RecordPositions, params) = record_step!(trace.positions, i, Θ)
+record_positions!(trace, i, Θ, ::NoPositions, params) = nothing
+
+function record_positions!(trace, i, Θ, recorder::RecordWindow, params)
+    record_step!(trace.coordinates, i, Θ[recorder.rows, :])
+    record_step!(trace.projections, i, window_projections(params.inverse_mass, Θ))
+    return nothing
 end
 
 # Write the chains' values `x` at step `i` of `steps`, whose last two dimensions are the

@@ -32,14 +32,23 @@ chains, params, history = Walnuts.warmup(rngs, adapt, Walnuts.MCLMC(), target, Î
 chains, trace = Walnuts.run(rngs, Walnuts.MCLMC(), target, params, chains, 1000)
 ```
 
-The warmup compiles each program the first time it needs it (the chain constructor, the block
-run, the Hessian-vector products of the stiff directions and the curvature computation; see
-below) and keeps it in the target. A program is reused for any call with the same algorithm,
-block length, number of chains and array types and shapes. The parameters keep the same array
-shapes at every refit, so one compiled block run serves the whole warmup; sampling afterwards
-reuses it for calls of the block length, and compiles one more program for each other number
-of steps, such as the 1000 above. Host arrays (the starting positions, the parameters) move to
-the device inside the warmup, and the chains it returns are on the device.
+The warmup compiles each program the first time it needs it and keeps it in the target: the
+chain constructor; two block runs, one for the adaptation and final blocks, which record no
+positions, and one for the window blocks, which record only the window's rows (see below); the
+Hessian-vector products of the stiff directions; and the curvature computation. A program is
+reused for any call with the same algorithm, block length, number of chains and array types and
+shapes. The parameters keep the same array shapes at every refit, so the compiled blocks serve
+the whole warmup. Sampling afterwards compiles one run, which records the positions, for each
+number of steps, such as the 1000 above. Host arrays (the starting positions, the parameters)
+move to the device inside the warmup, and the chains it returns are on the device.
+
+The warmup moves the inverse mass to the device once per fit, and each block writes its chain
+state and trace into the memory of those of the block before it, so the device memory of the
+blocks does not grow with their number. A run for sampling returns a new chain state and trace,
+whose device memory is freed when Julia's garbage collector finalizes them. Before repeated
+runs, move the parameters to the device once, with
+`params = Reactant.to_rarray(params; track_numbers = Number)`, so that each run does not copy
+the inverse mass again.
 
 The generators are `ReactantRNG`s with their seeds on the device, as above, or host generators
 such as `Random.Xoshiro`, from each of which the warmup draws two numbers at its start to seed a
@@ -48,7 +57,8 @@ give equal warmups.
 
 `between_blocks(chains, (; phase, block, gradients))` is called after every block and returns
 the chains to continue with. It is where moves specific to a problem go. `phase` is
-`:adaptation`, `:window` or `:final`.
+`:adaptation`, `:window` or `:final`. With Reactant the next block writes into the memory of the
+chains it returns, so a hook that keeps them must keep a copy.
 
 ## The burn-in
 
@@ -262,7 +272,7 @@ MAMS transition:
 
 - `window_coordinates` evenly spaced coordinates;
 - the coordinates of the position, scaled by the diagonal of the inverse mass, along its
-  directions whose eigenvalue is not 1 (see [`projections`](@ref)). These are the directions
+  directions whose eigenvalue is not 1 (see [`window_projections`](@ref)). These are the directions
   the fit found to be wide or narrow, and among many coordinates, evenly spaced ones can miss
   them;
 - the log density.

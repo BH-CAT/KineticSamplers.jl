@@ -477,10 +477,24 @@ using OffsetArrays: OffsetArray
         @test isfinite(first_window.logp)
         @test second.trajectory_length == params.trajectory_length
         @test first_window.trajectory_length != second.trajectory_length
-        stds, directions = Walnuts.projected_directions(params.inverse_mass)
-        positions = randn(Xoshiro(3), d, 5, K)
-        @test Walnuts.host_projections(positions, stds, directions) ≈
-            reshape(directions' * (reshape(positions, d, :) ./ stds), :, 5, K)
+        columns = Walnuts.projected_columns(params.inverse_mass)
+        @test length(first_window.projections) == length(columns)
+        # A window run records the rows and projections of the positions of a plain run.
+        rows, n = [2, 5, 7], 5
+        start = Walnuts.init_chains(MCLMC(), ℓ, Θ; rngs = rngs())
+        plain_chains, plain = Walnuts.run(rngs(), MCLMC(), ℓ, params, start, n)
+        window_chains, window = Walnuts.run_recorded(
+            rngs(), MCLMC(), ℓ, params, start, n, Walnuts.RecordWindow(rows)
+        )
+        @test window_chains.state.θ == plain_chains.state.θ
+        @test window.coordinates == plain.positions[rows, :, :]
+        (; stds, vecs) = params.inverse_mass
+        @test window.projections ≈
+            reshape(vecs' * (reshape(plain.positions, d, :) ./ stds), :, n, K)
+        @test window.logp == plain.logp && window.energy_error == plain.energy_error
+        _, bare = Walnuts.run_recorded(rngs(), MCLMC(), ℓ, params, start, n, Walnuts.NoPositions())
+        @test keys(bare) == filter(!=(:positions), keys(plain))
+        @test bare.logp == plain.logp
     end
 
     @testset "Hessian-vector products" begin

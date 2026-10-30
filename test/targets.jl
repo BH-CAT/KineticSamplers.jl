@@ -211,14 +211,13 @@ function Walnuts.init_chains(alg, target::Walnuts.Target{<:FreezingTarget}, Θ; 
     return Walnuts.init_chains(alg, f.target, Θ; rngs)
 end
 
-function Walnuts.run(
-        rngs::AbstractVector, alg::Walnuts.Sampler, target::Walnuts.Target{<:FreezingTarget},
-        params, chains::Walnuts.Chains, n::Integer
+function Walnuts.run_block(
+        target::Walnuts.Target{<:FreezingTarget}, rngs, alg, params, chains, trace, n, recorder
     )
     f = target.ℓ
     f.blocks[] += 1
     before = copy(chains.state)
-    chains, trace = Walnuts.run(rngs, alg, f.target, params, chains, n)
+    chains, trace = Walnuts.run_block(f.target, rngs, alg, params, chains, trace, n, recorder)
     f.blocks[] <= f.frozen || return chains, trace
     if chains.state.θ isa Array
         chains.state.θ[:, 2] = before.θ[:, 2]
