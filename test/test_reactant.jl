@@ -1,4 +1,4 @@
-using ADTypes: AutoReactant
+using ADTypes: AutoEnzyme, AutoReactant
 using Enzyme: Enzyme
 using LinearAlgebra: eigmax
 using Reactant: Reactant, @code_hlo, @compile, ConcreteRNumber, ReactantRNG
@@ -718,7 +718,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         X, V = randn(Xoshiro(4), d, 3), randn(Xoshiro(5), d, 3)
         whitened_hessian(x) = Symmetric(L' * quartic_hessian(Quartic(A), x) * L)
         ext = Base.get_extension(Walnuts, :WalnutsReactantExt)
-        products(X, V, M) = ext.whitened_hessian(ℓ, M, X)(V)
+        products(X, V, M) = ext.whitened_hessian(ℓ, Enzyme.Forward, M, X)(V)
         calls = QUARTIC_PRODUCTS[]
         args = Reactant.to_rarray.((X, V, M))
         @test Array((@compile products(args...))(args...)) ≈
@@ -732,6 +732,23 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         # The host Lanczos on the same starts and exact products agrees.
         host_λ, _ = Walnuts.largest_curvatures(QuarticProducts(Quartic(A)), M, X; iterations = d)
         @test λ ≈ host_λ rtol = 1.0e-10
+    end
+
+    @testset "the backend's mode differentiates the gradient in Hessian-vector products" begin
+        @test Walnuts.forward_mode(AutoReactant()) === Enzyme.Forward
+        strong = Enzyme.set_strong_zero(Enzyme.Forward)
+        backend = AutoReactant(; mode = AutoEnzyme(; mode = strong))
+        @test Walnuts.forward_mode(backend) === strong
+        d = 5
+        B = randn(Xoshiro(1), d, d)
+        A = B' * B ./ d + I
+        ℓ = EnzymeTarget(TestLogp(:quartic; A), d)
+        X = randn(Xoshiro(4), d, 3)
+        λ, _ = Walnuts.largest_curvatures(Walnuts.Target(ℓ; backend), ones(d), X; iterations = d)
+        exact = [eigmax(Symmetric(quartic_hessian(Quartic(A), x))) for x in eachcol(X)]
+        @test λ ≈ exact rtol = 1.0e-10
+        reverse = AutoReactant(; mode = AutoEnzyme(; mode = Enzyme.Reverse))
+        @test_throws "must be a forward mode" Walnuts.Target(ℓ; backend = reverse)
     end
 
     @testset "stiff directions take the compiled Hessian-vector product" begin

@@ -320,8 +320,9 @@ function Walnuts.curvature_coefficients(
     key = (:curvature, iterations, map(signature, args)...)
     program = compiled!(target, key) do
         ℓ = target.ℓ
+        mode = Walnuts.forward_mode(target.backend)
         coefficients(X, start, inverse_mass) = Walnuts.lanczos_coefficients(
-            whitened_hessian(ℓ, inverse_mass, X), start, iterations
+            whitened_hessian(ℓ, mode, inverse_mass, X), start, iterations
         )
         @compile coefficients(args...)
     end
@@ -335,9 +336,9 @@ host_array(x) = Array(x)
 
 # The function `V ->` the matrix whose column `p` is `Lᵀ H(x_p) L V[:, p]` (see
 # `Walnuts.whitened_hessian_products`), with the products of all columns batched.
-whitened_hessian(ℓ, inverse_mass, X) = function (V)
+whitened_hessian(ℓ, mode, inverse_mass, X) = function (V)
     U = Walnuts.unwhitened(inverse_mass, V)
-    HU = batch_chains((_, x, u) -> hessian_product(ℓ, x, u), size(X, 2), (;), X, U)
+    HU = batch_chains((_, x, u) -> hessian_product(ℓ, mode, x, u), size(X, 2), (;), X, U)
     return Walnuts.whitened(inverse_mass, -HU)
 end
 
@@ -347,8 +348,9 @@ function Walnuts.negative_hessian_products(::AutoReactant, target)
         args = (device(θ), device(V))
         key = (:hvp, map(signature, args)...)
         program = compiled!(target, key) do
+            mode = Walnuts.forward_mode(target.backend)
             negative_products(θ, V) = -batch_chains(
-                (shared, v) -> hessian_product(ℓ, shared.θ, v), size(V, 2), (; θ), V
+                (shared, v) -> hessian_product(ℓ, mode, shared.θ, v), size(V, 2), (; θ), V
             )
             @compile negative_products(args...)
         end
@@ -356,13 +358,25 @@ function Walnuts.negative_hessian_products(::AutoReactant, target)
     end
 end
 
+function Walnuts.forward_mode(backend::AutoReactant)
+    mode = backend.mode.mode
+    isnothing(mode) && return Enzyme.Forward
+    mode isa Enzyme.ForwardMode || throw(
+        ArgumentError(
+            "the mode of the AutoEnzyme of $backend differentiates the gradient in " *
+                "Hessian-vector products and must be a forward mode, got $mode"
+        )
+    )
+    return mode
+end
+
 # The product of the Hessian of the log density at `x` with `u`: the log density's own, or
-# forward-mode differentiation of its gradient.
-function hessian_product(ℓ, x, u)
+# forward-mode differentiation in `mode` of its gradient.
+function hessian_product(ℓ, mode, x, u)
     Walnuts.has_hessian_vector_product(ℓ) &&
         return last(Walnuts.logdensity_and_hessian_vector_product(ℓ, x, u))
     gradient_at(θ) = last(logdensity_and_gradient(ℓ, θ))
-    return only(Enzyme.autodiff(Enzyme.Forward, gradient_at, Enzyme.Duplicated(x, u)))
+    return only(Enzyme.autodiff(mode, gradient_at, Enzyme.Duplicated(x, u)))
 end
 
 # The arrays `xs` stacked along a new trailing dimension.

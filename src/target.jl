@@ -38,8 +38,19 @@ function check_backend(backend::AutoReactant)
     isnothing(Base.get_extension(@__MODULE__, :WalnutsReactantExt)) && throw(
         ArgumentError("the backend $backend needs Reactant: load it with `using Reactant`")
     )
+    forward_mode(backend)
     return nothing
 end
+
+"""
+    Walnuts.forward_mode(backend::ADTypes.AutoReactant)
+
+The Enzyme mode of the forward-mode differentiation of the gradient in Hessian-vector products
+with Reactant: the mode of the backend's `AutoEnzyme`, for example
+`AutoReactant(; mode = AutoEnzyme(; mode = Enzyme.set_strong_zero(Enzyme.Forward)))`, or
+`Enzyme.Forward` when it has none. A mode that is not a forward mode throws.
+"""
+function forward_mode end
 
 check_backend(backend) = throw(
     ArgumentError("the backend must be nothing or ADTypes.AutoReactant(), got $backend")
@@ -110,7 +121,8 @@ column of the matrix `V`, with `θ`, `V` and the result on the host. On the host
 [`Walnuts.logdensity_and_hessian_vector_product`](@ref) one column at a time. With Reactant it
 runs one compiled program per type and shape of `θ` and `V`, kept in the target, on the
 products of the log density if it has them (see [`Walnuts.has_hessian_vector_product`](@ref)),
-and otherwise on forward-mode differentiation with Enzyme of its gradient.
+and otherwise on forward-mode differentiation with Enzyme of its gradient, in the mode of
+[`Walnuts.forward_mode`](@ref).
 """
 function negative_hessian_products(::Nothing, target)
     ℓ = target.ℓ
