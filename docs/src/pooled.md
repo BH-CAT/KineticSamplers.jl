@@ -1,5 +1,5 @@
 ```@meta
-CurrentModule = Walnuts
+CurrentModule = KineticSamplers
 ```
 
 # Pooled adaptation
@@ -13,23 +13,23 @@ compiled run, so the gradients of all chains are evaluated together.
 ## Running it
 
 ```julia
-adapt = Walnuts.PooledAdaptation(150_000)    # gradients per chain
+adapt = KineticSamplers.PooledAdaptation(150_000)    # gradients per chain
 rngs = [Random.Xoshiro(k) for k in 1:K]
-chains, params, history = Walnuts.warmup(rngs, adapt, Walnuts.MCLMC(), ℓ, Θ)
+chains, params, history = KineticSamplers.warmup(rngs, adapt, KineticSamplers.MCLMC(), ℓ, Θ)
 ```
 
 `Θ` holds one starting position per column, on the host. The log density `ℓ` implements
 LogDensityProblems with gradients, and runs on the host. To run the chains with Reactant
-instead, pass a [`Walnuts.Target`](@ref) with the `AutoReactant` backend of ADTypes:
+instead, pass a [`KineticSamplers.Target`](@ref) with the `AutoReactant` backend of ADTypes:
 
 ```julia
 using ADTypes: AutoReactant
 using Reactant: Reactant, ReactantRNG
 
-target = Walnuts.Target(ℓ; backend = AutoReactant())
+target = KineticSamplers.Target(ℓ; backend = AutoReactant())
 rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
-chains, params, history = Walnuts.warmup(rngs, adapt, Walnuts.MCLMC(), target, Θ)
-chains, trace = Walnuts.run(rngs, Walnuts.MCLMC(), target, params, chains, 1000)
+chains, params, history = KineticSamplers.warmup(rngs, adapt, KineticSamplers.MCLMC(), target, Θ)
+chains, trace = KineticSamplers.run(rngs, KineticSamplers.MCLMC(), target, params, chains, 1000)
 ```
 
 The warmup compiles each program the first time it needs it and keeps it in the target: the
@@ -52,8 +52,8 @@ the inverse mass again.
 
 The generators are `ReactantRNG`s with their seeds on the device, as above, or host generators
 such as `Random.Xoshiro`, from each of which the warmup draws two numbers at its start to seed a
-`ReactantRNG` for its chain (see [`Walnuts.backend_rngs`](@ref)). Equal host generators thus
-give equal warmups.
+`ReactantRNG` for its chain (see [`KineticSamplers.backend_rngs`](@ref)). Equal host generators
+thus give equal warmups.
 
 `between_blocks(chains, (; phase, block, gradients))` is called after every block and returns
 the chains to continue with. It is where moves specific to a problem go. `phase` is
@@ -120,7 +120,7 @@ is compiled. By default it gives about 300 blocks per warmup (see [`block_length
 step-size rules update once per block, and what they need is a number of blocks, not of steps:
 a longer block only makes each update less noisy. Refits must be at least `min_refit_blocks`
 blocks apart (10 by default), so that the step size settles between them;
-[`Walnuts.init`](@ref) throws otherwise.
+[`KineticSamplers.init`](@ref) throws otherwise.
 
 ## The inverse mass
 
@@ -129,10 +129,10 @@ correction from the geometric mean of the draw covariance and the inverse gradie
 with at most `max_rank = 100` directions, at most `max_wide = 80` of them wider than the
 diagonal scale. With `mass.stiff`, the fit also shrinks the inverse mass along stiff directions
 (see [`StiffDirections`](@ref)). Their Hessian-vector products are by default those of the
-target (see [`Walnuts.negative_hessian_products`](@ref)): of the log density on the host, which
-must then have them (see [`Walnuts.has_hessian_vector_product`](@ref)), and with Reactant those
-of the log density if it has them and otherwise forward-mode differentiation by Enzyme of its
-gradient, compiled. `StiffDirections(hvp)` uses `hvp` instead.
+target (see [`KineticSamplers.negative_hessian_products`](@ref)): of the log density on the
+host, which must then have them (see [`KineticSamplers.has_hessian_vector_product`](@ref)), and
+with Reactant those of the log density if it has them and otherwise forward-mode differentiation
+by Enzyme of its gradient, compiled. `StiffDirections(hvp)` uses `hvp` instead.
 
 Records are spaced by the time the dynamics advance, not by blocks. With ``r`` the
 `record_length`, by default ``\sqrt d`` (the MCLMC trajectory length during adaptation), and
@@ -187,10 +187,10 @@ variance per dimension, the fraction of divergent steps and the mean energy erro
 all chains. The warmup history holds them for every block. Between blocks of sampling,
 [`check_energy`](@ref) throws when the variance exceeds 4 times the target or more than 1% of
 the steps diverge, so a run whose step size has become too large where the chains are stops
-instead of producing biased draws. An MCLMC [`Walnuts.warmup`](@ref) ends with this check at the
-adaptation's target, on the blocks of its last phase, which run at the adapted step size: the
-final phase if there is one, else the last window, or without a window the adaptation blocks
-after the last refit; `check = false` turns it off.
+instead of producing biased draws. An MCLMC [`KineticSamplers.warmup`](@ref) ends with this
+check at the adaptation's target, on the blocks of its last phase, which run at the adapted step
+size: the final phase if there is one, else the last window, or without a window the adaptation
+blocks after the last refit; `check = false` turns it off.
 
 The energy error variance cannot see a few stiff directions (see
 [Stiff modes in MCLMC](@ref)), so a run that passes the check can still be biased along them.
@@ -229,8 +229,9 @@ adaptation after the burn-in. It finds ``\lambda_{\max}`` at each position by
 [`lanczos_coefficients`](@ref)), on Hessian-vector products at `K` positions at a time. The
 products are, in order of preference:
 
-- the log density's own, if it defines [`Walnuts.logdensity_and_hessian_vector_product`](@ref)
-  and [`Walnuts.has_hessian_vector_product`](@ref), or has the dense Hessian
+- the log density's own, if it defines
+  [`KineticSamplers.logdensity_and_hessian_vector_product`](@ref) and
+  [`KineticSamplers.has_hessian_vector_product`](@ref), or has the dense Hessian
   (LogDensityProblems capabilities of order 2);
 - with Reactant, forward-mode differentiation by Enzyme of the gradient;
 - on the host, central differences of the gradient (see [`whitened_hessian_products`](@ref)).
@@ -260,8 +261,8 @@ curvature of a few directions, such as the curved coordinates of a banana or sti
 that the inverse mass does not whiten, is far above that of the bulk. Otherwise it leaves the
 step size unchanged.
 
-The history returned by [`Walnuts.warmup`](@ref) holds the cap as `curvature`: the cap, the
-quantile ``\lambda_q`` it used, the median, 0.9 and 0.99 quantiles and maximum of
+The history returned by [`KineticSamplers.warmup`](@ref) holds the cap as `curvature`: the cap,
+the quantile ``\lambda_q`` it used, the median, 0.9 and 0.99 quantiles and maximum of
 ``\lambda_{\max}``, the number of positions, the gradients per chain it cost, and
 ``\lambda_{\max}`` at each position. `curvature_cap = false` turns it off. MAMS and WALNUTS,
 whose Metropolis correction makes their draws exact at any step size, do not use it and reject

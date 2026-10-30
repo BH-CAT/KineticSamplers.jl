@@ -8,7 +8,7 @@
                          restart_step_size=false)
 
 Adaptation of [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref) over
-`num_warmup` iterations, run by [`Walnuts.warmup`](@ref). The step size adapts by
+`num_warmup` iterations, run by [`KineticSamplers.warmup`](@ref). The step size adapts by
 - for MAMS, the Optimisers.jl rule `step_size` (see [`StepSizeAdapter`](@ref)) with gradient
   `target_accept - α`, where `α` is a transition's acceptance probability;
 - for MCLMC, the fit of Robnik et al. (2023) that targets an energy-error variance of
@@ -243,13 +243,13 @@ Base.copy(astate::IsokineticAdaptationState) = IsokineticAdaptationState(
 )
 
 """
-    Walnuts.init(adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, θ;
+    KineticSamplers.init(adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, θ;
                  step_size=nothing, inverse_mass=nothing, rng=Random.default_rng())
 
-The adaptation state at `θ` for the main phase of `adapt` (see [`Walnuts.warmup`](@ref)),
-starting from `step_size` (by default `√d / 5` for MAMS and `√d / 4` for MCLMC, as in
-BlackJAX) and `inverse_mass` (ones by default; it must not be given when the inverse mass is
-fixed).
+The adaptation state at `θ` for the main phase of `adapt` (see
+[`KineticSamplers.warmup`](@ref)), starting from `step_size` (by default `√d / 5` for MAMS and
+`√d / 4` for MCLMC, as in BlackJAX) and `inverse_mass` (ones by default; it must not be given
+when the inverse mass is fixed).
 """
 function init(
         adapt::IsokineticAdaptation, alg::Isokinetic, ℓ, θ; step_size = nothing,
@@ -269,10 +269,10 @@ function init(
 end
 
 """
-    Walnuts.step(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, astate)
+    KineticSamplers.step(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, astate)
 
-One adaptation iteration: a [`Walnuts.step`](@ref) of `alg` with the current parameters, then
-an update of the step size, the mass estimate and (while it is tied to the step size) the
+One adaptation iteration: a [`KineticSamplers.step`](@ref) of `alg` with the current parameters,
+then an update of the step size, the mass estimate and (while it is tied to the step size) the
 trajectory length. Returns `(astate′, info)`, where `info` adds the `step_size` and
 `trajectory_length` used to the fields of the sampler's `info`.
 """
@@ -294,12 +294,12 @@ function step(rng, adapt::IsokineticAdaptation, alg::Isokinetic, ℓ, astate::Is
 end
 
 """
-    Walnuts.run(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, astate, n)
+    KineticSamplers.run(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, astate, n)
 
-`n` adaptation iterations ([`Walnuts.step`](@ref)) in one loop, which is one compiled program
-under Reactant. Returns `(astate′, trace)` as for the sampler's [`Walnuts.run`](@ref), with
-`step_size` and `trajectory_length` vectors added. A compiled run reuses `astate`'s buffers
-for `astate′`, so `astate` cannot be used after the call.
+`n` adaptation iterations ([`KineticSamplers.step`](@ref)) in one loop, which is one compiled
+program under Reactant. Returns `(astate′, trace)` as for the sampler's
+[`KineticSamplers.run`](@ref), with `step_size` and `trajectory_length` vectors added. A
+compiled run reuses `astate`'s buffers for `astate′`, so `astate` cannot be used after the call.
 """
 function run(
         rng, adapt::IsokineticAdaptation, alg::Isokinetic, ℓ,
@@ -314,7 +314,7 @@ end
 adaptation_vectors(::IsokineticAdaptation, θ, indices) = (; trajectory_length = similar(θ, indices))
 
 """
-    Walnuts.parameters(adapt::IsokineticAdaptation, astate::IsokineticAdaptationState)
+    KineticSamplers.parameters(adapt::IsokineticAdaptation, astate::IsokineticAdaptationState)
 
 The [`IsokineticParameters`](@ref) reached: the adapted step size (the averaged iterate for
 [`DualAveraging`](@ref)), the trajectory length (tied to that step size during the main phase
@@ -331,14 +331,14 @@ trajectory_length(astate::IsokineticAdaptationState, h) = ifelse(
 )
 
 """
-    Walnuts.warmup(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, θ;
+    KineticSamplers.warmup(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, θ;
                    step_size=nothing, inverse_mass=nothing)
 
 All phases of `adapt` from `θ` (see [`IsokineticAdaptation`](@ref)), each a
-[`Walnuts.run`](@ref); the trajectory length from the autocorrelation window is computed on the
-host. Returns `(state, params, traces)`: the [`IsokineticState`](@ref) reached, the
-[`IsokineticParameters`](@ref) to sample with, and the traces of the phases run (`opening`
-when `adapt.opening > 0`, `main`, and with `trajectory = :autocorrelation` also `window` and
+[`KineticSamplers.run`](@ref); the trajectory length from the autocorrelation window is computed
+on the host. Returns `(state, params, traces)`: the [`IsokineticState`](@ref) reached, the
+[`IsokineticParameters`](@ref) to sample with, and the traces of the phases run (`opening` when
+`adapt.opening > 0`, `main`, and with `trajectory = :autocorrelation` also `window` and
 `final`).
 """
 function warmup(

@@ -10,7 +10,7 @@ that tests can rebuild an orbit from any of its points.
 module ReferenceWalnuts
 
 using LinearAlgebra: dot
-using Walnuts: draw_momentum, draw_direction, draw_uniform
+using KineticSamplers: draw_momentum, draw_direction, draw_uniform
 
 struct Span{V, T, P}
     θ_bk::V

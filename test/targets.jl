@@ -106,7 +106,7 @@ LogDensityProblems.dimension(target::SteppedGaussian) = target.d
 Zero-mean Gaussian with precision `I + (curvature - 1) U Uᵀ` for the orthonormal columns `U` of
 `directions`. Calling it on `θ` returns `(log density, gradient)`; it also implements
 LogDensityProblems, and `precision(target, v)` is its Hessian of the negative log density
-times `v`, which is also its `Walnuts.logdensity_and_hessian_vector_product`, negated.
+times `v`, which is also its `KineticSamplers.logdensity_and_hessian_vector_product`, negated.
 """
 struct StiffGaussian{M, T}
     directions::M
@@ -123,8 +123,8 @@ end
 
 LogDensityProblems.dimension(target::StiffGaussian) = size(target.directions, 1)
 
-Walnuts.has_hessian_vector_product(::Type{<:StiffGaussian}) = true
-Walnuts.logdensity_and_hessian_vector_product(target::StiffGaussian, θ, v) =
+KineticSamplers.has_hessian_vector_product(::Type{<:StiffGaussian}) = true
+KineticSamplers.logdensity_and_hessian_vector_product(target::StiffGaussian, θ, v) =
     (first(target(θ)), -precision(target, v))
 
 const CallableTarget = Union{
@@ -175,21 +175,21 @@ LogDensityProblems.capabilities(::Type{<:QuarticProducts}) = LogDensityProblems.
 LogDensityProblems.dimension(target::QuarticProducts) = LogDensityProblems.dimension(target.quartic)
 LogDensityProblems.logdensity_and_gradient(target::QuarticProducts, θ) =
     LogDensityProblems.logdensity_and_gradient(target.quartic, θ)
-Walnuts.has_hessian_vector_product(::Type{<:QuarticProducts}) = true
+KineticSamplers.has_hessian_vector_product(::Type{<:QuarticProducts}) = true
 
-function Walnuts.logdensity_and_hessian_vector_product(target::QuarticProducts, θ, v)
+function KineticSamplers.logdensity_and_hessian_vector_product(target::QuarticProducts, θ, v)
     QUARTIC_PRODUCTS[] += 1
     logp = LogDensityProblems.logdensity(target.quartic, θ)
     return logp, -(3 .* θ .^ 2 .* v .+ target.quartic.A * v)
 end
 
 """
-    FreezingTarget(target::Walnuts.Target; frozen=0)
+    FreezingTarget(target::KineticSamplers.Target; frozen=0)
 
-A target for [`Walnuts.warmup`](@ref) that runs `target`, records in `starts` the positions of
-every start of the chains, and keeps chain 2 where it was in the first `frozen` blocks: on the
-host by restoring its state, and on a device by restarting all chains with chain 2 at its
-position before the block.
+A target for [`KineticSamplers.warmup`](@ref) that runs `target`, records in `starts` the
+positions of every start of the chains, and keeps chain 2 where it was in the first `frozen`
+blocks: on the host by restoring its state, and on a device by restarting all chains with chain
+2 at its position before the block.
 """
 struct FreezingTarget{T}
     target::T
@@ -205,19 +205,22 @@ LogDensityProblems.dimension(f::FreezingTarget) = LogDensityProblems.dimension(f
 LogDensityProblems.logdensity_and_gradient(f::FreezingTarget, θ) =
     LogDensityProblems.logdensity_and_gradient(f.target.ℓ, θ)
 
-function Walnuts.init_chains(alg, target::Walnuts.Target{<:FreezingTarget}, Θ; rngs = nothing)
+function KineticSamplers.init_chains(alg, target::KineticSamplers.Target{<:FreezingTarget}, Θ;
+        rngs = nothing)
     f = target.ℓ
     push!(f.starts, Array(Θ))
-    return Walnuts.init_chains(alg, f.target, Θ; rngs)
+    return KineticSamplers.init_chains(alg, f.target, Θ; rngs)
 end
 
-function Walnuts.run_block(
-        target::Walnuts.Target{<:FreezingTarget}, rngs, alg, params, chains, trace, n, recorder
+function KineticSamplers.run_block(
+        target::KineticSamplers.Target{<:FreezingTarget}, rngs, alg, params, chains, trace, n,
+        recorder
     )
     f = target.ℓ
     f.blocks[] += 1
     before = copy(chains.state)
-    chains, trace = Walnuts.run_block(f.target, rngs, alg, params, chains, trace, n, recorder)
+    chains, trace =
+        KineticSamplers.run_block(f.target, rngs, alg, params, chains, trace, n, recorder)
     f.blocks[] <= f.frozen || return chains, trace
     if chains.state.θ isa Array
         chains.state.θ[:, 2] = before.θ[:, 2]
@@ -227,7 +230,7 @@ function Walnuts.run_block(
     end
     after = Array(chains.state.θ)
     after[:, 2] = Array(before.θ)[:, 2]
-    return Walnuts.init_chains(alg, f.target, after; rngs), trace
+    return KineticSamplers.init_chains(alg, f.target, after; rngs), trace
 end
 
 """

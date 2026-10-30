@@ -1,28 +1,28 @@
 """
-    Walnuts.Target(ℓ; backend=nothing)
+    KineticSamplers.Target(ℓ; backend=nothing)
 
 The log density `ℓ` and the backend the samplers run it on. `ℓ` implements LogDensityProblems
 with gradients (`capabilities`, `dimension` and `logdensity_and_gradient`) and, optionally,
-[`Walnuts.logdensity_and_hessian_vector_product`](@ref). The backend is one of
+[`KineticSamplers.logdensity_and_hessian_vector_product`](@ref). The backend is one of
 
 - `nothing`: plain Julia on the host;
 - `ADTypes.AutoReactant()`: programs that the samplers compile with Reactant, which must be
   loaded, and run on Reactant's default device. The log density must trace under Reactant.
 
-[`Walnuts.warmup`](@ref) with a [`PooledAdaptation`](@ref), [`Walnuts.init_chains`](@ref) and
-the [`Walnuts.run`](@ref) of [`Chains`](@ref) take a target in place of `ℓ`; given `ℓ` itself,
-they run it as `Target(ℓ)`. With Reactant they compile each program the first time they need
-it and keep it in the target, keyed on the algorithm, the block length and the types and shapes
-of the arrays, so later calls with values of the same shapes reuse it. Host arrays and numbers
-passed to them (starting positions, parameters, chains) move to the device on each call; those
-already on the device are used as they are, so parameters moved once with
-`Reactant.to_rarray(params; track_numbers = Number)` before repeated runs are not copied again.
-Each run returns a new chain state and trace on the device, whose memory Reactant frees when
-Julia's garbage collector finalizes them. A generator is either a
-`Reactant.ReactantRNG` whose seed is on the device, which advances there, or a host
+[`KineticSamplers.warmup`](@ref) with a [`PooledAdaptation`](@ref),
+[`KineticSamplers.init_chains`](@ref) and the [`KineticSamplers.run`](@ref) of [`Chains`](@ref)
+take a target in place of `ℓ`; given `ℓ` itself, they run it as `Target(ℓ)`. With Reactant they
+compile each program the first time they need it and keep it in the target, keyed on the
+algorithm, the block length and the types and shapes of the arrays, so later calls with values
+of the same shapes reuse it. Host arrays and numbers passed to them (starting positions,
+parameters, chains) move to the device on each call; those already on the device are used as
+they are, so parameters moved once with `Reactant.to_rarray(params; track_numbers = Number)`
+before repeated runs are not copied again. Each run returns a new chain state and trace on the
+device, whose memory Reactant frees when Julia's garbage collector finalizes them. A generator
+is either a `Reactant.ReactantRNG` whose seed is on the device, which advances there, or a host
 `Random.AbstractRNG`, from which each call draws two `UInt64`s to seed a `ReactantRNG` for its
-chain (see [`Walnuts.backend_rngs`](@ref)); the warmup draws them once, at its start. Equal host
-generators thus give equal draws.
+chain (see [`KineticSamplers.backend_rngs`](@ref)); the warmup draws them once, at its start.
+Equal host generators thus give equal draws.
 """
 struct Target{L, B}
     ℓ::L
@@ -39,7 +39,7 @@ Target(ℓ; backend = nothing) = Target{typeof(ℓ), typeof(backend)}(ℓ, backe
 check_backend(::Nothing) = nothing
 
 function check_backend(backend::AutoReactant)
-    isnothing(Base.get_extension(@__MODULE__, :WalnutsReactantExt)) && throw(
+    isnothing(Base.get_extension(@__MODULE__, :KineticSamplersReactantExt)) && throw(
         ArgumentError("the backend $backend needs Reactant: load it with `using Reactant`")
     )
     forward_mode(backend)
@@ -47,7 +47,7 @@ function check_backend(backend::AutoReactant)
 end
 
 """
-    Walnuts.forward_mode(backend::ADTypes.AutoReactant)
+    KineticSamplers.forward_mode(backend::ADTypes.AutoReactant)
 
 The Enzyme mode of the forward-mode differentiation of the gradient in Hessian-vector products
 with Reactant: the mode of the backend's `AutoEnzyme`, for example
@@ -61,7 +61,7 @@ check_backend(backend) = throw(
 )
 
 """
-    Walnuts.backend_rngs(backend, rngs)
+    KineticSamplers.backend_rngs(backend, rngs)
 
 The generators `rngs`, one per chain, as `backend` draws from them: `rngs` itself on the host,
 and with `ADTypes.AutoReactant()` a `Reactant.ReactantRNG` for each, the generator itself if it
@@ -74,16 +74,17 @@ as_target(ℓ) = Target(ℓ)
 
 log_density_state(target::Target, θ) = throw(
     ArgumentError(
-        "only Walnuts.warmup with a PooledAdaptation, Walnuts.init_chains and the " *
-            "Walnuts.run of Chains take a Walnuts.Target; pass the log density `target.ℓ` here"
+        "only KineticSamplers.warmup with a PooledAdaptation, KineticSamplers.init_chains " *
+            "and the KineticSamplers.run of Chains take a KineticSamplers.Target; pass the " *
+            "log density `target.ℓ` here"
     )
 )
 
 """
-    Walnuts.has_hessian_vector_product(T::Type)
+    KineticSamplers.has_hessian_vector_product(T::Type)
 
 Whether the log densities of type `T` (or of the type of a value, for convenience) support
-[`Walnuts.logdensity_and_hessian_vector_product`](@ref). By default, those whose
+[`KineticSamplers.logdensity_and_hessian_vector_product`](@ref). By default, those whose
 `LogDensityProblems.capabilities` are at least `LogDensityOrder(2)`, which use the fallback
 through the dense Hessian. A type that implements the product without the dense Hessian
 defines a method returning `true`.
@@ -96,21 +97,22 @@ end
 has_hessian_vector_product(x) = has_hessian_vector_product(typeof(x))
 
 """
-    Walnuts.logdensity_and_hessian_vector_product(ℓ, x, v)
+    KineticSamplers.logdensity_and_hessian_vector_product(ℓ, x, v)
 
 The log density `ℓ` at `x` and the product of its Hessian at `x` with the vector `v`. The
 fallback, for log densities whose `LogDensityProblems.capabilities` are at least
 `LogDensityOrder(2)`, multiplies the dense Hessian of
 `LogDensityProblems.logdensity_gradient_and_hessian` with `v`. A log density can define a
 method to supply its own product, together with
-[`Walnuts.has_hessian_vector_product`](@ref).
+[`KineticSamplers.has_hessian_vector_product`](@ref).
 """
 function logdensity_and_hessian_vector_product(ℓ, x, v)
     order = capabilities(ℓ)
     order isa LogDensityOrder && order >= LogDensityOrder(2) || throw(
         ArgumentError(
             "the log density has no Hessian-vector product: its capabilities are $order, " *
-                "and it defines no method of Walnuts.logdensity_and_hessian_vector_product"
+                "and it defines no method of " *
+                "KineticSamplers.logdensity_and_hessian_vector_product"
         )
     )
     logp, _, H = logdensity_gradient_and_hessian(ℓ, x)
@@ -118,23 +120,24 @@ function logdensity_and_hessian_vector_product(ℓ, x, v)
 end
 
 """
-    Walnuts.negative_hessian_products(backend, target::Walnuts.Target)
+    KineticSamplers.negative_hessian_products(backend, target::KineticSamplers.Target)
 
 The function `(θ, V) ->` the Hessian of the negative log density of `target` at `θ` times each
 column of the matrix `V`, with `θ`, `V` and the result on the host. On the host it takes
-[`Walnuts.logdensity_and_hessian_vector_product`](@ref) one column at a time. With Reactant it
-runs one compiled program per type and shape of `θ` and `V`, kept in the target, on the
-products of the log density if it has them (see [`Walnuts.has_hessian_vector_product`](@ref)),
-and otherwise on forward-mode differentiation with Enzyme of its gradient, in the mode of
-[`Walnuts.forward_mode`](@ref).
+[`KineticSamplers.logdensity_and_hessian_vector_product`](@ref) one column at a time. With
+Reactant it runs one compiled program per type and shape of `θ` and `V`, kept in the target, on
+the products of the log density if it has them (see
+[`KineticSamplers.has_hessian_vector_product`](@ref)), and otherwise on forward-mode
+differentiation with Enzyme of its gradient, in the mode of
+[`KineticSamplers.forward_mode`](@ref).
 """
 function negative_hessian_products(::Nothing, target)
     ℓ = target.ℓ
     has_hessian_vector_product(ℓ) || throw(
         ArgumentError(
             "the log density has no Hessian-vector product: it defines no method of " *
-                "Walnuts.logdensity_and_hessian_vector_product and its capabilities are " *
-                "$(capabilities(ℓ)); pass `hvp` to StiffDirections"
+                "KineticSamplers.logdensity_and_hessian_vector_product and its capabilities " *
+                "are $(capabilities(ℓ)); pass `hvp` to StiffDirections"
         )
     )
     product(θ, v) = last(logdensity_and_hessian_vector_product(ℓ, θ, v))
@@ -142,10 +145,10 @@ function negative_hessian_products(::Nothing, target)
 end
 
 """
-    Walnuts.init_chains(alg, target::Walnuts.Target, Θ; rngs=nothing)
+    KineticSamplers.init_chains(alg, target::KineticSamplers.Target, Θ; rngs=nothing)
 
 [`Chains`](@ref) started at the columns of `Θ` for the log density of `target`, on its backend
-(see [`Walnuts.Target`](@ref)).
+(see [`KineticSamplers.Target`](@ref)).
 """
 init_chains(alg, target::Target, Θ; rngs = nothing) =
     start_chains(target.backend, target, alg, Θ, rngs)
@@ -153,10 +156,10 @@ init_chains(alg, target::Target, Θ; rngs = nothing) =
 start_chains(::Nothing, target, alg, Θ, rngs) = init_chains(alg, target.ℓ, Θ; rngs)
 
 """
-    Walnuts.run(rngs, alg, target::Walnuts.Target, params, chains::Chains, n)
+    KineticSamplers.run(rngs, alg, target::KineticSamplers.Target, params, chains::Chains, n)
 
-The [`Walnuts.run`](@ref) of `chains` for the log density of `target`, on its backend (see
-[`Walnuts.Target`](@ref)).
+The [`KineticSamplers.run`](@ref) of `chains` for the log density of `target`, on its backend
+(see [`KineticSamplers.Target`](@ref)).
 """
 run(rngs::AbstractVector, alg::Sampler, target::Target, params, chains::Chains, n::Integer) =
     run_chains(target.backend, target, rngs, alg, params, chains, n)
@@ -165,7 +168,7 @@ run_chains(::Nothing, target, rngs, alg, params, chains, n) =
     run(rngs, alg, target.ℓ, params, chains, n)
 
 """
-    run_block(target::Walnuts.Target, rngs, alg, params, chains::Chains, trace, n, recorder)
+    run_block(target::KineticSamplers.Target, rngs, alg, params, chains::Chains, trace, n, recorder)
 
 The [`run_recorded`](@ref) of `chains` for the log density of `target`, on its backend, as
 `(chains′, trace′)`. `trace` is `nothing` or the `trace′` of an earlier call with the same

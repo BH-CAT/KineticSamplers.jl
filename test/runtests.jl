@@ -1,5 +1,5 @@
-using Walnuts
-using Walnuts: ScriptedDraws, StepSizeAdapter, WALNUTS, WalnutsParameters, WalnutsState,
+using KineticSamplers
+using KineticSamplers: ScriptedDraws, StepSizeAdapter, WALNUTS, WalnutsParameters, WalnutsState,
     WalnutsAdaptation, LowRankInverseMass
 using LinearAlgebra: Diagonal, I, Symmetric, diag, dot, eigen, eigvals, normalize, qr, svd
 using MCMCDiagnosticTools: mcse
@@ -10,7 +10,7 @@ using Random: Xoshiro, randn, rand, randperm
 include("targets.jl")
 include("reference_walnuts.jl")
 
-@testset "Walnuts.jl" begin
+@testset "KineticSamplers.jl" begin
     include("test_draws.jl")
     include("test_step_size.jl")
     include("test_reference.jl")

@@ -1,5 +1,5 @@
 ```@meta
-CurrentModule = Walnuts
+CurrentModule = KineticSamplers
 ```
 
 # Step halving in MCLMC

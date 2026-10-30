@@ -6,9 +6,9 @@ Stiff directions added by a [`LowRankMassAdaptation`](@ref) to each estimate fro
 fraction `from` of its warmup on, following the stiff-core correction of Comrade's
 `FisherLowRank`. `hvp(θ, V)` returns the Hessian of the negative log density at `θ` times
 each column of the matrix `V`; under Reactant it must trace. Without `hvp`, the
-[`Walnuts.warmup`](@ref) of a [`PooledAdaptation`](@ref) takes the product from its
-[`Walnuts.Target`](@ref) (see [`Walnuts.negative_hessian_products`](@ref)), and the other
-adaptations reject the directions.
+[`KineticSamplers.warmup`](@ref) of a [`PooledAdaptation`](@ref) takes the product from its
+[`KineticSamplers.Target`](@ref) (see [`KineticSamplers.negative_hessian_products`](@ref)), and
+the other adaptations reject the directions.
 
 In the coordinates whitened by the estimate, a block of `block` orthonormal columns takes
 `iterations` steps of subspace iteration on the Hessians at `draws` of the held draws, evenly
@@ -71,7 +71,7 @@ stiff_slots(stiff::StiffDirections) = stiff.directions
     stiff_with_products(stiff, target::Target)
 
 `stiff`, or for [`StiffDirections`](@ref) without a Hessian-vector product the same directions
-with the product of `target` (see [`Walnuts.negative_hessian_products`](@ref)).
+with the product of `target` (see [`KineticSamplers.negative_hessian_products`](@ref)).
 """
 stiff_with_products(stiff, target) = stiff
 
@@ -85,7 +85,7 @@ check_stiff_products(stiff) = nothing
 check_stiff_products(::StiffDirections{Nothing}) = throw(
     ArgumentError(
         "StiffDirections without `hvp` take the Hessian-vector product from the " *
-            "Walnuts.Target of a pooled warmup only; pass `hvp` to StiffDirections"
+            "KineticSamplers.Target of a pooled warmup only; pass `hvp` to StiffDirections"
     )
 )
 

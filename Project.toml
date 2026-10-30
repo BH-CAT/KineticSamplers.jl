@@ -1,5 +1,5 @@
-name = "Walnuts"
-uuid = "ab6d2c97-0a04-45c4-9483-771ee0f4d127"
+name = "KineticSamplers"
+uuid = "2fa3abcd-f354-4857-91b5-59f9e3d45319"
 version = "0.1.0"
 authors = ["Paul Tiede <ptiede91@gmail.com> and contributors"]
 
@@ -16,7 +16,7 @@ ReactantCore = "a3311ec8-5e00-46d5-b541-4f83e724a433"
 Reactant = "3c362404-f566-11ee-1572-e11a4b42c853"
 
 [extensions]
-WalnutsReactantExt = "Reactant"
+KineticSamplersReactantExt = "Reactant"
 
 [compat]
 ADTypes = "1.19"

@@ -45,8 +45,8 @@ end
 mass from every draw, and no opening.
 """
 walnutpie_adaptation(; kwargs...) = WalnutsAdaptation(;
-    step_size = Walnuts.walnutpie_step_size_rule(), step_size_update = :macro_step,
-    mass = Walnuts.DiagonalMassAdaptation(; skip_unmoved = false), opening = 0, kwargs...
+    step_size = KineticSamplers.walnutpie_step_size_rule(), step_size_update = :macro_step,
+    mass = KineticSamplers.DiagonalMassAdaptation(; skip_unmoved = false), opening = 0, kwargs...
 )
 
 function write_problem(
@@ -116,14 +116,14 @@ function run_reference_warmup(problem, initial_mass)
         problem.cfg.max_error, problem.cfg.max_step_halvings, problem.cfg.max_depth, :endpoint
     )
     adapt = walnutpie_adaptation(; problem.cfg.min_micro_steps)
-    astate = Walnuts.init(
+    astate = KineticSamplers.init(
         adapt, problem.target, problem.θ0; step_size = problem.step,
         inverse_mass = inv.(initial_mass)
     )
     return map(1:problem.num_transitions) do _
-        inv_mass = Walnuts.parameters(adapt, astate).inverse_mass
-        astate, _ = Walnuts.step(draws, adapt, alg, problem.target, astate)
-        params = Walnuts.parameters(adapt, astate)
+        inv_mass = KineticSamplers.parameters(adapt, astate).inverse_mass
+        astate, _ = KineticSamplers.step(draws, adapt, alg, problem.target, astate)
+        params = KineticSamplers.parameters(adapt, astate)
         (; params.step_size, params.min_micro_steps, astate.state.logp, inv_mass, astate.state.θ)
     end
 end
@@ -132,13 +132,13 @@ function run_reference(problem)
     draws = ScriptedDraws(problem.normals, problem.directions, problem.uniforms)
     θ = problem.θ0
     logp, grad = problem.target(θ)
-    adam = StepSizeAdapter(problem.step, Walnuts.walnutpie_step_size_rule())
+    adam = StepSizeAdapter(problem.step, KineticSamplers.walnutpie_step_size_rule())
     return map(1:problem.num_transitions) do _
-        step = problem.adapt ? Walnuts.step_size(adam) : problem.step
+        step = problem.adapt ? KineticSamplers.step_size(adam) : problem.step
         alphas = Float64[]
         adapt = function (α)
             push!(alphas, α)
-            problem.adapt && (adam = Walnuts.update(adam, α))
+            problem.adapt && (adam = KineticSamplers.update(adam, α))
             return nothing
         end
         result = ReferenceWalnuts.transition(
@@ -187,7 +187,7 @@ end
         end
         @testset "warmup: $name" for (name, target, θ0, step) in problems
             problem = walnutpie_problem(target, θ0, step, cfg, 200; adapt = true, seed = 20261023)
-            initial_mass = Walnuts.initial_mass(last(target(θ0)))
+            initial_mass = KineticSamplers.initial_mass(last(target(θ0)))
             expected = run_walnutpie_warmup(driver, problem, initial_mass)
             actual = run_reference_warmup(problem, initial_mass)
             @test length(actual) == length(expected) == problem.num_transitions

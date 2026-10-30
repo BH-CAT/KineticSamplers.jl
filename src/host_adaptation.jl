@@ -2,13 +2,13 @@
     HostMassAdaptation(history::HistoryMassAdaptation)
 
 The adaptation of `history` with its store of draws and its fits on the host, between runs of
-[`Walnuts.run`](@ref). A run samples with a fixed inverse mass, and its trace adds, for each
-iteration, the draw's gradient (`grads`, one column per iteration), whether the draw moved
-(`kept`, see [`moved`](@ref)), and the warmup iteration it belongs to (`iteration`, from 0;
-it restarts at 0 when the opening ends). [`refit!`](@ref) then passes the run's draws to a
-[`HostMassStore`](@ref) and fits as `history` would. Every fit must fall on the last
-iteration of a run, and the store's arrays and the fit (with the stiff directions'
-Hessian-vector products) live on the host.
+[`KineticSamplers.run`](@ref). A run samples with a fixed inverse mass, and its trace adds, for
+each iteration, the draw's gradient (`grads`, one column per iteration), whether the draw moved
+(`kept`, see [`moved`](@ref)), and the warmup iteration it belongs to (`iteration`, from 0; it
+restarts at 0 when the opening ends). [`refit!`](@ref) then passes the run's draws to a
+[`HostMassStore`](@ref) and fits as `history` would. Every fit must fall on the last iteration
+of a run, and the store's arrays and the fit (with the stiff directions' Hessian-vector
+products) live on the host.
 """
 struct HostMassAdaptation{H <: HistoryMassAdaptation}
     history::H
@@ -49,11 +49,10 @@ mass_info(::HostMassAdaptation, iteration, state, info) =
     HostMassStore(adapt::WalnutsAdaptation, astate)
 
 The host side of the [`HostMassAdaptation`](@ref) `adapt.mass` for the adaptation state
-`astate` (from [`Walnuts.init`](@ref), on the host): the [`HistoryMassState`](@ref) `mass` of
-the stored draws, the fit inverse mass and its stiff summary, and `next`, the warmup
-iteration of the next draw. It holds plain arrays, so it can be serialized with the
-adaptation state; [`with_store_mass`](@ref) puts its inverse mass back into an adaptation
-state.
+`astate` (from [`KineticSamplers.init`](@ref), on the host): the [`HistoryMassState`](@ref)
+`mass` of the stored draws, the fit inverse mass and its stiff summary, and `next`, the warmup
+iteration of the next draw. It holds plain arrays, so it can be serialized with the adaptation
+state; [`with_store_mass`](@ref) puts its inverse mass back into an adaptation state.
 """
 mutable struct HostMassStore{M <: HistoryMassState}
     mass::M
@@ -122,8 +121,8 @@ function check_continues(ha, store, iterations)
         fit_due(ha, next) && j < lastindex(iterations) && throw(
             ArgumentError(
                 "a fit is due after warmup iteration $next, inside the run; runs must end " *
-                    "where Walnuts.fit_due(adapt.mass.history, iteration) holds, here " *
-                    "iterations $(ha.first_fit):$(ha.early_every):$(ha.early_end) and " *
+                    "where KineticSamplers.fit_due(adapt.mass.history, iteration) holds, " *
+                    "here iterations $(ha.first_fit):$(ha.early_every):$(ha.early_end) and " *
                     "$(ha.early_end):$(ha.late_every):$(ha.last_fit) below $(ha.num_warmup)"
             )
         )

@@ -1,4 +1,4 @@
-using Walnuts: MAMS, MCLMC
+using KineticSamplers: MAMS, MCLMC
 using ADTypes: AutoForwardDiff, AutoReactant
 using LinearAlgebra: eigmax
 using Statistics: quantile
@@ -6,7 +6,7 @@ using OffsetArrays: OffsetArray
 
 @testset "pooled adaptation" begin
     @testset "the store keeps or drops a record's chains together: K = $K" for K in (1, 4)
-        ha = Walnuts.HistoryMassAdaptation(
+        ha = KineticSamplers.HistoryMassAdaptation(
             10_000; min_draws = 12, max_fit_draws = 24, capacity = 32
         )
         n = 300
@@ -14,18 +14,19 @@ using OffsetArrays: OffsetArray
             n, trues(n); discard = ha.discard, min_draws = cld(ha.min_draws, K),
             capacity = ha.capacity ÷ K
         )
-        store = Walnuts.PooledMassStore(zeros(2, K))
+        store = KineticSamplers.PooledMassStore(zeros(2, K))
         agree = map(1:n) do r
             # Each position records its record number and chain.
             Θ = [fill(Float64(r), 1, K); reshape(collect(1.0:K), 1, K)]
-            Walnuts.observe!(store, ha, Θ, -Θ)
+            KineticSamplers.observe!(store, ha, Θ, -Θ)
             records, stride = expected[r]
             store.records == records && store.stride == stride &&
                 all(store.positions[i] == [fill(records[i], 1, K); reshape(1:K, 1, K)]
                     for i in eachindex(records))
         end
         @test all(agree)
-        selected = Walnuts.fit_selection(length(store.records), Walnuts.fit_records(ha, K))
+        selected =
+            KineticSamplers.fit_selection(length(store.records), KineticSamplers.fit_records(ha, K))
         chains_fit = reduce(hcat, store.positions[selected])[2, :]
         @test all(k -> count(==(k), chains_fit) == length(selected), 1:K)
     end
@@ -40,11 +41,11 @@ using OffsetArrays: OffsetArray
     @testset "warmup fits the covariance and reaches the target: $name" for (name, alg) in [
             ("MCLMC", MCLMC()), ("MAMS", MAMS()),
         ]
-        adapt = Walnuts.PooledAdaptation(20_000)
+        adapt = KineticSamplers.PooledAdaptation(20_000)
         phases = Symbol[]
         hook(chains, info) = (push!(phases, info.phase); chains)
         r = rngs()
-        chains, params, history = Walnuts.warmup(r, adapt, alg, ℓ, Θ; between_blocks = hook)
+        chains, params, history = KineticSamplers.warmup(r, adapt, alg, ℓ, Θ; between_blocks = hook)
         @test count(==(:adaptation), phases) == length(history.step_size)
         @test count(==(:window), phases) > 0
         @test (count(==(:final), phases) > 0) == (alg isa MAMS)
@@ -54,7 +55,7 @@ using OffsetArrays: OffsetArray
         # The generalized eigenvalues of the covariance and the inverse mass.
         ratios = eigvals(Symmetric(Σ), Symmetric(dense_inverse_mass(params.inverse_mass)))
         @test all(x -> 0.5 < x < 2, ratios)
-        chains, trace = Walnuts.run(r, alg, ℓ, params, chains, 2000)
+        chains, trace = KineticSamplers.run(r, alg, ℓ, params, chains, 2000)
         if alg isa MCLMC
             ξ = mean(abs2, trace.energy_error) / d
             @test 1 / 3 < ξ / 2.6e-4 < 3
@@ -65,21 +66,22 @@ using OffsetArrays: OffsetArray
 
     @testset "refits restart the chains and keep the columns" begin
         alg = MCLMC()
-        adapt = Walnuts.PooledAdaptation(6000; block = 10, window = 0)
-        counting = FreezingTarget(Walnuts.Target(ℓ))
-        _, _, history = Walnuts.warmup(rngs(), adapt, alg, Walnuts.Target(counting), Θ)
+        adapt = KineticSamplers.PooledAdaptation(6000; block = 10, window = 0)
+        counting = FreezingTarget(KineticSamplers.Target(ℓ))
+        _, _, history =
+            KineticSamplers.warmup(rngs(), adapt, alg, KineticSamplers.Target(counting), Θ)
         @test length(counting.starts) == 1 + count(history.refit)
         @test !haskey(history, :trajectory_length)
 
-        pstate = Walnuts.init(adapt, alg, Θ)
+        pstate = KineticSamplers.init(adapt, alg, Θ)
         columns = size(pstate.inverse_mass.vecs)
         r = rngs()
-        chains = Walnuts.init_chains(alg, ℓ, Θ; rngs = r)
+        chains = KineticSamplers.init_chains(alg, ℓ, Θ; rngs = r)
         while pstate.gradients < adapt.num_warmup
-            params = Walnuts.current_parameters(adapt, pstate)
+            params = KineticSamplers.current_parameters(adapt, pstate)
             from = Array(chains.state.θ)
-            chains, trace = Walnuts.run(r, alg, ℓ, params, chains, 10)
-            restart = Walnuts.observe_block!(pstate, adapt, from, chains, trace)
+            chains, trace = KineticSamplers.run(r, alg, ℓ, params, chains, 10)
+            restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
             @test isnothing(restart) == !last(pstate.history.refit)
             if last(pstate.history.refit)
                 @test restart == chains.state.θ
@@ -92,19 +94,19 @@ using OffsetArrays: OffsetArray
 
     @testset "EnergyNewton reaches the target from any start" begin
         alg = MCLMC()
-        adapt = Walnuts.PooledAdaptation(1000; refits = ())
+        adapt = KineticSamplers.PooledAdaptation(1000; refits = ())
         n = 50
         adapted = map((0.05, 20.0)) do h
-            pstate = Walnuts.init(adapt, alg, Θ; step_size = h)
+            pstate = KineticSamplers.init(adapt, alg, Θ; step_size = h)
             r = rngs()
-            chains = Walnuts.init_chains(alg, ℓ, Θ; rngs = r)
+            chains = KineticSamplers.init_chains(alg, ℓ, Θ; rngs = r)
             for _ in 1:60
-                params = Walnuts.current_parameters(adapt, pstate)
+                params = KineticSamplers.current_parameters(adapt, pstate)
                 from = Array(chains.state.θ)
-                chains, trace = Walnuts.run(r, alg, ℓ, params, chains, n)
-                Walnuts.observe_block!(pstate, adapt, from, chains, trace)
+                chains, trace = KineticSamplers.run(r, alg, ℓ, params, chains, n)
+                KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
             end
-            final = Walnuts.adapted_step_size(pstate.step_size)
+            final = KineticSamplers.adapted_step_size(pstate.step_size)
             @test all(x -> abs(x / final - 1) < 0.25, pstate.history.step_size[15:end])
             @test abs(mean(filter(isfinite, pstate.history.error[31:end]))) < 0.5
             final
@@ -114,12 +116,12 @@ using OffsetArrays: OffsetArray
 
     @testset "EnergyNewton steps, divergences and averaging" begin
         alg = MCLMC()
-        adapt = Walnuts.PooledAdaptation(1000; refits = ())
+        adapt = KineticSamplers.PooledAdaptation(1000; refits = ())
         target, dim = 2.6e-4, 100
-        start = Walnuts.EnergyNewtonAdapter(Walnuts.EnergyNewton(), [0.0])
+        start = KineticSamplers.EnergyNewtonAdapter(KineticSamplers.EnergyNewton(), [0.0])
         block(ξ, diverged) = (; energy_error = fill(sqrt(ξ * dim), 10, 2), diverged)
         update(ξ, diverged = falses(10, 2)) =
-            Walnuts.update_block(start, adapt, alg, block(ξ, diverged), dim)
+            KineticSamplers.update_block(start, adapt, alg, block(ξ, diverged), dim)
         next, statistic = update(target * 2.0^6)
         @test next.log_step_sizes ≈ [0.0, -log(2)]
         @test statistic ≈ 6 * log(2)
@@ -135,7 +137,8 @@ using OffsetArrays: OffsetArray
         rare = falses(100, 2)
         rare[1] = true
         long_block = (; energy_error = fill(sqrt(target * 1.0e-6 * dim), 100, 2), diverged = rare)
-        @test last(Walnuts.update_block(start, adapt, alg, long_block, dim)[1].log_step_sizes) ≈
+        @test last(KineticSamplers.update_block(start, adapt, alg, long_block,
+                dim)[1].log_step_sizes) ≈
             -log(1.25)
         half_diverged = [trues(5, 2); falses(5, 2)]
         @test last(update(target, half_diverged)[1].log_step_sizes) ≈ -log((10 + 1000) / 20) / 6
@@ -144,25 +147,29 @@ using OffsetArrays: OffsetArray
         @test last(next.log_step_sizes) ≈ -log(4)
         @test statistic ≈ log(100)
         # Steps that did not diverge but have no finite energy error are left out.
-        @test isnan(last(Walnuts.update_block(
+        @test isnan(last(KineticSamplers.update_block(
             start, adapt, alg, (; energy_error = fill(NaN, 10, 2), diverged = falses(10, 2)), dim
         )))
         # A single large error counts at most `winsor` times the target.
         errors = zeros(10, 2)
         errors[1] = 1.0e3
-        next, statistic = Walnuts.update_block(
+        next, statistic = KineticSamplers.update_block(
             start, adapt, alg, (; energy_error = errors, diverged = falses(10, 2)), dim
         )
         @test statistic ≈ log(100 / 20)
-        averaged = Walnuts.EnergyNewtonAdapter(Walnuts.EnergyNewton(), log.([8.0, 1.0, 2.0, 4.0]))
-        @test Walnuts.adapted_step_size(averaged) ≈ sqrt(8.0)
-        @test Walnuts.step_size(averaged) ≈ 4.0
-        @test_throws "EnergyNewton adapts the step size of MCLMC only" Walnuts.init(
-            Walnuts.PooledAdaptation(1000; refits = (), step_size = Walnuts.EnergyNewton()),
+        averaged =
+            KineticSamplers.EnergyNewtonAdapter(KineticSamplers.EnergyNewton(),
+                log.([8.0, 1.0, 2.0, 4.0]))
+        @test KineticSamplers.adapted_step_size(averaged) ≈ sqrt(8.0)
+        @test KineticSamplers.step_size(averaged) ≈ 4.0
+        @test_throws "EnergyNewton adapts the step size of MCLMC only" KineticSamplers.init(
+            KineticSamplers.PooledAdaptation(1000; refits = (),
+                step_size = KineticSamplers.EnergyNewton()),
             MAMS(), Θ
         )
-        @test_throws "max_factor must be greater than 1" Walnuts.EnergyNewton(; max_factor = 1)
-        @test_throws "stuck_shrink must be at least divergence_shrink" Walnuts.EnergyNewton(;
+        @test_throws "max_factor must be greater than 1" KineticSamplers.EnergyNewton(;
+            max_factor = 1)
+        @test_throws "stuck_shrink must be at least divergence_shrink" KineticSamplers.EnergyNewton(;
             stuck_shrink = 1.1
         )
     end
@@ -171,11 +178,13 @@ using OffsetArrays: OffsetArray
             (MCLMC(), 10, 40.0), (MAMS(), 1, 20.0),
         ]
         for record_length in (nothing, length)
-            mass = Walnuts.HistoryMassAdaptation(4000; max_rank = 100, max_wide = 80, min_draws = 4)
-            adapt = Walnuts.PooledAdaptation(
+            mass =
+                KineticSamplers.HistoryMassAdaptation(4000; max_rank = 100, max_wide = 80,
+                    min_draws = 4)
+            adapt = KineticSamplers.PooledAdaptation(
                 4000; block, record_length, mass, window = 0, curvature_cap = false
             )
-            _, _, history = Walnuts.warmup(rngs(), adapt, alg, ℓ, Θ)
+            _, _, history = KineticSamplers.warmup(rngs(), adapt, alg, ℓ, Θ)
             spacing = something(record_length, sqrt(d))
             last_refit = adapt.refits[end] * adapt.num_warmup
             since = 0.0
@@ -197,70 +206,76 @@ using OffsetArrays: OffsetArray
     end
 
     @testset "stuck chains restart at chains that move" begin
-        @test Walnuts.unmoved_chains([1.0 2.0; 3.0 4.0], [1.0 5.0; 3.0 4.0]) == [true, false]
-        @test_throws DimensionMismatch Walnuts.unmoved_chains(zeros(2, 3), zeros(2, 2))
-        @test Walnuts.restart_sources([false, true, true, false, true]) == [1, 1, 4, 4, 1]
-        @test Walnuts.restart_sources([true, true]) == [1, 2]
-        @test Walnuts.restart_sources([false, false]) == [1, 2]
+        @test KineticSamplers.unmoved_chains([1.0 2.0; 3.0 4.0], [1.0 5.0; 3.0 4.0]) ==
+            [true, false]
+        @test_throws DimensionMismatch KineticSamplers.unmoved_chains(zeros(2, 3), zeros(2, 2))
+        @test KineticSamplers.restart_sources([false, true, true, false, true]) == [1, 1, 4, 4, 1]
+        @test KineticSamplers.restart_sources([true, true]) == [1, 2]
+        @test KineticSamplers.restart_sources([false, false]) == [1, 2]
 
         alg = MCLMC()
-        adapt = Walnuts.PooledAdaptation(1000; refits = ())
+        adapt = KineticSamplers.PooledAdaptation(1000; refits = ())
         r = rngs()
-        chains = Walnuts.init_chains(alg, ℓ, Θ; rngs = r)
-        pstate = Walnuts.init(adapt, alg, Θ; step_size = 0.05)
-        chains, trace = Walnuts.run(r, alg, ℓ, Walnuts.current_parameters(adapt, pstate), chains, 10)
+        chains = KineticSamplers.init_chains(alg, ℓ, Θ; rngs = r)
+        pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
+        chains, trace =
+            KineticSamplers.run(r, alg, ℓ, KineticSamplers.current_parameters(adapt, pstate),
+                chains, 10)
         @test !any(trace.diverged)
         # Chain 2 ends where it started, having diverged on every step.
         from = copy(chains.state.θ)
         from[:, [1, 3, 4]] .+= 1
         stuck_trace = merge(trace, (; diverged = copy(trace.diverged)))
         stuck_trace.diverged[:, 2] .= true
-        target = Walnuts.burn_in_target(adapt, alg)
+        target = KineticSamplers.burn_in_target(adapt, alg)
         moving = (; energy_error = trace.energy_error[:, [1, 3, 4]], diverged = falses(10, 3))
-        expected, _ = Walnuts.update_block(pstate.step_size, adapt, alg, moving, d, target)
-        pooled, _ = Walnuts.update_block(pstate.step_size, adapt, alg, stuck_trace, d, target)
+        expected, _ = KineticSamplers.update_block(pstate.step_size, adapt, alg, moving, d, target)
+        pooled, _ =
+            KineticSamplers.update_block(pstate.step_size, adapt, alg, stuck_trace, d, target)
         @test last(pooled.log_step_sizes) < last(expected.log_step_sizes)
-        restart = Walnuts.observe_block!(pstate, adapt, from, chains, stuck_trace)
+        restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, stuck_trace)
         @test restart == chains.state.θ[:, [1, 1, 3, 4]]
         @test pstate.step_size.log_step_sizes == expected.log_step_sizes
         @test pstate.history.restarted == [1]
         @test only(pstate.history.divergent) == 0.25
 
         # A block after which stuck chains restart stores no record.
-        pstate = Walnuts.init(adapt, alg, Θ; step_size = 0.05)
+        pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
         pstate.burn_in = false
         pstate.since_record = Inf
-        restart = Walnuts.observe_block!(pstate, adapt, from, chains, stuck_trace)
+        restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, stuck_trace)
         @test restart == chains.state.θ[:, [1, 1, 3, 4]]
         @test pstate.history.record == [false]
         @test isempty(pstate.store.records)
-        Walnuts.observe_block!(pstate, adapt, chains.state.θ .+ 1, chains, trace)
+        KineticSamplers.observe_block!(pstate, adapt, chains.state.θ .+ 1, chains, trace)
         @test pstate.history.record == [false, true]
         @test only(pstate.store.positions) == chains.state.θ
 
         # With every chain stuck, the step size shrinks by `stuck_shrink`, no chain restarts,
         # and the burn-in goes on past its limit.
-        pstate = Walnuts.init(adapt, alg, Θ; step_size = 0.05)
-        pstate.gradients = 10 * Walnuts.burn_in_limit(adapt)
-        restart = Walnuts.observe_block!(
+        pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
+        pstate.gradients = 10 * KineticSamplers.burn_in_limit(adapt)
+        restart = KineticSamplers.observe_block!(
             pstate, adapt, chains.state.θ, chains, merge(trace, (; diverged = trues(10, K)))
         )
         @test isnothing(restart)
         @test last(pstate.step_size.log_step_sizes) ≈ first(pstate.step_size.log_step_sizes) - log(4)
         @test pstate.history.restarted == [0]
         @test pstate.burn_in && isempty(pstate.burn_in_logp)
-        Walnuts.observe_block!(pstate, adapt, chains.state.θ .+ 1, chains, trace)
+        KineticSamplers.observe_block!(pstate, adapt, chains.state.θ .+ 1, chains, trace)
         @test !pstate.burn_in
 
         # Over blocks of 4 steps, a chain is stuck once it has not moved for 12.
-        pstate = Walnuts.init(adapt, alg, Θ; step_size = 0.05)
-        chains, trace = Walnuts.run(r, alg, ℓ, Walnuts.current_parameters(adapt, pstate), chains, 4)
+        pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
+        chains, trace =
+            KineticSamplers.run(r, alg, ℓ, KineticSamplers.current_parameters(adapt, pstate),
+                chains, 4)
         from = copy(chains.state.θ)
         from[:, [1, 3, 4]] .+= 1
-        @test isnothing(Walnuts.observe_block!(pstate, adapt, from, chains, trace))
-        @test isnothing(Walnuts.observe_block!(pstate, adapt, from, chains, trace))
+        @test isnothing(KineticSamplers.observe_block!(pstate, adapt, from, chains, trace))
+        @test isnothing(KineticSamplers.observe_block!(pstate, adapt, from, chains, trace))
         @test pstate.unmoved == [0, 8, 0, 0]
-        restart = Walnuts.observe_block!(pstate, adapt, from, chains, trace)
+        restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
         @test restart == chains.state.θ[:, [1, 1, 3, 4]]
         @test pstate.history.restarted == [0, 0, 1]
         @test pstate.unmoved == zeros(Int, K)
@@ -268,11 +283,11 @@ using OffsetArrays: OffsetArray
 
     @testset "a warmup restarts stuck chains and warns after the burn-in" begin
         alg = MCLMC()
-        adapt = Walnuts.PooledAdaptation(4000; block = 10, window = 0)
-        freezing = FreezingTarget(Walnuts.Target(ℓ); frozen = 3)
+        adapt = KineticSamplers.PooledAdaptation(4000; block = 10, window = 0)
+        freezing = FreezingTarget(KineticSamplers.Target(ℓ); frozen = 3)
         starts = freezing.starts
-        _, _, history = @test_logs Walnuts.warmup(
-            rngs(), adapt, alg, Walnuts.Target(freezing), Θ; check = false
+        _, _, history = @test_logs KineticSamplers.warmup(
+            rngs(), adapt, alg, KineticSamplers.Target(freezing), Θ; check = false
         )
         @test history.restarted[1:3] == [1, 1, 1]
         @test all(history.burn_in[1:3])
@@ -281,12 +296,14 @@ using OffsetArrays: OffsetArray
         @test length(starts) == 4 + count(history.refit)
 
         # Every block restarts chain 2, so no block stores a record.
-        uncapped = Walnuts.PooledAdaptation(4000; block = 10, window = 0, curvature_cap = false)
+        uncapped =
+            KineticSamplers.PooledAdaptation(4000; block = 10, window = 0, curvature_cap = false)
         _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
             :warn, r"restarts of stuck chains after the burn-in",
-        ) Walnuts.warmup(
+        ) KineticSamplers.warmup(
             rngs(), uncapped, alg,
-            Walnuts.Target(FreezingTarget(Walnuts.Target(ℓ); frozen = typemax(Int))), Θ;
+            KineticSamplers.Target(FreezingTarget(KineticSamplers.Target(ℓ);
+                    frozen = typemax(Int))), Θ;
             check = false
         )
         @test all(==(1), history.restarted)
@@ -295,8 +312,10 @@ using OffsetArrays: OffsetArray
     end
 
     @testset "a refit waits for enough records" begin
-        adapt = Walnuts.PooledAdaptation(6000; block = 10, record_length = 100.0, window = 0)
-        _, _, history = @test_logs Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, Θ; check = false)
+        adapt =
+            KineticSamplers.PooledAdaptation(6000; block = 10, record_length = 100.0, window = 0)
+        _, _, history =
+            @test_logs KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, Θ; check = false)
         held = cumsum(history.record) .* K
         first_due = adapt.refits[1] * adapt.num_warmup
         first_ready = findfirst(eachindex(held)) do b
@@ -311,7 +330,8 @@ using OffsetArrays: OffsetArray
     end
 
     @testset "a warmup without a refit warns once" begin
-        adapt = Walnuts.PooledAdaptation(6000; block = 10, record_length = 1.0e9, window = 0)
+        adapt =
+            KineticSamplers.PooledAdaptation(6000; block = 10, record_length = 1.0e9, window = 0)
         _, _, history = @test_logs (
             :warn,
             "no refit of the inverse mass ran: when the last refit, at 0.7 of the warmup, was " *
@@ -319,47 +339,51 @@ using OffsetArrays: OffsetArray
                 "mass.min_draws = $(adapt.mass.min_draws), so the inverse mass is the initial one",
         ) (
             :warn, "the step size has no curvature cap: the adaptation stored no records",
-        ) Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, Θ; check = false)
+        ) KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, Θ; check = false)
         @test !any(history.refit)
         @test isnothing(history.curvature)
     end
 
     @testset "an MCLMC warmup ends with the energy check" begin
-        adapt = Walnuts.PooledAdaptation(4000; block = 10, window = 400)
-        _, params, _ = Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, Θ)
+        adapt = KineticSamplers.PooledAdaptation(4000; block = 10, window = 400)
+        _, params, _ = KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, Θ)
         @test params.step_size > 0
         for window in (0, 400)
             # The step size cannot move far enough to reach the target.
-            stuck = Walnuts.PooledAdaptation(
+            stuck = KineticSamplers.PooledAdaptation(
                 4000; block = 10, window, target = 1.0e-9,
-                step_size = Walnuts.EnergyNewton(; max_factor = 1.001)
+                step_size = KineticSamplers.EnergyNewton(; max_factor = 1.001)
             )
-            @test_throws "energy error variance per dimension" Walnuts.warmup(
+            @test_throws "energy error variance per dimension" KineticSamplers.warmup(
                 rngs(), stuck, MCLMC(), ℓ, Θ
             )
-            _, params, _ = Walnuts.warmup(rngs(), stuck, MCLMC(), ℓ, Θ; check = false)
+            _, params, _ = KineticSamplers.warmup(rngs(), stuck, MCLMC(), ℓ, Θ; check = false)
             @test params.step_size > 0
         end
     end
 
     @testset "block lengths follow the budget" begin
-        @test Walnuts.block_length(Walnuts.PooledAdaptation(150_000), MCLMC()) == 250
-        @test Walnuts.block_length(Walnuts.PooledAdaptation(150_000), MCLMC(; integrator = :leapfrog)) == 500
-        @test Walnuts.block_length(Walnuts.PooledAdaptation(150_000), MAMS()) == 25
-        @test Walnuts.block_length(Walnuts.PooledAdaptation(150_000), Walnuts.WALNUTS()) == 16
-        @test Walnuts.block_length(Walnuts.PooledAdaptation(100), MCLMC()) == 10
-        @test Walnuts.block_length(Walnuts.PooledAdaptation(10^7), MAMS()) == 100
-        @test Walnuts.block_length(Walnuts.PooledAdaptation(100; block = 7), MCLMC()) == 7
-        @test_throws "fewer than min_refit_blocks = 10, so the step size cannot settle" Walnuts.init(
-            Walnuts.PooledAdaptation(6000; block = 20), MCLMC(), Θ
+        @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(150_000), MCLMC()) ==
+            250
+        @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(150_000),
+            MCLMC(; integrator = :leapfrog)) == 500
+        @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(150_000), MAMS()) == 25
+        @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(150_000),
+            KineticSamplers.WALNUTS()) == 16
+        @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(100), MCLMC()) == 10
+        @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(10^7), MAMS()) == 100
+        @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(100; block = 7),
+            MCLMC()) == 7
+        @test_throws "fewer than min_refit_blocks = 10, so the step size cannot settle" KineticSamplers.init(
+            KineticSamplers.PooledAdaptation(6000; block = 20), MCLMC(), Θ
         )
-        @test Walnuts.init(
-            Walnuts.PooledAdaptation(6000; block = 20, min_refit_blocks = 5), MCLMC(), Θ
-        ) isa Walnuts.PooledState
-        @test_throws "min_refit_blocks must be a nonnegative integer" Walnuts.PooledAdaptation(
+        @test KineticSamplers.init(
+            KineticSamplers.PooledAdaptation(6000; block = 20, min_refit_blocks = 5), MCLMC(), Θ
+        ) isa KineticSamplers.PooledState
+        @test_throws "min_refit_blocks must be a nonnegative integer" KineticSamplers.PooledAdaptation(
             6000; min_refit_blocks = 2.5
         )
-        @test_throws "record_length must be positive or nothing" Walnuts.PooledAdaptation(
+        @test_throws "record_length must be positive or nothing" KineticSamplers.PooledAdaptation(
             6000; record_length = 0
         )
     end
@@ -368,20 +392,21 @@ using OffsetArrays: OffsetArray
         dim, target = 50, 2.6e-4
         errors = randn(Xoshiro(7), 400, 4) .* sqrt(target * dim)
         trace = (; energy_error = errors, diverged = falses(400, 4))
-        statistics = Walnuts.check_energy(trace, dim; target)
+        statistics = KineticSamplers.check_energy(trace, dim; target)
         @test statistics.energy_var ≈ mean(abs2, errors) / dim
         @test statistics.mean_energy_error ≈ mean(errors)
         @test statistics.divergent == 0
-        @test Walnuts.energy_statistics([trace, trace], dim).energy_var ≈ statistics.energy_var
-        @test_throws "energy error variance per dimension" Walnuts.check_energy(
+        @test KineticSamplers.energy_statistics([trace, trace], dim).energy_var ≈
+            statistics.energy_var
+        @test_throws "energy error variance per dimension" KineticSamplers.check_energy(
             (; trace.diverged, energy_error = 3 .* errors), dim; target
         )
         diverged = falses(400, 4)
         diverged[1:40] .= true
-        @test_throws "a fraction 0.025 of the steps diverged" Walnuts.check_energy(
+        @test_throws "a fraction 0.025 of the steps diverged" KineticSamplers.check_energy(
             (; trace.energy_error, diverged), dim; target
         )
-        @test Walnuts.energy_statistics((; energy_error = errors), dim).divergent == 0
+        @test KineticSamplers.energy_statistics((; energy_error = errors), dim).divergent == 0
     end
 
     @testset "the window's trajectory length follows the autocorrelation time" begin
@@ -394,22 +419,22 @@ using OffsetArrays: OffsetArray
         τ = (1 + ρ) / (1 - ρ)
         # Projections that mix twice as fast as the coordinates, and a log density.
         fast = positions[1:10, 1:2:end, :]
-        times = Walnuts.window_times(positions, fast, positions[1, :, :])
+        times = KineticSamplers.window_times(positions, fast, positions[1, :, :])
         @test all(x -> isapprox(x, τ; rtol = 0.15), times.coordinates)
         @test all(x -> isapprox(x, (1 + ρ^2) / (1 - ρ^2); rtol = 0.15), times.projections)
         @test isapprox(times.logp, τ; rtol = 0.15)
         all_τ = [times.coordinates; times.projections]
-        adapt = Walnuts.PooledAdaptation(1000)
-        @test Walnuts.window_trajectory_length(adapt, MCLMC(), times, 2.0, 30.0) ≈
+        adapt = KineticSamplers.PooledAdaptation(1000)
+        @test KineticSamplers.window_trajectory_length(adapt, MCLMC(), times, 2.0, 30.0) ≈
             0.4 * 2.0 * mean(all_τ)
-        @test Walnuts.window_trajectory_length(adapt, MAMS(), times, 2.0, 30.0) ≈
+        @test KineticSamplers.window_trajectory_length(adapt, MAMS(), times, 2.0, 30.0) ≈
             0.3 * 30.0 * length(all_τ) / sum(inv, all_τ)
-        @test Walnuts.window_trajectory_length(
+        @test KineticSamplers.window_trajectory_length(
             adapt, MAMS(; refresh = :langevin), times, 2.0, 30.0
         ) ≈ 0.23 * 30.0 * length(all_τ) / sum(inv, all_τ)
-        flat = Walnuts.window_times(ones(3, 10, 2), zeros(0, 10, 2), ones(10, 2))
+        flat = KineticSamplers.window_times(ones(3, 10, 2), zeros(0, 10, 2), ones(10, 2))
         @test isnan(flat.logp)
-        @test_throws "no recorded coordinate varies over the window" Walnuts.window_trajectory_length(
+        @test_throws "no recorded coordinate varies over the window" KineticSamplers.window_trajectory_length(
             adapt, MCLMC(), flat, 1.0, 1.0
         )
     end
@@ -424,81 +449,83 @@ using OffsetArrays: OffsetArray
             return x
         end
         chain_mean(x) = map(axes(x, 1)) do j
-            mean(k -> only(Walnuts.autocorrelation_times(x[j:j, :, k])), axes(x, 3))
+            mean(k -> only(KineticSamplers.autocorrelation_times(x[j:j, :, k])), axes(x, 3))
         end
         ρ = 0.9
         τ = (1 + ρ) / (1 - ρ)
         for (n, chains, rtol) in ((400, 4, 0.15), (400, 16, 0.1), (20_000, 4, 0.02))
-            times = Walnuts.multichain_times(ar1(Xoshiro(20), ρ, 200, n, chains))
+            times = KineticSamplers.multichain_times(ar1(Xoshiro(20), ρ, 200, n, chains))
             @test mean(times) ≈ τ rtol = rtol
         end
         # A slow component, which differs between the chains over a short window.
         slow = ar1(Xoshiro(21), 0.5, 200, 300, 4) .+ ar1(Xoshiro(22), 0.99, 200, 300, 4)
         slow_τ = (3 + 199) / 2
-        times = Walnuts.multichain_times(slow)
+        times = KineticSamplers.multichain_times(slow)
         @test mean(times) ≈ slow_τ rtol = 0.15
         @test mean(times) > 2 * mean(chain_mean(slow))
         @test all(times .> chain_mean(slow) .* 0.9)
 
         x = ar1(Xoshiro(23), ρ, 3, 50, 2)
-        offset = Walnuts.multichain_times(OffsetArray(x, -2, 5, 0))
+        offset = KineticSamplers.multichain_times(OffsetArray(x, -2, 5, 0))
         @test axes(offset) == (-1:1,)
-        @test parent(offset) ≈ Walnuts.multichain_times(x)
-        @test Walnuts.multichain_times(view(x, :, 1:50, :)) ≈ Walnuts.multichain_times(x)
+        @test parent(offset) ≈ KineticSamplers.multichain_times(x)
+        @test KineticSamplers.multichain_times(view(x, :, 1:50, :)) ≈
+            KineticSamplers.multichain_times(x)
         one_chain = ar1(Xoshiro(24), ρ, 1, 2000, 1)
-        @test only(Walnuts.multichain_times(one_chain)) ≈
-            only(Walnuts.autocorrelation_times(one_chain[:, :, 1])) rtol = 0.01
-        @test isnan(only(Walnuts.multichain_times(ones(1, 10, 3))))
-        @test only(Walnuts.multichain_times(repeat(reshape([0.0, 1.0], 1, 1, 2), 1, 10))) > 10
-        @test_throws "at least 2 steps" Walnuts.multichain_times(ones(1, 1, 3))
+        @test only(KineticSamplers.multichain_times(one_chain)) ≈
+            only(KineticSamplers.autocorrelation_times(one_chain[:, :, 1])) rtol = 0.01
+        @test isnan(only(KineticSamplers.multichain_times(ones(1, 10, 3))))
+        @test only(KineticSamplers.multichain_times(repeat(reshape([0.0, 1.0], 1, 1, 2), 1, 10))) >
+            10
+        @test_throws "at least 2 steps" KineticSamplers.multichain_times(ones(1, 1, 3))
     end
 
     @testset "the burn-in ends once the log density settles" begin
-        @test !Walnuts.log_density_settled(collect(1.0:10.0))
-        @test Walnuts.log_density_settled(zeros(10) .+ 0.01 .* (-1) .^ (1:10))
-        @test !Walnuts.log_density_settled(zeros(9))
+        @test !KineticSamplers.log_density_settled(collect(1.0:10.0))
+        @test KineticSamplers.log_density_settled(zeros(10) .+ 0.01 .* (-1) .^ (1:10))
+        @test !KineticSamplers.log_density_settled(zeros(9))
         far = Θ .+ 30
-        adapt = Walnuts.PooledAdaptation(20_000; window = 0)
-        _, _, history = Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, far)
+        adapt = KineticSamplers.PooledAdaptation(20_000; window = 0)
+        _, _, history = KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, far)
         ended = findfirst(!, history.burn_in)
         @test !isnothing(ended) && ended > 1
         @test all(history.burn_in[1:(ended - 1)]) && !any(history.burn_in[ended:end])
-        @test history.gradients[ended - 1] < Walnuts.burn_in_limit(adapt) + 1000
+        @test history.gradients[ended - 1] < KineticSamplers.burn_in_limit(adapt) + 1000
         @test !any(history.record[1:(ended - 1)])
         @test history.logp[ended - 1] > history.logp[1]
         # The burn-in ends half way to the first refit at the latest.
-        _, _, history = Walnuts.warmup(
-            rngs(), Walnuts.PooledAdaptation(20_000; window = 0, block = 10), MCLMC(), ℓ, Θ
+        _, _, history = KineticSamplers.warmup(
+            rngs(), KineticSamplers.PooledAdaptation(20_000; window = 0, block = 10), MCLMC(), ℓ, Θ
         )
         ended = findfirst(!, history.burn_in)
-        @test history.gradients[ended - 1] >= Walnuts.burn_in_limit(adapt) ||
-            Walnuts.log_density_settled(history.logp[1:(ended - 1)])
-        @test Walnuts.burn_in_target(adapt, MCLMC()) ≈ 2.6e-4
-        @test Walnuts.burn_in_target(adapt, MAMS()) == 0.9
-        loose = Walnuts.PooledAdaptation(100; burn_in_factor = 30, burn_in_accept = 0.6)
-        @test Walnuts.burn_in_target(loose, MCLMC()) ≈ 30 * 2.6e-4
-        @test Walnuts.burn_in_target(loose, MAMS()) == 0.6
-        @test Walnuts.burn_in_target(
-            Walnuts.PooledAdaptation(100; target = 0.5, burn_in_accept = 0.6), MAMS()
+        @test history.gradients[ended - 1] >= KineticSamplers.burn_in_limit(adapt) ||
+            KineticSamplers.log_density_settled(history.logp[1:(ended - 1)])
+        @test KineticSamplers.burn_in_target(adapt, MCLMC()) ≈ 2.6e-4
+        @test KineticSamplers.burn_in_target(adapt, MAMS()) == 0.9
+        loose = KineticSamplers.PooledAdaptation(100; burn_in_factor = 30, burn_in_accept = 0.6)
+        @test KineticSamplers.burn_in_target(loose, MCLMC()) ≈ 30 * 2.6e-4
+        @test KineticSamplers.burn_in_target(loose, MAMS()) == 0.6
+        @test KineticSamplers.burn_in_target(
+            KineticSamplers.PooledAdaptation(100; target = 0.5, burn_in_accept = 0.6), MAMS()
         ) == 0.5
     end
 
     @testset "windows record projections and iterate" begin
-        adapt = Walnuts.PooledAdaptation(8000; window_iterations = 2)
-        chains, params, history = Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, Θ)
+        adapt = KineticSamplers.PooledAdaptation(8000; window_iterations = 2)
+        chains, params, history = KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, Θ)
         first_window, second = history.windows
         @test !isempty(first_window.projections) && all(isfinite, first_window.projections)
         @test isfinite(first_window.logp)
         @test second.trajectory_length == params.trajectory_length
         @test first_window.trajectory_length != second.trajectory_length
-        columns = Walnuts.projected_columns(params.inverse_mass)
+        columns = KineticSamplers.projected_columns(params.inverse_mass)
         @test length(first_window.projections) == length(columns)
         # A window run records the rows and projections of the positions of a plain run.
         rows, n = [2, 5, 7], 5
-        start = Walnuts.init_chains(MCLMC(), ℓ, Θ; rngs = rngs())
-        plain_chains, plain = Walnuts.run(rngs(), MCLMC(), ℓ, params, start, n)
-        window_chains, window = Walnuts.run_recorded(
-            rngs(), MCLMC(), ℓ, params, start, n, Walnuts.RecordWindow(rows)
+        start = KineticSamplers.init_chains(MCLMC(), ℓ, Θ; rngs = rngs())
+        plain_chains, plain = KineticSamplers.run(rngs(), MCLMC(), ℓ, params, start, n)
+        window_chains, window = KineticSamplers.run_recorded(
+            rngs(), MCLMC(), ℓ, params, start, n, KineticSamplers.RecordWindow(rows)
         )
         @test window_chains.state.θ == plain_chains.state.θ
         @test window.coordinates == plain.positions[rows, :, :]
@@ -506,7 +533,9 @@ using OffsetArrays: OffsetArray
         @test window.projections ≈
             reshape(vecs' * (reshape(plain.positions, d, :) ./ stds), :, n, K)
         @test window.logp == plain.logp && window.energy_error == plain.energy_error
-        _, bare = Walnuts.run_recorded(rngs(), MCLMC(), ℓ, params, start, n, Walnuts.NoPositions())
+        _, bare =
+            KineticSamplers.run_recorded(rngs(), MCLMC(), ℓ, params, start, n,
+                KineticSamplers.NoPositions())
         @test keys(bare) == filter(!=(:positions), keys(plain))
         @test bare.logp == plain.logp
     end
@@ -514,27 +543,29 @@ using OffsetArrays: OffsetArray
     @testset "Hessian-vector products" begin
         A = Matrix(Symmetric(ℓ.precision))
         x, V = randn(Xoshiro(13), d), randn(Xoshiro(14), d, 3)
-        @test !Walnuts.has_hessian_vector_product(Quartic(A))
+        @test !KineticSamplers.has_hessian_vector_product(Quartic(A))
         @test_throws "the log density has no Hessian-vector product" (
-            Walnuts.logdensity_and_hessian_vector_product(Quartic(A), x, V[:, 1])
+            KineticSamplers.logdensity_and_hessian_vector_product(Quartic(A), x, V[:, 1])
         )
-        @test_throws "pass `hvp` to StiffDirections" Walnuts.negative_hessian_products(
-            nothing, Walnuts.Target(Quartic(A))
+        @test_throws "pass `hvp` to StiffDirections" KineticSamplers.negative_hessian_products(
+            nothing, KineticSamplers.Target(Quartic(A))
         )
         # The fallback through the dense Hessian of a log density of order 2.
         dense = Quartic(A; order = 2)
-        @test Walnuts.has_hessian_vector_product(dense)
-        @test Walnuts.has_hessian_vector_product(typeof(dense))
-        logp, Hv = Walnuts.logdensity_and_hessian_vector_product(dense, x, V[:, 1])
+        @test KineticSamplers.has_hessian_vector_product(dense)
+        @test KineticSamplers.has_hessian_vector_product(typeof(dense))
+        logp, Hv = KineticSamplers.logdensity_and_hessian_vector_product(dense, x, V[:, 1])
         @test logp == LogDensityProblems.logdensity(dense, x)
         @test Hv ≈ -(quartic_hessian(dense, x) * V[:, 1]) rtol = 1.0e-12
-        @test Walnuts.negative_hessian_products(nothing, Walnuts.Target(dense))(x, V) ≈
+        @test KineticSamplers.negative_hessian_products(nothing, KineticSamplers.Target(dense))(x,
+            V) ≈
             quartic_hessian(dense, x) * V rtol = 1.0e-12
         # A log density's own product.
         own = QuarticProducts(Quartic(A))
-        @test Walnuts.has_hessian_vector_product(own)
+        @test KineticSamplers.has_hessian_vector_product(own)
         calls = QUARTIC_PRODUCTS[]
-        @test Walnuts.negative_hessian_products(nothing, Walnuts.Target(own))(x, V) ≈
+        @test KineticSamplers.negative_hessian_products(nothing, KineticSamplers.Target(own))(x,
+            V) ≈
             quartic_hessian(dense, x) * V rtol = 1.0e-12
         @test QUARTIC_PRODUCTS[] == calls + 3
     end
@@ -548,26 +579,30 @@ using OffsetArrays: OffsetArray
         explicit(θ, V) = (calls[] += 1; stack(v -> precision(gaussian, v), eachcol(V)))
         settings = (; directions = 2, block = 6, from = 0.1)
         θ, V = randn(Xoshiro(20), dim), randn(Xoshiro(21), dim, 3)
-        target = Walnuts.Target(gaussian)
-        default = Walnuts.stiff_with_products(Walnuts.StiffDirections(; settings...), target)
+        target = KineticSamplers.Target(gaussian)
+        default =
+            KineticSamplers.stiff_with_products(KineticSamplers.StiffDirections(; settings...),
+                target)
         @test default.hvp(θ, V) == explicit(θ, V)
-        given = Walnuts.StiffDirections(explicit; settings...)
-        @test Walnuts.stiff_with_products(given, target) === given
+        given = KineticSamplers.StiffDirections(explicit; settings...)
+        @test KineticSamplers.stiff_with_products(given, target) === given
         function stiff_warmup(stiff, ℓ)
-            mass = Walnuts.HistoryMassAdaptation(6000; max_rank = 100, max_wide = 80, stiff)
-            adapt = Walnuts.PooledAdaptation(6000; block = 10, mass, window = 0)
-            return Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, start; inverse_mass = ones(dim))
+            mass = KineticSamplers.HistoryMassAdaptation(6000; max_rank = 100, max_wide = 80, stiff)
+            adapt = KineticSamplers.PooledAdaptation(6000; block = 10, mass, window = 0)
+            return KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, start;
+                inverse_mass = ones(dim))
         end
         calls[] = 0
-        chains, params, history = stiff_warmup(Walnuts.StiffDirections(; settings...), gaussian)
+        chains, params, history =
+            stiff_warmup(KineticSamplers.StiffDirections(; settings...), gaussian)
         @test calls[] == 0
         expected_chains, expected_params, expected = stiff_warmup(given, gaussian)
         @test calls[] > 0
         @test isequal(history, expected)
-        @test Walnuts.leaves(params) == Walnuts.leaves(expected_params)
+        @test KineticSamplers.leaves(params) == KineticSamplers.leaves(expected_params)
         @test chains.state.θ == expected_chains.state.θ
         @test_throws "pass `hvp` to StiffDirections" stiff_warmup(
-            Walnuts.StiffDirections(; settings...), CorrelatedGaussian(zeros(dim), I(dim))
+            KineticSamplers.StiffDirections(; settings...), CorrelatedGaussian(zeros(dim), I(dim))
         )
     end
 
@@ -576,9 +611,9 @@ using OffsetArrays: OffsetArray
             exp.(0.3 .* randn(Xoshiro(11), d)), Matrix(qr(randn(Xoshiro(12), d, 3)).Q),
             [6.0, 0.3, 1.0]
         )
-        L = reduce(hcat, (Walnuts.unwhitened(M, Float64.(1:d .== i)) for i in 1:d))
+        L = reduce(hcat, (KineticSamplers.unwhitened(M, Float64.(1:d .== i)) for i in 1:d))
         X = randn(Xoshiro(13), d, 5)
-        λ, products = Walnuts.largest_curvatures(ℓ, M, X; width = K)
+        λ, products = KineticSamplers.largest_curvatures(ℓ, M, X; width = K)
         @test λ ≈ fill(eigmax(Symmetric(L' * ℓ.precision * L)), 5) rtol = 1.0e-6
         @test products == min(12, d) * K * cld(5, K)
         A = Matrix(Symmetric(ℓ.precision))
@@ -587,38 +622,42 @@ using OffsetArrays: OffsetArray
         exact = stack(p -> whitened_hessian(X[:, p]) * V[:, p], 1:5)
         dense_λ = [eigmax(whitened_hessian(x)) for x in eachcol(X)]
         # Central differences of the gradient.
-        @test Walnuts.whitened_hessian_products(Quartic(A), M, X)(V) ≈ exact rtol = 1.0e-7
-        λ, _ = Walnuts.largest_curvatures(Quartic(A), M, X; iterations = d)
+        @test KineticSamplers.whitened_hessian_products(Quartic(A), M, X)(V) ≈ exact rtol = 1.0e-7
+        λ, _ = KineticSamplers.largest_curvatures(Quartic(A), M, X; iterations = d)
         @test λ ≈ dense_λ rtol = 1.0e-7
         # The fallback through the dense Hessian of a log density of order 2.
         dense = Quartic(A; order = 2)
-        @test Walnuts.whitened_hessian_products(dense, M, X)(V) ≈ exact rtol = 1.0e-12
-        λ, _ = Walnuts.largest_curvatures(Walnuts.Target(dense), M, X; iterations = d, width = 2)
+        @test KineticSamplers.whitened_hessian_products(dense, M, X)(V) ≈ exact rtol = 1.0e-12
+        λ, _ =
+            KineticSamplers.largest_curvatures(KineticSamplers.Target(dense), M, X; iterations = d,
+                width = 2)
         @test λ ≈ dense_λ rtol = 1.0e-10
         # A log density's own product.
         own = QuarticProducts(Quartic(A))
         calls = QUARTIC_PRODUCTS[]
-        @test Walnuts.whitened_hessian_products(own, M, X)(V) ≈ exact rtol = 1.0e-12
+        @test KineticSamplers.whitened_hessian_products(own, M, X)(V) ≈ exact rtol = 1.0e-12
         @test QUARTIC_PRODUCTS[] == calls + 5
-        λ, products = Walnuts.largest_curvatures(own, M, X; width = 2)
+        λ, products = KineticSamplers.largest_curvatures(own, M, X; width = 2)
         @test products == min(12, d) * 2 * cld(5, 2)
         @test QUARTIC_PRODUCTS[] == calls + 5 + products
         @test λ ≈ dense_λ rtol = 1.0e-6
-        @test Walnuts.largest_eigenvalues(V -> 2 .* V, ones(d, 2), 12) ≈ [2.0, 2.0]
+        @test KineticSamplers.largest_eigenvalues(V -> 2 .* V, ones(d, 2), 12) ≈ [2.0, 2.0]
 
         values = randn(Xoshiro(15), 37)
-        @test all(p -> Walnuts.quantile_of(values, p) ≈ quantile(values, p), (0, 0.3, 0.99, 1))
-        @test Walnuts.mode_step_size(400.0, 50, 1.2) ≈ 1.2 * sqrt(50) / 20
-        @test Walnuts.mode_step_size(-1.0, 50, 1.2) == Inf
-        @test Walnuts.default_mode_phase(MCLMC()) == 1.2
-        @test Walnuts.default_mode_phase(MCLMC(; integrator = :leapfrog)) == 0.2
+        @test all(p -> KineticSamplers.quantile_of(values, p) ≈ quantile(values, p),
+            (0, 0.3, 0.99, 1))
+        @test KineticSamplers.mode_step_size(400.0, 50, 1.2) ≈ 1.2 * sqrt(50) / 20
+        @test KineticSamplers.mode_step_size(-1.0, 50, 1.2) == Inf
+        @test KineticSamplers.default_mode_phase(MCLMC()) == 1.2
+        @test KineticSamplers.default_mode_phase(MCLMC(; integrator = :leapfrog)) == 0.2
     end
 
     @testset "the curvature cap leaves the warmup before it unchanged" begin
-        uncapped = Walnuts.PooledAdaptation(6000; block = 10, window = 0, curvature_cap = false)
-        capped = Walnuts.PooledAdaptation(6000; block = 10, window = 0)
-        _, params_off, off = Walnuts.warmup(rngs(), uncapped, MCLMC(), ℓ, Θ)
-        _, params_on, on = Walnuts.warmup(rngs(), capped, MCLMC(), ℓ, Θ)
+        uncapped =
+            KineticSamplers.PooledAdaptation(6000; block = 10, window = 0, curvature_cap = false)
+        capped = KineticSamplers.PooledAdaptation(6000; block = 10, window = 0)
+        _, params_off, off = KineticSamplers.warmup(rngs(), uncapped, MCLMC(), ℓ, Θ)
+        _, params_on, on = KineticSamplers.warmup(rngs(), capped, MCLMC(), ℓ, Θ)
         @test isnothing(off.curvature)
         b = findlast(on.refit)
         @test b == findlast(off.refit)
@@ -631,39 +670,40 @@ using OffsetArrays: OffsetArray
         @test step_size_cap ≈ 1.2 * sqrt(d / quantile(curvatures, 0.99))
         @test all(<=(step_size_cap), on.step_size[(b + 1):end])
         @test params_on.step_size <= step_size_cap
-        @test_throws "the curvature cap limits the step size of MCLMC only" Walnuts.init(
-            Walnuts.PooledAdaptation(1000; curvature_cap = true), MAMS(), Θ
+        @test_throws "the curvature cap limits the step size of MCLMC only" KineticSamplers.init(
+            KineticSamplers.PooledAdaptation(1000; curvature_cap = true), MAMS(), Θ
         )
     end
 
     @testset "targets" begin
-        target = Walnuts.Target(ℓ)
+        target = KineticSamplers.Target(ℓ)
         @test target.ℓ === ℓ && isnothing(target.backend)
-        @test Walnuts.as_target(target) === target
-        @test_throws "the backend must be nothing or ADTypes.AutoReactant()" Walnuts.Target(
+        @test KineticSamplers.as_target(target) === target
+        @test_throws "the backend must be nothing or ADTypes.AutoReactant()" KineticSamplers.Target(
             ℓ; backend = AutoForwardDiff()
         )
-        if isnothing(Base.get_extension(Walnuts, :WalnutsReactantExt))
-            @test_throws "needs Reactant: load it with `using Reactant`" Walnuts.Target(
+        if isnothing(Base.get_extension(KineticSamplers, :KineticSamplersReactantExt))
+            @test_throws "needs Reactant: load it with `using Reactant`" KineticSamplers.Target(
                 ℓ; backend = AutoReactant()
             )
         end
-        @test_throws "pass the log density `target.ℓ` here" Walnuts.init(MCLMC(), target, Θ[:, 1])
+        @test_throws "pass the log density `target.ℓ` here" KineticSamplers.init(MCLMC(), target,
+            Θ[:, 1])
         r, r_expected = rngs(), rngs()
-        chains = Walnuts.init_chains(MCLMC(), target, Θ; rngs = r)
-        expected = Walnuts.init_chains(MCLMC(), ℓ, Θ; rngs = r_expected)
+        chains = KineticSamplers.init_chains(MCLMC(), target, Θ; rngs = r)
+        expected = KineticSamplers.init_chains(MCLMC(), ℓ, Θ; rngs = r_expected)
         @test chains.state.u == expected.state.u
-        params = Walnuts.IsokineticParameters(0.3, 2.0, ones(d))
-        _, trace = Walnuts.run(r, MCLMC(), target, params, chains, 5)
-        _, expected_trace = Walnuts.run(r_expected, MCLMC(), ℓ, params, expected, 5)
+        params = KineticSamplers.IsokineticParameters(0.3, 2.0, ones(d))
+        _, trace = KineticSamplers.run(r, MCLMC(), target, params, chains, 5)
+        _, expected_trace = KineticSamplers.run(r_expected, MCLMC(), ℓ, params, expected, 5)
         @test trace.positions == expected_trace.positions
         # A log density and its target on the host give the same warmup.
-        adapt = Walnuts.PooledAdaptation(6000; block = 10, window = 0)
-        chains, params, history = Walnuts.warmup(rngs(), adapt, MCLMC(), target, Θ)
+        adapt = KineticSamplers.PooledAdaptation(6000; block = 10, window = 0)
+        chains, params, history = KineticSamplers.warmup(rngs(), adapt, MCLMC(), target, Θ)
         expected_chains, expected_params, expected =
-            Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, Θ)
+            KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, Θ)
         @test isequal(history, expected)
-        @test Walnuts.leaves(params) == Walnuts.leaves(expected_params)
+        @test KineticSamplers.leaves(params) == KineticSamplers.leaves(expected_params)
         @test chains.state.θ == expected_chains.state.θ
     end
 
@@ -674,55 +714,55 @@ using OffsetArrays: OffsetArray
         start = randn(Xoshiro(17), dim, K)
         stiff_variance(adapt) = begin
             r = rngs()
-            chains, params, history = Walnuts.warmup(
+            chains, params, history = KineticSamplers.warmup(
                 r, adapt, MCLMC(), stiff, start; inverse_mass = ones(dim)
             )
-            _, trace = Walnuts.run(r, MCLMC(), stiff, params, chains, 20_000)
+            _, trace = KineticSamplers.run(r, MCLMC(), stiff, params, chains, 20_000)
             projected = directions' * reshape(trace.positions, dim, :)
             params, history, mean(var(projected; dims = 2)) * 400
         end
-        adapt = Walnuts.PooledAdaptation(10_000; refits = ())
+        adapt = KineticSamplers.PooledAdaptation(10_000; refits = ())
         params, history, ratio = stiff_variance(adapt)
         cap = 1.2 * sqrt(dim / 400)
         @test history.curvature.step_size_cap ≈ cap rtol = 1.0e-6
         @test params.step_size <= cap
         @test abs(ratio - 1) < 0.05
         params, _, ratio = stiff_variance(
-            Walnuts.PooledAdaptation(10_000; refits = (), curvature_cap = false)
+            KineticSamplers.PooledAdaptation(10_000; refits = (), curvature_cap = false)
         )
         @test params.step_size > 1.5 * cap
         @test abs(ratio - 1) > 0.1
     end
 
     @testset "argument checks" begin
-        @test_throws "num_warmup must be at least 1" Walnuts.PooledAdaptation(0)
-        @test_throws "refits must be increasing fractions" Walnuts.PooledAdaptation(
+        @test_throws "num_warmup must be at least 1" KineticSamplers.PooledAdaptation(0)
+        @test_throws "refits must be increasing fractions" KineticSamplers.PooledAdaptation(
             100; refits = (0.5, 0.2)
         )
-        @test_throws "mass.num_warmup must equal num_warmup = 100" Walnuts.PooledAdaptation(
-            100; mass = Walnuts.HistoryMassAdaptation(50)
+        @test_throws "mass.num_warmup must equal num_warmup = 100" KineticSamplers.PooledAdaptation(
+            100; mass = KineticSamplers.HistoryMassAdaptation(50)
         )
-        @test_throws "burn_in_factor must be at least 1" Walnuts.PooledAdaptation(
+        @test_throws "burn_in_factor must be at least 1" KineticSamplers.PooledAdaptation(
             100; burn_in_factor = 0.5
         )
-        @test_throws "burn_in_accept must be in (0, 1) or nothing" Walnuts.PooledAdaptation(
+        @test_throws "burn_in_accept must be in (0, 1) or nothing" KineticSamplers.PooledAdaptation(
             100; burn_in_accept = 1
         )
-        @test_throws "window_iterations must be at least 1" Walnuts.PooledAdaptation(
+        @test_throws "window_iterations must be at least 1" KineticSamplers.PooledAdaptation(
             100; window_iterations = 0
         )
-        @test_throws "curvature_positions must be at least 1" Walnuts.PooledAdaptation(
+        @test_throws "curvature_positions must be at least 1" KineticSamplers.PooledAdaptation(
             100; curvature_positions = 0
         )
-        @test_throws "curvature_quantile must be in [0, 1]" Walnuts.PooledAdaptation(
+        @test_throws "curvature_quantile must be in [0, 1]" KineticSamplers.PooledAdaptation(
             100; curvature_quantile = 1.5
         )
-        @test_throws "max_mode_phase must be positive or nothing" Walnuts.PooledAdaptation(
+        @test_throws "max_mode_phase must be positive or nothing" KineticSamplers.PooledAdaptation(
             100; max_mode_phase = 0
         )
-        @test_throws "fewer than one per chain for 13 chains" Walnuts.init(
-            Walnuts.PooledAdaptation(
-                100; mass = Walnuts.HistoryMassAdaptation(100; max_fit_draws = 12)
+        @test_throws "fewer than one per chain for 13 chains" KineticSamplers.init(
+            KineticSamplers.PooledAdaptation(
+                100; mass = KineticSamplers.HistoryMassAdaptation(100; max_fit_draws = 12)
             ),
             MCLMC(), zeros(3, 13)
         )

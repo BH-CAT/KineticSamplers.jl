@@ -6,11 +6,11 @@ function reference_chain(
     )
     logp, grad = target(θ)
     return map(1:num_transitions) do _
-        step = adapter isa StepSizeAdapter ? Walnuts.step_size(adapter) : h
+        step = adapter isa StepSizeAdapter ? KineticSamplers.step_size(adapter) : h
         num_macro_steps = 0
         adapt = function (α)
             num_macro_steps += 1
-            adapter = Walnuts.update(adapter, α)
+            adapter = KineticSamplers.update(adapter, α)
             return nothing
         end
         result = RW.transition(
@@ -27,11 +27,11 @@ function kernel_chain(draws, target, inv_mass, h, cfg, θ, num_transitions, adap
         cfg.step_selection
     )
     counting = CountingTarget(target)
-    state = Walnuts.init(alg, counting, θ)
+    state = KineticSamplers.init(alg, counting, θ)
     return map(1:num_transitions) do _
-        step = adapter isa StepSizeAdapter ? Walnuts.step_size(adapter) : h
+        step = adapter isa StepSizeAdapter ? KineticSamplers.step_size(adapter) : h
         counting.num_grads[] = 0
-        state, adapter, stats = Walnuts.transition(
+        state, adapter, stats = KineticSamplers.transition(
             draws, alg, counting, inv_mass, step,
             cfg.min_micro_steps, state, adapter
         )
@@ -66,8 +66,8 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test alg.min_depth == 0
         @test_throws "min_depth must be between 0 and max_depth" WALNUTS(; min_depth = 11)
         @test alg.step_selection === :deterministic
-        @test !Walnuts.record_failures(alg)
-        @test Walnuts.record_failures(WALNUTS(; record_failures = true))
+        @test !KineticSamplers.record_failures(alg)
+        @test KineticSamplers.record_failures(WALNUTS(; record_failures = true))
         @test_throws "record_failures must be a Bool" WALNUTS(; record_failures = 1)
         @test_throws "step_selection must be :deterministic or :randomized" WALNUTS(;
             step_selection = :r2p
@@ -82,11 +82,11 @@ scripted_draws(seed, d, num_transitions, cfg) =
     end
 
     @testset "init checks the log density" begin
-        @test_throws "must implement LogDensityProblems with gradients" Walnuts.init(
+        @test_throws "must implement LogDensityProblems with gradients" KineticSamplers.init(
             WALNUTS(), θ -> -sum(abs2, θ), zeros(2)
         )
-        @test_throws DimensionMismatch Walnuts.init(WALNUTS(), Funnel(3), zeros(2))
-        state = Walnuts.init(WALNUTS(), Funnel(3), [0.5, 1.0, -1.0])
+        @test_throws DimensionMismatch KineticSamplers.init(WALNUTS(), Funnel(3), zeros(2))
+        state = KineticSamplers.init(WALNUTS(), Funnel(3), [0.5, 1.0, -1.0])
         @test (state.logp, state.grad) == Funnel(3)([0.5, 1.0, -1.0])
     end
 
@@ -118,8 +118,8 @@ scripted_draws(seed, d, num_transitions, cfg) =
         num_transitions = 150
         d = length(θ0)
         inv_mass = ones(d)
-        adapter = adapt ? StepSizeAdapter(h, Walnuts.walnutpie_step_size_rule()) :
-            Walnuts.NoAdaptation()
+        adapter = adapt ? StepSizeAdapter(h, KineticSamplers.walnutpie_step_size_rule()) :
+            KineticSamplers.NoAdaptation()
         if source === :scripted
             draws_ref = scripted_draws(5, d, num_transitions, cfg)
             draws_kernel = scripted_draws(5, d, num_transitions, cfg)
@@ -167,11 +167,12 @@ scripted_draws(seed, d, num_transitions, cfg) =
 
         @testset "operations agree with the dense matrix" begin
             ρ = randn(rng, d)
-            @test Walnuts.velocity(inv_mass, ρ) ≈ dense * ρ
-            @test Walnuts.logp_momentum(ρ, inv_mass) ≈ -0.5 * dot(ρ, dense * ρ)
-            @test Walnuts.momentum(inv_mass, ρ) ≈ factor * ρ
+            @test KineticSamplers.velocity(inv_mass, ρ) ≈ dense * ρ
+            @test KineticSamplers.logp_momentum(ρ, inv_mass) ≈ -0.5 * dot(ρ, dense * ρ)
+            @test KineticSamplers.momentum(inv_mass, ρ) ≈ factor * ρ
             @test factor * factor' ≈ inv(dense)
-            @test Walnuts.velocity(LowRankInverseMass(stds, vecs, ones(2)), ρ) ≈ stds .^ 2 .* ρ
+            @test KineticSamplers.velocity(LowRankInverseMass(stds, vecs, ones(2)), ρ) ≈
+                stds .^ 2 .* ρ
             @test_throws DimensionMismatch LowRankInverseMass(stds, vecs, ones(3))
             @test_throws DimensionMismatch LowRankInverseMass(stds[1:5], vecs, vals)
         end
@@ -179,15 +180,15 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @testset "Float32 columns compute in Float32 and keep the kinetic energy" begin
             narrow = LowRankInverseMass(stds, Float32.(vecs), vals)
             ρ = randn(rng, d)
-            v = Walnuts.velocity(narrow, ρ)
+            v = KineticSamplers.velocity(narrow, ρ)
             @test eltype(v) == Float64
             @test v ≈ dense * ρ rtol = 1.0e-6
-            @test Walnuts.velocity(narrow, -ρ) == -v
-            @test Walnuts.mass_diagonal(narrow) ≈ diag(dense) rtol = 1.0e-6
-            @test Walnuts.momentum(narrow, ρ) ≈ factor * ρ rtol = 1.0e-6
+            @test KineticSamplers.velocity(narrow, -ρ) == -v
+            @test KineticSamplers.mass_diagonal(narrow) ≈ diag(dense) rtol = 1.0e-6
+            @test KineticSamplers.momentum(narrow, ρ) ≈ factor * ρ rtol = 1.0e-6
             z = randn(rng, d)
-            p = Walnuts.momentum(narrow, z)
-            @test dot(p, Walnuts.velocity(narrow, p)) ≈ dot(z, z) rtol = 1.0e-6
+            p = KineticSamplers.momentum(narrow, z)
+            @test dot(p, KineticSamplers.velocity(narrow, p)) ≈ dot(z, z) rtol = 1.0e-6
         end
 
         targets = [
@@ -199,11 +200,11 @@ scripted_draws(seed, d, num_transitions, cfg) =
             cfg = config(; uturn)
             θ0 = [1.0, 0.1, -0.2, 0.3, 0.05, -0.1]
             expected = reference_chain(
-                Xoshiro(5), target, dense, h, cfg, θ0, 100, Walnuts.NoAdaptation();
+                Xoshiro(5), target, dense, h, cfg, θ0, 100, KineticSamplers.NoAdaptation();
                 momentum_factor = factor
             )
             actual = kernel_chain(
-                Xoshiro(5), target, inv_mass, h, cfg, θ0, 100, Walnuts.NoAdaptation()
+                Xoshiro(5), target, inv_mass, h, cfg, θ0, 100, KineticSamplers.NoAdaptation()
             )
             @test all(isapprox(a.θ, e.θ; rtol = 1.0e-6) for (a, e) in zip(actual, expected))
             @test all(a.stats.depth == e.depth for (a, e) in zip(actual, expected))
@@ -216,9 +217,9 @@ scripted_draws(seed, d, num_transitions, cfg) =
             cov = 4 .* dense
             target = CorrelatedGaussian(fill(1.0, d), cov)
             alg = WALNUTS(; uturn = :generalized)
-            _, trace = Walnuts.run(
+            _, trace = KineticSamplers.run(
                 Xoshiro(11), alg, target, WalnutsParameters(0.5, inv_mass),
-                Walnuts.init(alg, target, zeros(d)), 4000
+                KineticSamplers.init(alg, target, zeros(d)), 4000
             )
             draws = permutedims(trace.positions[:, 201:end])
             for k in 1:d
@@ -230,13 +231,13 @@ scripted_draws(seed, d, num_transitions, cfg) =
     end
 
     @testset "isokinetic dynamics" begin
-        @test WALNUTS().dynamics isa Walnuts.EuclideanDynamics
-        @test WALNUTS(; dynamics = :isokinetic).dynamics isa Walnuts.IsokineticDynamics
+        @test WALNUTS().dynamics isa KineticSamplers.EuclideanDynamics
+        @test WALNUTS(; dynamics = :isokinetic).dynamics isa KineticSamplers.IsokineticDynamics
         @test_throws "dynamics must be :euclidean or :isokinetic" WALNUTS(; dynamics = :esh)
         alg = WALNUTS(; dynamics = :isokinetic)
-        @test_throws "isokinetic dynamics need at least 2 dimensions" Walnuts.step(
+        @test_throws "isokinetic dynamics need at least 2 dimensions" KineticSamplers.step(
             Xoshiro(1), alg, DiagonalGaussian([1.0]), WalnutsParameters(0.5, [1.0]),
-            Walnuts.init(alg, DiagonalGaussian([1.0]), [0.0])
+            KineticSamplers.init(alg, DiagonalGaussian([1.0]), [0.0])
         )
     end
 
@@ -260,8 +261,9 @@ scripted_draws(seed, d, num_transitions, cfg) =
         iso_cases
         target = CorrelatedGaussian(fill(1.0, d_iso), cov_iso)
         params = WalnutsParameters(0.5 * sqrt(d_iso), inv_mass)
-        _, trace = Walnuts.run(
-            Xoshiro(14), alg, target, params, Walnuts.init(alg, target, zeros(d_iso)), 20_000
+        _, trace = KineticSamplers.run(
+            Xoshiro(14), alg, target, params, KineticSamplers.init(alg, target, zeros(d_iso)),
+            20_000
         )
         for k in 1:d_iso
             x = trace.positions[k, 1001:end]
@@ -274,31 +276,31 @@ scripted_draws(seed, d, num_transitions, cfg) =
         θ0 = [2.0, 0.1, -0.2, 0.3, 0.05]
         shallow = kernel_chain(
             Xoshiro(1), Funnel(5), ones(5), 0.6, config(; max_depth = 3), θ0,
-            300, Walnuts.NoAdaptation()
+            300, KineticSamplers.NoAdaptation()
         )
         @test any(a.stats.depth == 3 for a in shallow)
         tight = kernel_chain(
             Xoshiro(1), Funnel(5), ones(5), 0.6,
             config(; max_error = 0.05, max_step_halvings = 2), θ0, 300,
-            Walnuts.NoAdaptation()
+            KineticSamplers.NoAdaptation()
         )
         @test any(a.stats.leaf_failed for a in tight)
         @test any(!a.stats.leaf_failed for a in tight)
     end
 
-    @testset "Walnuts.run equals repeated Walnuts.step" begin
+    @testset "KineticSamplers.run equals repeated KineticSamplers.step" begin
         θ0 = [2.0, 0.1, -0.2, 0.3, 0.05]
         alg = WALNUTS()
         params = WalnutsParameters(0.6, ones(5); min_micro_steps = 2)
-        stepped = Walnuts.init(alg, Funnel(5), θ0)
+        stepped = KineticSamplers.init(alg, Funnel(5), θ0)
         rng = Xoshiro(4)
         infos = map(1:40) do _
-            stepped, info = Walnuts.step(rng, alg, Funnel(5), params, stepped)
+            stepped, info = KineticSamplers.step(rng, alg, Funnel(5), params, stepped)
             (; stepped.θ, info)
         end
-        state, trace = Walnuts.run(
+        state, trace = KineticSamplers.run(
             Xoshiro(4), alg, Funnel(5), params,
-            Walnuts.init(alg, Funnel(5), θ0), 40
+            KineticSamplers.init(alg, Funnel(5), θ0), 40
         )
         @test trace.positions == reduce(hcat, [s.θ for s in infos])
         @test trace.logp == map(eachcol(trace.positions)) do θ
@@ -313,10 +315,10 @@ scripted_draws(seed, d, num_transitions, cfg) =
     @testset "record_failures" begin
         target = SteppedGaussian(3, 50.0)
         params = WalnutsParameters(0.4, ones(3))
-        state = Walnuts.init(WALNUTS(), target, zeros(3))
-        _, plain = Walnuts.run(Xoshiro(6), WALNUTS(), target, params, state, 200)
+        state = KineticSamplers.init(WALNUTS(), target, zeros(3))
+        _, plain = KineticSamplers.run(Xoshiro(6), WALNUTS(), target, params, state, 200)
         alg = WALNUTS(; record_failures = true)
-        _, trace = Walnuts.run(Xoshiro(6), alg, target, params, state, 200)
+        _, trace = KineticSamplers.run(Xoshiro(6), alg, target, params, state, 200)
         @test !haskey(plain, :failure_θ)
         for name in keys(plain)
             @test getfield(trace, name) == getfield(plain, name)
@@ -329,18 +331,18 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test all(abs.(trace.failure_step[failed]) .== 0.4)
         replays = map(findall(failed)) do i
             θ, ρ = trace.failure_θ[:, i], trace.failure_ρ[:, i]
-            Walnuts.replay_failure(alg, target, params, θ, ρ, trace.failure_step[i])
+            KineticSamplers.replay_failure(alg, target, params, θ, ρ, trace.failure_step[i])
         end
         @test !any(r.ok for r in replays)
         @test all(r.num_steps == [1, 2, 4, 8, 16] for r in replays)
         @test any(all(>(alg.max_error), abs.(r.energy_change)) for r in replays)
 
         adapt = WalnutsAdaptation(; num_warmup = 40, opening = 10)
-        _, adapt_trace = Walnuts.run(
-            Xoshiro(6), adapt, alg, target, Walnuts.init(adapt, target, zeros(3)), 40
+        _, adapt_trace = KineticSamplers.run(
+            Xoshiro(6), adapt, alg, target, KineticSamplers.init(adapt, target, zeros(3)), 40
         )
         @test size(adapt_trace.failure_θ) == (3, 40)
-        @test_throws "replay_failure needs step_selection = :deterministic" Walnuts.replay_failure(
+        @test_throws "replay_failure needs step_selection = :deterministic" KineticSamplers.replay_failure(
             WALNUTS(; step_selection = :randomized), target, params, zeros(3), ones(3), 0.4
         )
     end
@@ -350,18 +352,18 @@ scripted_draws(seed, d, num_transitions, cfg) =
         cfg = config()
         plain = kernel_chain(
             Xoshiro(9), DiagonalGaussian(scales), ones(5), 0.7, cfg, zeros(5),
-            50, Walnuts.NoAdaptation()
+            50, KineticSamplers.NoAdaptation()
         )
         offset(v) = OffsetArray(v, -2:2)
         shifted = kernel_chain(
             Xoshiro(9), DiagonalGaussian(offset(scales)), offset(ones(5)), 0.7,
-            cfg, offset(zeros(5)), 50, Walnuts.NoAdaptation()
+            cfg, offset(zeros(5)), 50, KineticSamplers.NoAdaptation()
         )
         @test all(axes(s.θ) == (-2:2,) && axes(s.grad) == (-2:2,) for s in shifted)
         @test all(parent(s.θ) == p.θ for (s, p) in zip(shifted, plain))
 
-        state = Walnuts.init(WALNUTS(), DiagonalGaussian(scales), zeros(5))
-        @test_throws DimensionMismatch Walnuts.step(
+        state = KineticSamplers.init(WALNUTS(), DiagonalGaussian(scales), zeros(5))
+        @test_throws DimensionMismatch KineticSamplers.step(
             Xoshiro(1), WALNUTS(), DiagonalGaussian(scales),
             WalnutsParameters(0.7, ones(4)), state
         )

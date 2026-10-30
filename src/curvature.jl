@@ -82,8 +82,8 @@ mass_scale(inv_mass::LowRankInverseMass) = inv_mass.stds
 The function `V ->` the matrix whose column `p` is `Lᵀ H(x_p) L V[:, p]`, for `H` the Hessian
 of the negative log density `ℓ` at the column `x_p` of `X` and `L` the factor of
 `inverse_mass` (see [`whitened`](@ref)), on the host. The products of `H` are
-[`Walnuts.logdensity_and_hessian_vector_product`](@ref) if `ℓ` has them (see
-[`Walnuts.has_hessian_vector_product`](@ref)), and otherwise central differences of the
+[`KineticSamplers.logdensity_and_hessian_vector_product`](@ref) if `ℓ` has them (see
+[`KineticSamplers.has_hessian_vector_product`](@ref)), and otherwise central differences of the
 gradients of `ℓ`: with `u = L v`, `H u ≈ (∇(x - t u) - ∇(x + t u)) / 2t` for the gradient `∇`
 of the log density. The step is `t = ∛ε (1 + ‖x ./ s‖)`, with `ε` the machine epsilon of the
 positions and `s` the diagonal scale of `inverse_mass`, so that the perturbation, of size `t`
@@ -132,8 +132,8 @@ The [`lanczos_coefficients`](@ref) of the whitened Hessians of the negative log 
 returned on the host. On the host the products come from
 [`whitened_hessian_products`](@ref); with Reactant the whole Lanczos iteration is one compiled
 program, and so are the products: those of the log density if it has them (see
-[`Walnuts.has_hessian_vector_product`](@ref)), and otherwise forward-mode differentiation with
-Enzyme of its gradient.
+[`KineticSamplers.has_hessian_vector_product`](@ref)), and otherwise forward-mode
+differentiation with Enzyme of its gradient.
 """
 curvature_coefficients(::Nothing, target, inverse_mass, X, start, iterations) =
     lanczos_coefficients(whitened_hessian_products(target.ℓ, inverse_mass, X), start, iterations)
@@ -143,11 +143,11 @@ curvature_coefficients(::Nothing, target, inverse_mass, X, start, iterations) =
                        rng=Random.Xoshiro(1))
 
 The largest eigenvalue `λ_max` of the whitened Hessian `Lᵀ H L` of the negative log density of
-the [`Walnuts.Target`](@ref) (or log density) `target` at each column of `X`, with `L` the
-factor of `inverse_mass` (see [`whitened`](@ref)), by `iterations` Lanczos steps from starts
+the [`KineticSamplers.Target`](@ref) (or log density) `target` at each column of `X`, with `L`
+the factor of `inverse_mass` (see [`whitened`](@ref)), by `iterations` Lanczos steps from starts
 drawn from `rng` (see [`lanczos_coefficients`](@ref)), on `width` columns at a time (see
-[`curvature_coefficients`](@ref)), the last group padded with copies of the last column.
-Returns `λ_max` and the number of Hessian-vector products, `width` per Lanczos step and group.
+[`curvature_coefficients`](@ref)), the last group padded with copies of the last column. Returns
+`λ_max` and the number of Hessian-vector products, `width` per Lanczos step and group.
 """
 function largest_curvatures(
         target, inverse_mass, X; iterations = 12, width = size(X, 2), rng = Xoshiro(1)

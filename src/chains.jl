@@ -4,8 +4,9 @@
 `K` chains of one sampler held as a single state of its type, whose arrays have a trailing
 chain dimension: a position vector of each chain becomes a `d × K` matrix, and a number of
 each chain (such as the log density) a vector of length `K`. Make one with
-[`Walnuts.init_chains`](@ref) and advance it with [`Walnuts.run`](@ref) and a vector of random
-number generators, one per chain. [`Walnuts.chain`](@ref) extracts one chain's state.
+[`KineticSamplers.init_chains`](@ref) and advance it with [`KineticSamplers.run`](@ref) and a
+vector of random number generators, one per chain. [`KineticSamplers.chain`](@ref) extracts one
+chain's state.
 """
 struct Chains{S}
     state::S
@@ -16,10 +17,11 @@ Base.copy(chains::Chains) = Chains(copy(chains.state))
 num_chains(chains::Chains) = size(chains.state.θ, 2)
 
 """
-    Walnuts.init_chains(alg, ℓ, Θ; rngs)
+    KineticSamplers.init_chains(alg, ℓ, Θ; rngs)
 
 [`Chains`](@ref) started at the columns of `Θ`, one chain per column, each from
-[`Walnuts.init`](@ref) with its generator in `rngs` (which [`WALNUTS`](@ref) does not use).
+[`KineticSamplers.init`](@ref) with its generator in `rngs` (which [`WALNUTS`](@ref) does not
+use).
 """
 function init_chains(alg, ℓ, Θ; rngs = nothing)
     columns = axes(Θ, 2)
@@ -32,18 +34,18 @@ init_chain(alg::WALNUTS, ℓ, θ, rngs, j) = init(alg, ℓ, θ)
 init_chain(alg, ℓ, θ, rngs, j) = init(alg, ℓ, θ; rng = rngs[firstindex(rngs) + j - 1])
 
 """
-    Walnuts.chain(chains::Chains, k)
+    KineticSamplers.chain(chains::Chains, k)
 
 The state of chain `k`.
 """
 chain(chains::Chains, k) = unstack_chain(chains.state, k)
 
 """
-    Walnuts.step(rngs, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, chains::Chains)
+    KineticSamplers.step(rngs, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, chains::Chains)
 
-One [`Walnuts.step`](@ref) of each chain in `chains`, chain `k` drawing from `rngs[k]`, with
-the shared parameters `params`. Returns `(chains′, info)`, where each field of `info` holds the
-chains' values of that field of a single chain's `info`, as a vector. Under Reactant, the
+One [`KineticSamplers.step`](@ref) of each chain in `chains`, chain `k` drawing from `rngs[k]`,
+with the shared parameters `params`. Returns `(chains′, info)`, where each field of `info` holds
+the chains' values of that field of a single chain's `info`, as a vector. Under Reactant, the
 chains step together in one batched program.
 """
 function step(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains)
@@ -56,9 +58,9 @@ function step(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains)
 end
 
 """
-    Walnuts.draws_per_step(alg)
+    KineticSamplers.draws_per_step(alg)
 
-Upper bounds on the random values one [`Walnuts.step`](@ref) of `alg` draws, as
+Upper bounds on the random values one [`KineticSamplers.step`](@ref) of `alg` draws, as
 `(momenta, directions, uniforms)`: momentum vectors, trajectory directions and uniform numbers.
 For [`MAMS`](@ref) with `refresh = :langevin`, the noise of the partial refreshes comes in
 addition, one momentum vector per integrator step (see [`draw_noise`](@ref)).
@@ -94,12 +96,12 @@ end
 shared_uniforms(source, ::Type{T}, n) where {T} = T[draw_uniform(source, T) for _ in 1:n]
 
 """
-    Walnuts.run(rngs, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, chains::Chains, n)
+    KineticSamplers.run(rngs, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, chains::Chains, n)
 
-`n` calls of the [`Walnuts.step`](@ref) of `chains` in one loop, which is one compiled program
-under Reactant. Returns `(chains′, trace)`, where each field of `trace` is that of a single
-chain's [`Walnuts.run`](@ref) with a trailing chain dimension: `trace.positions` is
-`d × n × K` and `trace.logp` is `n × K`.
+`n` calls of the [`KineticSamplers.step`](@ref) of `chains` in one loop, which is one compiled
+program under Reactant. Returns `(chains′, trace)`, where each field of `trace` is that of a
+single chain's [`KineticSamplers.run`](@ref) with a trailing chain dimension: `trace.positions`
+is `d × n × K` and `trace.logp` is `n × K`.
 """
 run(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n::Integer) =
     run_recorded(rngs, alg, ℓ, params, chains, n, RecordPositions())
@@ -107,8 +109,8 @@ run(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n::Integer)
 """
     run_recorded(rngs, alg, ℓ, params, chains::Chains, n, recorder)
 
-The [`Walnuts.run`](@ref) of `chains`, with a trace whose positions are recorded as `recorder`
-says: [`RecordPositions`](@ref), [`NoPositions`](@ref) or [`RecordWindow`](@ref).
+The [`KineticSamplers.run`](@ref) of `chains`, with a trace whose positions are recorded as
+`recorder` says: [`RecordPositions`](@ref), [`NoPositions`](@ref) or [`RecordWindow`](@ref).
 """
 function run_recorded(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n, recorder)
     length(rngs) == num_chains(chains) || throw(

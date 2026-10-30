@@ -1,5 +1,5 @@
 ```@meta
-CurrentModule = Walnuts
+CurrentModule = KineticSamplers
 ```
 
 # Stiff modes in MCLMC
@@ -8,7 +8,7 @@ A stiff direction is one where the target's curvature, in the coordinates whiten
 inverse mass, is far above that of the bulk. This page explains why stiff directions bias
 [`MCLMC`](@ref) at step sizes that the energy-error statistic accepts, and what limits the step
 size along them. Claims are labeled as on the page on step halving: **Proven**, **Measured**
-(by simulation with Walnuts), or **Heuristic**.
+(by simulation with KineticSamplers), or **Heuristic**.
 
 ## The step along one mode
 

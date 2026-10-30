@@ -66,9 +66,9 @@ jobs:
         shell: julia --project=docs --color=yes {0}
         run: |
           using Documenter: DocMeta, doctest
-          using Walnuts
-          DocMeta.setdocmeta!(Walnuts, :DocTestSetup, :(using Walnuts); recursive=true)
-          doctest(Walnuts)
+          using KineticSamplers
+          DocMeta.setdocmeta!(KineticSamplers, :DocTestSetup, :(using KineticSamplers); recursive=true)
+          doctest(KineticSamplers)
   runic:
     name: Runic formatting
     runs-on: ubuntu-latest

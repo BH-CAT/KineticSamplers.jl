@@ -70,9 +70,9 @@ drops by more than `divergence_threshold`, without a reversibility check, and th
 statistic is `min(1, exp(-ΔH))`. This moves a chain started far from the posterior, where no
 step halving meets `max_error`. The opening uses Euclidean dynamics whatever the `dynamics` of
 the [`WALNUTS`](@ref) sampler. After it, the adaptation restarts (see
-[`Walnuts.restart`](@ref)) from the position, step size and inverse mass reached, with the step
-size scaled by `√d` for isokinetic dynamics; the initial step size is therefore a Euclidean one
-when `opening > 0`.
+[`KineticSamplers.restart`](@ref)) from the position, step size and inverse mass reached, with
+the step size scaled by `√d` for isokinetic dynamics; the initial step size is therefore a
+Euclidean one when `opening > 0`.
 
 With `restart_step_size`, the step-size adapter restarts from the current step size once the
 mass estimate stops changing (the last `final_fraction` of a [`LowRankMassAdaptation`](@ref),
@@ -84,8 +84,8 @@ settles early, the shorter average tends to give a smaller step size than needed
 walnutpie's adaptation is `WalnutsAdaptation(; opening = 0, step_size =
 walnutpie_step_size_rule(), mass = DiagonalMassAdaptation(; skip_unmoved = false))`.
 
-Run it with [`Walnuts.init`](@ref), [`Walnuts.step`](@ref) or [`Walnuts.run`](@ref), and read
-the result with [`Walnuts.parameters`](@ref).
+Run it with [`KineticSamplers.init`](@ref), [`KineticSamplers.step`](@ref) or
+[`KineticSamplers.run`](@ref), and read the result with [`KineticSamplers.parameters`](@ref).
 """
 struct WalnutsAdaptation{T, R, M}
     target_accept::T
@@ -260,7 +260,7 @@ Diagonal mass from the gradient at the initial point, `(1 - smoothing) |grad| + 
 initial_mass(grad; smoothing = 1.0e-5) = (1 - smoothing) .* abs.(grad) .+ smoothing
 
 """
-    Walnuts.init(adapt::WalnutsAdaptation, ℓ, θ; step_size=1.0, inverse_mass=nothing)
+    KineticSamplers.init(adapt::WalnutsAdaptation, ℓ, θ; step_size=1.0, inverse_mass=nothing)
 
 The adaptation state at `θ` of the log density `ℓ` (a LogDensityProblems object with
 gradients), starting from `step_size` and `inverse_mass` (ones by default; a vector holding the
@@ -279,9 +279,9 @@ end
     OpeningState(astate, remaining)
 
 An adaptation state `astate` with `remaining` iterations of the opening phase left (see
-[`WalnutsAdaptation`](@ref)). Stepping through the opening with [`Walnuts.step`](@ref) needs
-`remaining` to be an ordinary integer; under Reactant, run the opening with
-[`Walnuts.run`](@ref).
+[`WalnutsAdaptation`](@ref)). Stepping through the opening with [`KineticSamplers.step`](@ref)
+needs `remaining` to be an ordinary integer; under Reactant, run the opening with
+[`KineticSamplers.run`](@ref).
 """
 struct OpeningState{S <: WalnutsAdaptationState, I}
     astate::S
@@ -291,7 +291,7 @@ end
 Base.copy(os::OpeningState) = OpeningState(copy(os.astate), copy(os.remaining))
 
 """
-    Walnuts.restart(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState)
+    KineticSamplers.restart(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState)
 
 A new adaptation state for `adapt` at `astate`'s position, step size and inverse mass, with
 the step-size adapter, the mass estimate and the trajectory-size statistics started afresh. For
@@ -455,7 +455,7 @@ function min_micro_steps(adapt::WalnutsAdaptation, astate::WalnutsAdaptationStat
 end
 
 """
-    Walnuts.parameters(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState)
+    KineticSamplers.parameters(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState)
 
 The [`WalnutsParameters`](@ref) of the adaptation's current state, with the adapted step size
 (see [`adapted_step_size`](@ref)).
@@ -474,7 +474,7 @@ Base.copy(astate::WalnutsAdaptationState) = WalnutsAdaptationState(
 )
 
 """
-    Walnuts.step(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate)
+    KineticSamplers.step(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate)
 
 One adaptation iteration: a transition with the current step size, inverse mass and micro
 steps (with `step_size_update = :macro_step`, the step size takes one step per macro step),
@@ -482,9 +482,9 @@ then an update of the step size (with `:transition`), the mass and the trajector
 estimates with the new draw. For an [`OpeningState`](@ref) the transition is relaxed, and
 after the last opening iteration the adaptation restarts. Returns `(astate′, info)`, where
 `info` adds the `step_size` and `min_micro_steps` used to the fields of
-[`Walnuts.step`](@ref). With a [`LowRankMassAdaptation`](@ref), `astate′` shares `astate`'s
-buffers of draws and gradients and updates them in place; `copy(astate)` first to keep
-`astate`.
+[`KineticSamplers.step`](@ref). With a [`LowRankMassAdaptation`](@ref), `astate′` shares
+`astate`'s buffers of draws and gradients and updates them in place; `copy(astate)` first to
+keep `astate`.
 """
 step(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate::WalnutsAdaptationState) =
     adaptation_step(rng, adapt, alg, ℓ, astate, nothing)
@@ -568,14 +568,14 @@ adaptation_vectors(adapt::WalnutsAdaptation, θ, indices) = (;
 )
 
 """
-    Walnuts.run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate, n)
+    KineticSamplers.run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate, n)
 
 `n` adaptation iterations in one loop (one compiled program under Reactant). For an
 [`OpeningState`](@ref), the remaining opening iterations run in a first loop, the adaptation
 restarts, and the rest run in a second loop; `n` must be at least `adapt.opening`. Returns
 `(astate′, trace)` with one column of `trace.positions` and one element of each other field
 per iteration: `trace.logp` holds the log density at each position, and the other fields are
-the `info` fields of the adaptation's [`Walnuts.step`](@ref). A compiled run reuses
+the `info` fields of the adaptation's [`KineticSamplers.step`](@ref). A compiled run reuses
 `astate`'s buffers for `astate′`, so `astate` cannot be used after the call.
 """
 function run(
@@ -592,8 +592,8 @@ function run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, os::OpeningState,
     remaining = os.remaining isa Integer ? os.remaining : adapt.opening
     n >= remaining || throw(
         ArgumentError(
-            "Walnuts.run must cover the opening: n = $n is less than its $remaining remaining " *
-                "iterations"
+            "KineticSamplers.run must cover the opening: n = $n is less than its " *
+                "$remaining remaining iterations"
         )
     )
     trace = adaptation_trace(adapt, alg, os.astate.state.θ, n)
@@ -613,7 +613,7 @@ adaptation_advance(rng, adapt, alg, ℓ, divergence_threshold) =
     astate -> adaptation_step(rng, adapt, alg, ℓ, astate, divergence_threshold)
 
 """
-    Walnuts.converged(adapt::WalnutsAdaptation, astates; step_size_tol=0.1, mass_tol=1.0)
+    KineticSamplers.converged(adapt::WalnutsAdaptation, astates; step_size_tol=0.1, mass_tol=1.0)
 
 Whether chains' adaptations agree, as in walnutpie: every chain's step size is within relative
 distance `step_size_tol` of the geometric mean step size, and every chain's diagonal mass (the

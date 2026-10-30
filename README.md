@@ -1,15 +1,24 @@
-# Walnuts
+# KineticSamplers
 
-[![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://ptiede.github.io/Walnuts.jl/stable/)
-[![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://ptiede.github.io/Walnuts.jl/dev/)
-[![Build Status](https://github.com/ptiede/Walnuts.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/ptiede/Walnuts.jl/actions/workflows/CI.yml?query=branch%3Amain)
-[![Coverage](https://codecov.io/gh/ptiede/Walnuts.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/ptiede/Walnuts.jl)
+[![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://ptiede.github.io/KineticSamplers.jl/stable/)
+[![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://ptiede.github.io/KineticSamplers.jl/dev/)
+[![Build Status](https://github.com/ptiede/KineticSamplers.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/ptiede/KineticSamplers.jl/actions/workflows/CI.yml?query=branch%3Amain)
+[![Coverage](https://codecov.io/gh/ptiede/KineticSamplers.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/ptiede/KineticSamplers.jl)
 
-The WALNUTS sampler (the within-orbit adaptive leapfrog no-U-turn sampler; Bou-Rabee,
-Carpenter, Kleppe and Liu, [arXiv:2506.18746](https://arxiv.org/abs/2506.18746)) in plain
-Julia, following [walnutpie](https://github.com/flatironinstitute/walnutpie). Each macro step
-of the NUTS trajectory halves its leapfrog step size until the energy error is at most
-`max_error`, and is kept only if that choice is reversible.
+Kinetic samplers, which move the position together with a momentum or velocity, in plain Julia:
+
+- `WALNUTS`, the within-orbit adaptive leapfrog no-U-turn sampler (Bou-Rabee, Carpenter,
+  Kleppe and Liu, [arXiv:2506.18746](https://arxiv.org/abs/2506.18746)), following
+  [walnutpie](https://github.com/flatironinstitute/walnutpie). Each macro step of the NUTS
+  trajectory halves its leapfrog step size until the energy error is at most `max_error`, and
+  is kept only if that choice is reversible.
+- `MCLMC`, microcanonical Langevin Monte Carlo (Robnik, De Luca, Silverstein and Seljak 2023),
+  without a Metropolis correction.
+- `MAMS`, the Metropolis-adjusted microcanonical sampler (Robnik, Cohn-Gordon and Seljak 2025).
+
+Several chains run together with shared parameters, and `PooledAdaptation` tunes the step
+size, a low-rank inverse mass and the trajectory length from all of them (see the
+documentation's "Pooled adaptation" page).
 
 The same code runs on ordinary arrays and compiles with
 [Reactant](https://github.com/EnzymeAD/Reactant.jl) into one XLA program per chunk of
@@ -20,11 +29,11 @@ transitions: all loops are written with `ReactantCore.@trace`, with fixed-size b
 The target is a [LogDensityProblems](https://github.com/tpapp/LogDensityProblems.jl) object
 with gradients. `WALNUTS` holds the settings that are fixed in a compiled loop;
 `WalnutsAdaptation` tunes the step size, the inverse mass and the micro steps per macro step,
-which `Walnuts.parameters` returns as `WalnutsParameters`.
+which `KineticSamplers.parameters` returns as `WalnutsParameters`.
 
 ```julia
-using Walnuts
-using Walnuts: WALNUTS, WalnutsAdaptation
+using KineticSamplers
+using KineticSamplers: WALNUTS, WalnutsAdaptation
 using LogDensityProblems
 using Random: Xoshiro
 
@@ -42,30 +51,32 @@ alg = WALNUTS()                                # max_error = 0.5, max_depth = 10
 adapt = WalnutsAdaptation(; num_warmup = 1000)  # target_accept = 0.8, ...
 rng = Xoshiro(1)
 
-astate, _ = Walnuts.run(rng, adapt, alg, ℓ, Walnuts.init(adapt, ℓ, ones(3)), 1000)
-params = Walnuts.parameters(adapt, astate)
-state, trace = Walnuts.run(rng, alg, ℓ, params, astate.state, 1000)
+astate, _ = KineticSamplers.run(rng, adapt, alg, ℓ, KineticSamplers.init(adapt, ℓ, ones(3)), 1000)
+params = KineticSamplers.parameters(adapt, astate)
+state, trace = KineticSamplers.run(rng, alg, ℓ, params, astate.state, 1000)
 ```
 
 `trace.positions` has one column per draw and `trace.logp` the log density at each; the other
 fields of `trace` hold the depth, trajectory size, number of macro steps and gradients, mean
-acceptance statistic and leaf failure of each transition. `Walnuts.step` takes a single transition or adaptation iteration.
+acceptance statistic and leaf failure of each transition. `KineticSamplers.step` takes a single
+transition or adaptation iteration.
 
 ### Several chains
 
-`Walnuts.init_chains` starts one chain per column of a matrix, and `Walnuts.run` with a vector
-of generators, one per chain, advances them together with shared parameters:
+`KineticSamplers.init_chains` starts one chain per column of a matrix, and `KineticSamplers.run`
+with a vector of generators, one per chain, advances them together with shared parameters:
 
 ```julia
-chains = Walnuts.init_chains(alg, ℓ, randn(3, 4))
-chains, trace = Walnuts.run(Xoshiro.(1:4), alg, ℓ, params, chains, 1000)
+chains = KineticSamplers.init_chains(alg, ℓ, randn(3, 4))
+chains, trace = KineticSamplers.run(Xoshiro.(1:4), alg, ℓ, params, chains, 1000)
 ```
 
 `trace.positions` is then `d × n × K` for `K` chains, and the other fields gain a trailing
-chain dimension. `Walnuts.chain(chains, k)` is the state of chain `k`. On ordinary arrays the
-chains take turns; under Reactant, with a vector of `ReactantRNG`s, each step of all chains is
-one batched program, so log densities and products with the inverse mass are evaluated for all
-chains at once. A WALNUTS or MAMS step's own loops run once per chain within that program.
+chain dimension. `KineticSamplers.chain(chains, k)` is the state of chain `k`. On ordinary
+arrays the chains take turns; under Reactant, with a vector of `ReactantRNG`s, each step of all
+chains is one batched program, so log densities and products with the inverse mass are evaluated
+for all chains at once. A WALNUTS or MAMS step's own loops run once per chain within that
+program.
 
 ## Defaults and options
 
@@ -77,38 +88,38 @@ The defaults are the settings that did best on posteriordb posteriors with refer
   the paper's WALNUTS-R2P, which picks the micro-step count at random between the smallest
   that passes and twice that, weights the orbit points accordingly, and so ends fewer orbits
   than walnutpie's reversibility check. `record_failures = true` adds to the trace the start
-  of each failed macro step, which `Walnuts.replay_failure` repeats.
+  of each failed macro step, which `KineticSamplers.replay_failure` repeats.
 - `WalnutsAdaptation(; opening = 75)`: the first 75 adaptation iterations relax the macro
   steps (no energy tolerance or reversibility check, only a bound `divergence_threshold` on
   the drop in the joint log density), then the adaptation restarts. This moves chains started
   far from the posterior, where a fixed energy tolerance cannot be met.
-- `step_size = Walnuts.DualAveraging()`: the Optimisers.jl rule that adapts the log step size,
-  here Stan's dual averaging, updated once per transition (a transition with a failed macro
-  step counts as acceptance 0). Any Optimisers.jl rule works; walnutpie's is
-  `Walnuts.walnutpie_step_size_rule()`, Adam with a `1/√t` learning-rate decay, updated once
-  per macro step. `step_size_update` (`:macro_step` or `:transition`) overrides how often.
-- `mass = Walnuts.LowRankMassAdaptation(num_warmup - opening)`: a `LowRankInverseMass` (a
-  diagonal scaling with a low-rank correction) from nutpie's windowed estimator; `max_rank`,
+- `step_size = KineticSamplers.DualAveraging()`: the Optimisers.jl rule that adapts the log step
+  size, here Stan's dual averaging, updated once per transition (a transition with a failed
+  macro step counts as acceptance 0). Any Optimisers.jl rule works; walnutpie's is
+  `KineticSamplers.walnutpie_step_size_rule()`, Adam with a `1/√t` learning-rate decay, updated
+  once per macro step. `step_size_update` (`:macro_step` or `:transition`) overrides how often.
+- `mass = KineticSamplers.LowRankMassAdaptation(num_warmup - opening)`: a `LowRankInverseMass`
+  (a diagonal scaling with a low-rank correction) from nutpie's windowed estimator; `max_rank`,
   `max_window` and `update_every` bound its cost in high dimensions.
-  `Walnuts.HistoryMassAdaptation(num_warmup - opening)` fits the same estimate at fixed
+  `KineticSamplers.HistoryMassAdaptation(num_warmup - opening)` fits the same estimate at fixed
   iterations from the recent warmup history, as Comrade's `FisherLowRank` does;
-  `Walnuts.HostMassAdaptation(history)` keeps its store and fits on the host between
-  compiled runs (see `Walnuts.refit!`), so the device holds only the inverse mass.
-  `Walnuts.DiagonalMassAdaptation()` is walnutpie's diagonal estimate, and an inverse mass
-  (a vector holding its diagonal, or a `LowRankInverseMass`) stays fixed. Both estimators skip
-  draws that did not move from the start of their orbit, as nutpie does
+  `KineticSamplers.HostMassAdaptation(history)` keeps its store and fits on the host between
+  compiled runs (see `KineticSamplers.refit!`), so the device holds only the inverse mass.
+  `KineticSamplers.DiagonalMassAdaptation()` is walnutpie's diagonal estimate, and an inverse
+  mass (a vector holding its diagonal, or a `LowRankInverseMass`) stays fixed. Both estimators
+  skip draws that did not move from the start of their orbit, as nutpie does
   (`skip_unmoved = false` uses every draw, as walnutpie does).
 
 walnutpie's sampler is `WALNUTS(; uturn = :endpoint)` with
-`WalnutsAdaptation(; opening = 0, step_size = Walnuts.walnutpie_step_size_rule(),
-mass = Walnuts.DiagonalMassAdaptation(; skip_unmoved = false))`.
+`WalnutsAdaptation(; opening = 0, step_size = KineticSamplers.walnutpie_step_size_rule(),
+mass = KineticSamplers.DiagonalMassAdaptation(; skip_unmoved = false))`.
 
 Under Reactant, pass a `Reactant.ReactantRNG`, convert the parameters and states with
-`Reactant.to_rarray(x; track_numbers=Number)`, and compile `Walnuts.run` with `@compile`.
-The target's `logdensity_and_gradient` must be traceable, for example with the gradient from
-`Enzyme.gradient(Reverse, Const(logp), θ)`; `test/test_reactant.jl` has complete examples.
-A compiled adaptation `Walnuts.run` reuses the buffers of the adaptation state passed to it,
-so only the state it returns can be used afterwards.
+`Reactant.to_rarray(x; track_numbers=Number)`, and compile `KineticSamplers.run` with
+`@compile`. The target's `logdensity_and_gradient` must be traceable, for example with the
+gradient from `Enzyme.gradient(Reverse, Const(logp), θ)`; `test/test_reactant.jl` has complete
+examples. A compiled adaptation `KineticSamplers.run` reuses the buffers of the adaptation state
+passed to it, so only the state it returns can be used afterwards.
 
 ## Tests
 

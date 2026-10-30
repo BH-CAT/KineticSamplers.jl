@@ -16,12 +16,12 @@ step but the last the velocity is refreshed partially, as `(c₁ u + c₂ z / �
 uniform distribution unchanged, so `ΔE` sums the energy changes of the integrator steps only.
 
 `integrator` is `:mclachlan` (McLachlan's minimal-norm scheme, two gradients per step) or
-`:leapfrog` (one gradient per step). Sample with [`Walnuts.init`](@ref),
-[`Walnuts.step`](@ref) and [`Walnuts.run`](@ref).
+`:leapfrog` (one gradient per step). Sample with [`KineticSamplers.init`](@ref),
+[`KineticSamplers.step`](@ref) and [`KineticSamplers.run`](@ref).
 
-With `thin = K`, each [`Walnuts.step`](@ref) is a block of `K` transitions, so
-[`Walnuts.run`](@ref) keeps every `K`-th state and an [`IsokineticAdaptation`](@ref) updates
-once per block.
+With `thin = K`, each [`KineticSamplers.step`](@ref) is a block of `K` transitions, so
+[`KineticSamplers.run`](@ref) keeps every `K`-th state and an [`IsokineticAdaptation`](@ref)
+updates once per block.
 
 With `shared_steps`, [`Chains`](@ref) share each transition's number of steps: the first
 chain's generator draws them at the start of each step, before its own draws, and every chain
@@ -168,7 +168,7 @@ Base.copy(state::IsokineticState) =
     IsokineticState(copy(state.θ), copy(state.u), copy(state.logp), copy(state.grad))
 
 """
-    Walnuts.init(alg::Union{MAMS, MCLMC}, ℓ, θ; rng=Random.default_rng())
+    KineticSamplers.init(alg::Union{MAMS, MCLMC}, ℓ, θ; rng=Random.default_rng())
 
 The [`IsokineticState`](@ref) at `θ` of the log density `ℓ`, with a velocity drawn from `rng`.
 """
@@ -308,7 +308,7 @@ function num_steps_scale(mean_steps)
 end
 
 """
-    Walnuts.step(rng, alg::MAMS, ℓ, params::IsokineticParameters, state::IsokineticState)
+    KineticSamplers.step(rng, alg::MAMS, ℓ, params::IsokineticParameters, state::IsokineticState)
 
 `alg.thin` MAMS transitions from `state`. Returns `(state′, info)`; `info` has fields
 `num_steps`, `num_grads`, `energy_error` (`ΔE` of the proposal), `accept_prob` and `accepted`.
@@ -436,7 +436,7 @@ function refreshed(u, noise, step, trajectory_length)
 end
 
 """
-    Walnuts.step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::IsokineticState)
+    KineticSamplers.step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::IsokineticState)
 
 One MCLMC step from `state`. Returns `(state′, info)`; `info` has fields `num_grads`,
 `energy_error` (the change in energy across the step as taken, which the step-size adaptation

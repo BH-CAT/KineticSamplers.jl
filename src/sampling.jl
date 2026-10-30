@@ -1,13 +1,14 @@
 const Sampler = Union{WALNUTS, MAMS, MCLMC}
 
 """
-    Walnuts.run(rng, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, state, n)
+    KineticSamplers.run(rng, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, state, n)
 
-`n` calls of [`Walnuts.step`](@ref) in one loop, which is one compiled program under Reactant.
+`n` calls of [`KineticSamplers.step`](@ref) in one loop, which is one compiled program under
+Reactant.
 
 Returns `(state′, trace)`: `trace.positions` has one column per step, `trace.logp` holds the
 log density at each of those positions, and the other fields of `trace` are vectors of the
-`info` fields of [`Walnuts.step`](@ref).
+`info` fields of [`KineticSamplers.step`](@ref).
 """
 function run(rng, alg::Sampler, ℓ, params, state, n::Integer)
     trace = sampler_trace(alg, state.θ, n)

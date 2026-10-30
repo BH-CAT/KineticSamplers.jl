@@ -23,8 +23,8 @@ which are fixed in a compiled sampling loop:
   the orbit ends only where that ratio is 0;
 - `record_failures`: when true, each transition's `info` also holds `failure_θ`, `failure_ρ`
   and `failure_step`, the position, momentum and signed macro step size at the start of the
-  macro step that failed, or NaN if none failed. [`Walnuts.replay_failure`](@ref) repeats that
-  macro step;
+  macro step that failed, or NaN if none failed. [`KineticSamplers.replay_failure`](@ref)
+  repeats that macro step;
 - `dynamics`: `:euclidean` (Hamiltonian dynamics with the Gaussian kinetic energy of the inverse
   mass, integrated by leapfrog) or `:isokinetic` (the isokinetic dynamics of [`MAMS`](@ref),
   whose velocity has unit length in the coordinates whitened by the inverse mass, integrated by
@@ -32,8 +32,8 @@ which are fixed in a compiled sampling loop:
   about `√d` times the Euclidean ones, and need at least 2 dimensions.
 
 The step size, inverse mass and micro steps per macro step are [`WalnutsParameters`](@ref),
-which [`WalnutsAdaptation`](@ref) tunes. Sample with [`Walnuts.init`](@ref),
-[`Walnuts.step`](@ref) and [`Walnuts.run`](@ref).
+which [`WalnutsAdaptation`](@ref) tunes. Sample with [`KineticSamplers.init`](@ref),
+[`KineticSamplers.step`](@ref) and [`KineticSamplers.run`](@ref).
 """
 struct WALNUTS{T, R, D}
     max_error::T
@@ -215,7 +215,7 @@ end
 Base.copy(state::WalnutsState) = WalnutsState(copy(state.θ), copy(state.logp), copy(state.grad))
 
 """
-    Walnuts.init(::WALNUTS, ℓ, θ)
+    KineticSamplers.init(::WALNUTS, ℓ, θ)
 
 The [`WalnutsState`](@ref) at `θ` of the log density `ℓ`, which must implement
 LogDensityProblems' `logdensity_and_gradient`.
@@ -266,7 +266,7 @@ select(condition, a, b) = ifelse.(condition, a, b)
 
 A matrix of element type `T` holding one vector like `x` per level in `levels`, read with
 `stack_level` and written with `set_stack_level!`. Each level's vector is contiguous: a column
-here, and a row for a Reactant-traced `x` (see `WalnutsReactantExt`).
+here, and a row for a Reactant-traced `x` (see `KineticSamplersReactantExt`).
 """
 level_stack(x, T, levels) = similar(x, T, (axes(x, 1), levels))
 stack_level(stack, k) = stack[:, k]
@@ -765,7 +765,7 @@ failure_info(failure::NamedTuple, failed) = (;
 )
 
 """
-    Walnuts.replay_failure(alg::WALNUTS, ℓ, params::WalnutsParameters, θ, ρ, step;
+    KineticSamplers.replay_failure(alg::WALNUTS, ℓ, params::WalnutsParameters, θ, ρ, step;
                            divergence_threshold=nothing)
 
 The macro step of signed size `step` from `(θ, ρ)` with `alg`'s deterministic step selection
@@ -802,7 +802,7 @@ function replay_failure(
 end
 
 """
-    Walnuts.step(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState)
+    KineticSamplers.step(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState)
 
 One WALNUTS transition from `state` for the log density `ℓ` (a LogDensityProblems object with
 gradients). `rng` is an `AbstractRNG`, a `Reactant.ReactantRNG` or a

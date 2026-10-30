@@ -1,4 +1,4 @@
-using Walnuts: MAMS, MCLMC, IsokineticAdaptation, IsokineticParameters, IsokineticState
+using KineticSamplers: MAMS, MCLMC, IsokineticAdaptation, IsokineticParameters, IsokineticState
 using LinearAlgebra: Adjoint, dot, norm
 
 function correlated_target(d)
@@ -41,7 +41,7 @@ Base.:*(A::Adjoint{<:Any, <:CountingVecs}, x::AbstractVector) =
 function integrate(alg, ℓ, inv_mass, state, h, n)
     kinetic_change = 0.0
     for _ in 1:n
-        state, k = Walnuts.isokinetic_step(alg, ℓ, inv_mass, state, h)
+        state, k = KineticSamplers.isokinetic_step(alg, ℓ, inv_mass, state, h)
         kinetic_change += k
     end
     return state, kinetic_change
@@ -69,12 +69,12 @@ end
         @test_throws "step_size must be finite and positive" IsokineticParameters(0.0, 1.0, ones(2))
         @test_throws "trajectory_length must be positive" IsokineticParameters(0.1, 0.0, ones(2))
         @test IsokineticParameters(0.1, Inf, ones(2)).trajectory_length == Inf
-        @test_throws "isokinetic dynamics need at least 2 dimensions" Walnuts.init(
+        @test_throws "isokinetic dynamics need at least 2 dimensions" KineticSamplers.init(
             MAMS(), DiagonalGaussian([1.0]), [0.0]
         )
-        state = Walnuts.init(MAMS(), DiagonalGaussian(ones(3)), zeros(3); rng = Xoshiro(1))
+        state = KineticSamplers.init(MAMS(), DiagonalGaussian(ones(3)), zeros(3); rng = Xoshiro(1))
         @test sum(abs2, state.u) ≈ 1
-        @test_throws DimensionMismatch Walnuts.step(
+        @test_throws DimensionMismatch KineticSamplers.step(
             Xoshiro(1), MAMS(), DiagonalGaussian(ones(3)),
             IsokineticParameters(0.1, 1.0, ones(2)), state
         )
@@ -86,11 +86,14 @@ end
         inv_mass = LowRankInverseMass(collect(range(0.5, 2.0; length = d)), vecs, [4.0, 0.25])
         Σ = Diagonal(inv_mass.stds) * (I + vecs * Diagonal(inv_mass.vals .- 1) * vecs') *
             Diagonal(inv_mass.stds)
-        L = reduce(hcat, Walnuts.unwhitened(inv_mass, e) for e in eachcol(Matrix(1.0I, d, d)))
-        Lt = reduce(hcat, Walnuts.whitened(inv_mass, e) for e in eachcol(Matrix(1.0I, d, d)))
+        L =
+            reduce(hcat,
+                KineticSamplers.unwhitened(inv_mass, e) for e in eachcol(Matrix(1.0I, d, d)))
+        Lt =
+            reduce(hcat, KineticSamplers.whitened(inv_mass, e) for e in eachcol(Matrix(1.0I, d, d)))
         @test L * L' ≈ Σ
         @test Lt ≈ L'
-        @test Walnuts.whitened([4.0, 9.0], [1.0, 1.0]) == [2.0, 3.0]
+        @test KineticSamplers.whitened([4.0, 9.0], [1.0, 1.0]) == [2.0, 3.0]
     end
 
     targets = [
@@ -105,7 +108,7 @@ end
     @testset "integrator is second order and reversible: $integrator, $name" for
         integrator in (:mclachlan, :leapfrog), (name, ℓ, inv_mass) in targets
         alg = MCLMC(; integrator)
-        start = Walnuts.init(alg, ℓ, randn(Xoshiro(4), 8); rng = Xoshiro(5))
+        start = KineticSamplers.init(alg, ℓ, randn(Xoshiro(4), 8); rng = Xoshiro(5))
         errors = map((0.2, 0.1)) do h
             state, k = integrate(alg, ℓ, inv_mass, start, h, round(Int, 2 / h))
             abs(k - (state.logp - start.logp))
@@ -121,7 +124,7 @@ end
 
     @testset "a zero gradient leaves the velocity unchanged" begin
         u = [0.6, 0.8]
-        new_u, k = Walnuts.isokinetic_velocity(ones(2), u, zeros(2), 0.5)
+        new_u, k = KineticSamplers.isokinetic_velocity(ones(2), u, zeros(2), 0.5)
         @test new_u == u
         @test k == 0
     end
@@ -131,7 +134,7 @@ end
         e = (1 / norm(g)) .* g
         @test dot(-e, e) < -1
         # δ = 20 makes ζ² far below the rounding error of u ⋅ e.
-        new_u, k = Walnuts.isokinetic_velocity(-e, g, 20 * 4 / norm(g))
+        new_u, k = KineticSamplers.isokinetic_velocity(-e, g, 20 * 4 / norm(g))
         @test isfinite(k)
         @test norm(new_u) ≈ 1
     end
@@ -143,21 +146,23 @@ end
         inv_mass = LowRankInverseMass(fill(0.8, d), vecs, [2.0, 0.5])
         alg = MAMS(; integrator)
         ℓ = correlated_target(d)
-        state = Walnuts.init(alg, ℓ, randn(Xoshiro(3), d); rng = Xoshiro(4))
-        _, info = Walnuts.step(Xoshiro(5), alg, ℓ, IsokineticParameters(0.3, 2.0, inv_mass), state)
+        state = KineticSamplers.init(alg, ℓ, randn(Xoshiro(3), d); rng = Xoshiro(4))
+        _, info =
+            KineticSamplers.step(Xoshiro(5), alg, ℓ, IsokineticParameters(0.3, 2.0, inv_mass),
+                state)
         # Each product with the inverse mass is one product with vecs' and one with vecs.
         @test vecs.count[] == 2 * (1 + 2 * info.num_grads)
         vecs.count[] = 0
         alg = MCLMC(; integrator)
-        state = Walnuts.init(alg, ℓ, randn(Xoshiro(3), d); rng = Xoshiro(4))
+        state = KineticSamplers.init(alg, ℓ, randn(Xoshiro(3), d); rng = Xoshiro(4))
         params = IsokineticParameters(0.3, 2.0, inv_mass)
-        _, trace = Walnuts.run(Xoshiro(5), alg, ℓ, params, state, 10)
+        _, trace = KineticSamplers.run(Xoshiro(5), alg, ℓ, params, state, 10)
         @test vecs.count[] == 2 * (1 + 2 * sum(trace.num_grads))
     end
 
     @testset "the number of steps has the requested mean" begin
         for μ in (1.0, 1.7, 5.0, 12.3)
-            s = Walnuts.num_steps_scale(μ)
+            s = KineticSamplers.num_steps_scale(μ)
             n = ceil.(Int, rand(Xoshiro(6), 200_000) .* s)
             @test mean(n) ≈ μ rtol = 0.01
         end
@@ -168,10 +173,12 @@ end
         Σ = inv(ℓ.precision)
         alg = MAMS(; integrator)
         params = IsokineticParameters(0.5, 3.0, ones(8))
-        _, trace = Walnuts.run(Xoshiro(7), alg, ℓ, params, Walnuts.init(alg, ℓ, zeros(8)), 20_000)
+        _, trace =
+            KineticSamplers.run(Xoshiro(7), alg, ℓ, params, KineticSamplers.init(alg, ℓ, zeros(8)),
+                20_000)
         @test 0.5 < mean(trace.accept_prob) < 1
         @test mean(trace.num_steps) ≈ 6 rtol = 0.05
-        @test all(trace.num_grads .== Walnuts.gradients_per_step(alg) .* trace.num_steps)
+        @test all(trace.num_grads .== KineticSamplers.gradients_per_step(alg) .* trace.num_steps)
         for j in 1:8
             x = trace.positions[j, :]
             @test abs(mean(x) / mcse(x)) < 5
@@ -185,7 +192,9 @@ end
         Σ = inv(ℓ.precision)
         alg = MAMS(; integrator, refresh = :langevin)
         params = IsokineticParameters(0.5, 3.0, ones(8))
-        _, trace = Walnuts.run(Xoshiro(7), alg, ℓ, params, Walnuts.init(alg, ℓ, zeros(8)), 20_000)
+        _, trace =
+            KineticSamplers.run(Xoshiro(7), alg, ℓ, params, KineticSamplers.init(alg, ℓ, zeros(8)),
+                20_000)
         @test 0.5 < mean(trace.accept_prob) < 1
         @test all(==(6), trace.num_steps)
         for j in 1:8
@@ -199,22 +208,22 @@ end
         d = 5
         ℓ = correlated_target(d)
         params = IsokineticParameters(0.4, 2.0, ones(d))
-        state = Walnuts.init(MAMS(), ℓ, randn(Xoshiro(3), d); rng = Xoshiro(4))
+        state = KineticSamplers.init(MAMS(), ℓ, randn(Xoshiro(3), d); rng = Xoshiro(4))
         # 5 steps: one velocity at the start, a noise draw after each of the first 4 steps.
         draws = ScriptedDraws(randn(Xoshiro(1), d, 5), Bool[], [0.999999])
-        _, info = Walnuts.step(draws, MAMS(; refresh = :langevin), ℓ, params, state)
+        _, info = KineticSamplers.step(draws, MAMS(; refresh = :langevin), ℓ, params, state)
         @test draws.used == [5, 0, 1]
         @test info.num_steps == 5
         # Without noise the trajectory is that of a full-refresh transition of 5 steps.
         quiet = ScriptedDraws([randn(Xoshiro(1), d, 1) zeros(d, 4)], Bool[], [0.0])
-        refreshed, _ = Walnuts.step(quiet, MAMS(; refresh = :langevin), ℓ, params, state)
+        refreshed, _ = KineticSamplers.step(quiet, MAMS(; refresh = :langevin), ℓ, params, state)
         full = ScriptedDraws(randn(Xoshiro(1), d, 1), Bool[], [0.5, 0.0])
-        expected, full_info = Walnuts.step(full, MAMS(), ℓ, params, state)
+        expected, full_info = KineticSamplers.step(full, MAMS(), ℓ, params, state)
         @test full_info.num_steps == 5
         @test refreshed.θ ≈ expected.θ
         # A rejection keeps the start.
         reject = ScriptedDraws(randn(Xoshiro(1), d, 5), Bool[], [1.0])
-        stayed, info = Walnuts.step(reject, MAMS(; refresh = :langevin), ℓ, params, state)
+        stayed, info = KineticSamplers.step(reject, MAMS(; refresh = :langevin), ℓ, params, state)
         @test !info.accepted
         @test stayed.θ == state.θ && stayed.logp == state.logp
         @test_throws "refresh must be :full or :langevin" MAMS(; refresh = :partial)
@@ -223,9 +232,9 @@ end
     @testset "thinned MAMS keeps every thin-th transition" begin
         ℓ = correlated_target(4)
         params = IsokineticParameters(0.5, 1.5, ones(4))
-        state = Walnuts.init(MAMS(), ℓ, ones(4); rng = Xoshiro(19))
-        _, every = Walnuts.run(Xoshiro(20), MAMS(), ℓ, params, state, 60)
-        _, thinned = Walnuts.run(Xoshiro(20), MAMS(; thin = 5), ℓ, params, state, 12)
+        state = KineticSamplers.init(MAMS(), ℓ, ones(4); rng = Xoshiro(19))
+        _, every = KineticSamplers.run(Xoshiro(20), MAMS(), ℓ, params, state, 60)
+        _, thinned = KineticSamplers.run(Xoshiro(20), MAMS(; thin = 5), ℓ, params, state, 12)
         blocks = reshape(1:60, 5, 12)
         @test thinned.positions == every.positions[:, 5:5:60]
         @test thinned.logp == every.logp[5:5:60]
@@ -234,7 +243,7 @@ end
         @test thinned.accept_prob ≈ vec(mean(every.accept_prob[blocks]; dims = 1))
         @test thinned.energy_error ≈ vec(mean(every.energy_error[blocks]; dims = 1))
         @test thinned.accepted == vec(any(every.accepted[blocks]; dims = 1))
-        @test_throws "the autocorrelation window needs MAMS with thin = 1" Walnuts.warmup(
+        @test_throws "the autocorrelation window needs MAMS with thin = 1" KineticSamplers.warmup(
             Xoshiro(21), IsokineticAdaptation(; trajectory = :autocorrelation),
             MAMS(; thin = 2), ℓ, ones(4)
         )
@@ -243,8 +252,8 @@ end
     @testset "non-finite energies: $(nameof(typeof(alg)))" for alg in (MAMS(), MCLMC())
         θ0 = [0.1, 0.2, 0.3]
         ℓ = NaNAway(θ0)
-        state = Walnuts.init(alg, ℓ, θ0; rng = Xoshiro(8))
-        new_state, info = Walnuts.step(
+        state = KineticSamplers.init(alg, ℓ, θ0; rng = Xoshiro(8))
+        new_state, info = KineticSamplers.step(
             Xoshiro(8), alg, ℓ, IsokineticParameters(0.1, 1.0, ones(3)), state
         )
         @test new_state.θ == θ0
@@ -259,15 +268,15 @@ end
 
     @testset "MCLMC diverges at a large finite energy error" begin
         ℓ = DiagonalGaussian(ones(3))
-        state = Walnuts.init(MCLMC(), ℓ, [0.1, 0.2, 0.3]; rng = Xoshiro(8))
+        state = KineticSamplers.init(MCLMC(), ℓ, [0.1, 0.2, 0.3]; rng = Xoshiro(8))
         params = IsokineticParameters(100.0, 1.0, ones(3))
-        new_state, info = Walnuts.step(Xoshiro(8), MCLMC(), ℓ, params, state)
+        new_state, info = KineticSamplers.step(Xoshiro(8), MCLMC(), ℓ, params, state)
         @test isfinite(info.energy_error) && abs(info.energy_error) > 0.25 * sqrt(3)
         @test info.diverged
         @test new_state.θ == state.θ && new_state.logp == state.logp
         @test new_state.u != state.u && sum(abs2, new_state.u) ≈ 1
         unbounded = MCLMC(; divergence_threshold = Inf)
-        moved, info = Walnuts.step(Xoshiro(8), unbounded, ℓ, params, state)
+        moved, info = KineticSamplers.step(Xoshiro(8), unbounded, ℓ, params, state)
         @test !info.diverged && moved.θ != state.θ
     end
 
@@ -275,15 +284,15 @@ end
         d = 8
         ℓ = correlated_target(d)
         alg = MCLMC(; max_error = 0.01, max_step_halvings = 6)
-        state = Walnuts.init(alg, ℓ, randn(Xoshiro(3), d); rng = Xoshiro(8))
+        state = KineticSamplers.init(alg, ℓ, randn(Xoshiro(3), d); rng = Xoshiro(8))
         params = IsokineticParameters(2.0, 3.0, ones(d))
-        new_state, info = Walnuts.step(Xoshiro(8), alg, ℓ, params, state)
+        new_state, info = KineticSamplers.step(Xoshiro(8), alg, ℓ, params, state)
         k = info.step_halvings
         @test 0 < k <= 6 && !info.diverged
         @test abs(info.energy_error) <= 0.01 * sqrt(d)
-        @test info.num_grads == Walnuts.gradients_per_step(alg) * (2^(k + 1) - 1)
+        @test info.num_grads == KineticSamplers.gradients_per_step(alg) * (2^(k + 1) - 1)
         rng = Xoshiro(8)
-        u = Walnuts.partial_refresh(rng, state.u, 1.0, 3.0)
+        u = KineticSamplers.partial_refresh(rng, state.u, 1.0, 3.0)
         start = IsokineticState(state.θ, u, state.logp, state.grad)
         energy_error(n) = let (moved, kinetic_change) = integrate(alg, ℓ, ones(d), start, 2.0 / n, n)
             kinetic_change - (moved.logp - start.logp)
@@ -292,12 +301,14 @@ end
         @test new_state.θ ≈ moved.θ rtol = 1.0e-12
         @test info.energy_error ≈ energy_error(2^k) rtol = 1.0e-10
         @test abs(energy_error(2^(k - 1))) > 0.01 * sqrt(d)
-        plain, plain_info = Walnuts.step(Xoshiro(8), MCLMC(; max_error = 0.01), ℓ, params, state)
-        @test plain_info.step_halvings == 0 && plain_info.num_grads == Walnuts.gradients_per_step(alg)
+        plain, plain_info =
+            KineticSamplers.step(Xoshiro(8), MCLMC(; max_error = 0.01), ℓ, params, state)
+        @test plain_info.step_halvings == 0 &&
+            plain_info.num_grads == KineticSamplers.gradients_per_step(alg)
         @test plain_info.energy_error ≈ energy_error(1) rtol = 1.0e-10
         small = IsokineticParameters(0.05, 3.0, ones(d))
-        unhalved, unhalved_info = Walnuts.step(Xoshiro(8), alg, ℓ, small, state)
-        reference, reference_info = Walnuts.step(Xoshiro(8), MCLMC(), ℓ, small, state)
+        unhalved, unhalved_info = KineticSamplers.step(Xoshiro(8), alg, ℓ, small, state)
+        reference, reference_info = KineticSamplers.step(Xoshiro(8), MCLMC(), ℓ, small, state)
         @test unhalved_info.step_halvings == 0
         @test unhalved.θ == reference.θ && unhalved.u == reference.u
         @test unhalved_info == reference_info
@@ -306,10 +317,12 @@ end
     @testset "MCLMC diverges when the halvings run out" begin
         ℓ = DiagonalGaussian(ones(3))
         alg = MCLMC(; max_step_halvings = 1)
-        state = Walnuts.init(alg, ℓ, [0.1, 0.2, 0.3]; rng = Xoshiro(8))
-        new_state, info = Walnuts.step(Xoshiro(8), alg, ℓ, IsokineticParameters(100.0, 1.0, ones(3)), state)
+        state = KineticSamplers.init(alg, ℓ, [0.1, 0.2, 0.3]; rng = Xoshiro(8))
+        new_state, info =
+            KineticSamplers.step(Xoshiro(8), alg, ℓ, IsokineticParameters(100.0, 1.0, ones(3)),
+                state)
         @test info.diverged && info.step_halvings == 1
-        @test info.num_grads == 3 * Walnuts.gradients_per_step(alg)
+        @test info.num_grads == 3 * KineticSamplers.gradients_per_step(alg)
         @test new_state.θ == state.θ
     end
 
@@ -318,7 +331,7 @@ end
         scales = collect(range(1.0e-3, 3.0e-3; length = d))
         ℓ = DiagonalGaussian(scales)
         adapt = IsokineticAdaptation(; num_warmup = 2000, trajectory = :fixed, mass = ones(d))
-        state, params, traces = Walnuts.warmup(Xoshiro(30), adapt, MCLMC(), ℓ, zeros(d))
+        state, params, traces = KineticSamplers.warmup(Xoshiro(30), adapt, MCLMC(), ℓ, zeros(d))
         @test any(traces.main.diverged)
         @test minimum(traces.main.logp) > -1000
         @test 0.1 < params.step_size / (sqrt(d) * minimum(scales)) < 10
@@ -329,11 +342,11 @@ end
         Σ = inv(ℓ.precision)
         alg = MCLMC()
         params = IsokineticParameters(0.5, 3.0, ones(8))
-        state = Walnuts.init(alg, ℓ, zeros(8); rng = Xoshiro(9))
-        _, trace = Walnuts.run(Xoshiro(10), alg, ℓ, params, state, 100_000)
+        state = KineticSamplers.init(alg, ℓ, zeros(8); rng = Xoshiro(9))
+        _, trace = KineticSamplers.run(Xoshiro(10), alg, ℓ, params, state, 100_000)
         @test !any(trace.diverged)
         @test var(trace.energy_error) / 8 < 1.0e-3
-        @test all(trace.num_grads .== Walnuts.gradients_per_step(alg))
+        @test all(trace.num_grads .== KineticSamplers.gradients_per_step(alg))
         for j in 1:8
             x = trace.positions[j, :]
             @test abs(mean(x) / mcse(x)) < 5
@@ -341,18 +354,18 @@ end
         end
     end
 
-    @testset "Walnuts.run equals repeated Walnuts.step: $alg" for alg in
+    @testset "KineticSamplers.run equals repeated KineticSamplers.step: $alg" for alg in
         (MAMS(), MCLMC(), MCLMC(; max_error = 0.01, max_step_halvings = 3))
         ℓ = correlated_target(4)
         params = IsokineticParameters(0.4, 2.0, ones(4))
-        start = Walnuts.init(alg, ℓ, zeros(4); rng = Xoshiro(11))
+        start = KineticSamplers.init(alg, ℓ, zeros(4); rng = Xoshiro(11))
         stepped = start
         rng = Xoshiro(12)
         infos = map(1:30) do _
-            stepped, info = Walnuts.step(rng, alg, ℓ, params, stepped)
+            stepped, info = KineticSamplers.step(rng, alg, ℓ, params, stepped)
             (; stepped.θ, info)
         end
-        state, trace = Walnuts.run(Xoshiro(12), alg, ℓ, params, start, 30)
+        state, trace = KineticSamplers.run(Xoshiro(12), alg, ℓ, params, start, 30)
         @test trace.positions == reduce(hcat, [s.θ for s in infos])
         @test trace.logp ≈ map(eachcol(trace.positions)) do θ
             LogDensityProblems.logdensity(ℓ, θ)
@@ -367,16 +380,17 @@ end
     @testset "arbitrary axes: $(nameof(typeof(alg)))" for alg in (MAMS(), MCLMC())
         scales = collect(range(1.0, 3.0; length = 5))
         offset(v) = OffsetArray(v, -2:2)
-        plain_state = Walnuts.init(alg, DiagonalGaussian(scales), zeros(5); rng = Xoshiro(13))
-        shifted_state = Walnuts.init(
+        plain_state =
+            KineticSamplers.init(alg, DiagonalGaussian(scales), zeros(5); rng = Xoshiro(13))
+        shifted_state = KineticSamplers.init(
             alg, DiagonalGaussian(offset(scales)), offset(zeros(5)); rng = Xoshiro(13)
         )
         @test axes(shifted_state.u) == (-2:2,)
-        _, plain = Walnuts.run(
+        _, plain = KineticSamplers.run(
             Xoshiro(14), alg, DiagonalGaussian(scales), IsokineticParameters(0.5, 2.0, ones(5)),
             plain_state, 20
         )
-        _, shifted = Walnuts.run(
+        _, shifted = KineticSamplers.run(
             Xoshiro(14), alg, DiagonalGaussian(offset(scales)),
             IsokineticParameters(0.5, 2.0, offset(ones(5))), shifted_state, 20
         )
@@ -387,17 +401,18 @@ end
     @testset "IsokineticAdaptation" begin
         adapt = IsokineticAdaptation()
         @test adapt.target_accept == 0.9
-        @test Walnuts.trajectory_rule(adapt, MAMS()) === :fixed
-        @test Walnuts.trajectory_rule(adapt, MCLMC()) === :autocorrelation
-        @test Walnuts.mass_adaptation(adapt, MAMS()).num_warmup == 1000
-        @test Walnuts.mass_adaptation(adapt, MCLMC()).num_warmup == 700
+        @test KineticSamplers.trajectory_rule(adapt, MAMS()) === :fixed
+        @test KineticSamplers.trajectory_rule(adapt, MCLMC()) === :autocorrelation
+        @test KineticSamplers.mass_adaptation(adapt, MAMS()).num_warmup == 1000
+        @test KineticSamplers.mass_adaptation(adapt, MCLMC()).num_warmup == 700
         fixed = IsokineticAdaptation(; trajectory = :fixed)
-        @test Walnuts.trajectory_rule(fixed, MCLMC()) === :fixed
-        @test Walnuts.mass_adaptation(fixed, MCLMC()).num_warmup == 1000
-        diagonal = Walnuts.DiagonalMassAdaptation()
-        @test Walnuts.mass_adaptation(IsokineticAdaptation(; mass = diagonal), MAMS()) === diagonal
-        @test Walnuts.trajectory_factor(adapt, MAMS()) == 0.3
-        @test Walnuts.trajectory_factor(adapt, MCLMC()) == 0.4
+        @test KineticSamplers.trajectory_rule(fixed, MCLMC()) === :fixed
+        @test KineticSamplers.mass_adaptation(fixed, MCLMC()).num_warmup == 1000
+        diagonal = KineticSamplers.DiagonalMassAdaptation()
+        @test KineticSamplers.mass_adaptation(IsokineticAdaptation(; mass = diagonal), MAMS()) ===
+            diagonal
+        @test KineticSamplers.trajectory_factor(adapt, MAMS()) == 0.3
+        @test KineticSamplers.trajectory_factor(adapt, MCLMC()) == 0.4
         @test_throws "opening must be nonnegative" IsokineticAdaptation(; opening = -1)
         @test_throws "trajectory must be :autocorrelation, :fixed or nothing" IsokineticAdaptation(;
             trajectory = :ess
@@ -416,12 +431,12 @@ end
 
     @testset "MAMS dual averaging restarts once the estimate stops changing" begin
         ℓ = correlated_target(4)
-        la = Walnuts.LowRankMassAdaptation(100)
+        la = KineticSamplers.LowRankMassAdaptation(100)
         freeze = la.final_start
         run_for(adapt, n) = first(
-            Walnuts.run(
+            KineticSamplers.run(
                 Xoshiro(22), adapt, MAMS(), ℓ,
-                Walnuts.init(adapt, MAMS(), ℓ, ones(4); rng = Xoshiro(23)), n
+                KineticSamplers.init(adapt, MAMS(), ℓ, ones(4); rng = Xoshiro(23)), n
             )
         )
         restarting = IsokineticAdaptation(; num_warmup = 100, mass = la, restart_step_size = true)
@@ -429,8 +444,8 @@ end
         @test !keeping.restart_step_size
         restarted, kept = run_for(restarting, freeze), run_for(keeping, freeze)
         @test restarted.step_size.state.t == 0 && kept.step_size.state.t == freeze
-        @test Walnuts.parameters(restarting, restarted).step_size ≈
-            Walnuts.step_size(restarted.step_size)
+        @test KineticSamplers.parameters(restarting, restarted).step_size ≈
+            KineticSamplers.step_size(restarted.step_size)
         @test run_for(restarting, freeze + 5).step_size.state.t == 5
     end
 
@@ -441,32 +456,33 @@ end
         for t in 2:size(x, 2)
             x[1, t] = φ * x[1, t - 1] + randn(rng)
         end
-        τ = Walnuts.autocorrelation_times(x)
+        τ = KineticSamplers.autocorrelation_times(x)
         @test τ[1] ≈ (1 + φ) / (1 - φ) rtol = 0.1
         @test isnan(τ[2])
     end
 
-    @testset "Walnuts.run equals repeated adaptation steps: $(nameof(typeof(alg)))" for alg in
+    @testset "KineticSamplers.run equals repeated adaptation steps: $(nameof(typeof(alg)))" for alg in
         (MAMS(), MCLMC())
         ℓ = correlated_target(4)
         adapt = IsokineticAdaptation(; num_warmup = 100)
-        astate = Walnuts.init(adapt, alg, ℓ, ones(4); rng = Xoshiro(16))
+        astate = KineticSamplers.init(adapt, alg, ℓ, ones(4); rng = Xoshiro(16))
         stepped = astate
         rng = Xoshiro(17)
         step_sizes = map(1:40) do _
-            stepped, info = Walnuts.step(rng, adapt, alg, ℓ, stepped)
+            stepped, info = KineticSamplers.step(rng, adapt, alg, ℓ, stepped)
             info.step_size
         end
-        ran, trace = Walnuts.run(Xoshiro(17), adapt, alg, ℓ, astate, 40)
+        ran, trace = KineticSamplers.run(Xoshiro(17), adapt, alg, ℓ, astate, 40)
         @test trace.step_size == step_sizes
         @test ran.state.θ == stepped.state.θ
-        @test Walnuts.parameters(adapt, ran).step_size == Walnuts.parameters(adapt, stepped).step_size
+        @test KineticSamplers.parameters(adapt, ran).step_size ==
+            KineticSamplers.parameters(adapt, stepped).step_size
     end
 
     warmup_cases = [
         ("MAMS, defaults", MAMS(), (;)),
         ("MAMS, autocorrelation", MAMS(), (; trajectory = :autocorrelation)),
-        ("MAMS, diagonal mass", MAMS(), (; mass = Walnuts.DiagonalMassAdaptation())),
+        ("MAMS, diagonal mass", MAMS(), (; mass = KineticSamplers.DiagonalMassAdaptation())),
         ("MAMS, McLachlan", MAMS(; integrator = :mclachlan), (;)),
         ("MAMS, thinned", MAMS(; thin = 3), (; num_warmup = 700)),
         ("MCLMC, defaults", MCLMC(), (;)),
@@ -478,11 +494,11 @@ end
         Σ = inv(ℓ.precision)
         adapt = IsokineticAdaptation(; num_warmup = 2000, options...)
         rng = Xoshiro(18)
-        state, params, traces = Walnuts.warmup(rng, adapt, alg, ℓ, fill(5.0, 8))
-        phases = Walnuts.trajectory_rule(adapt, alg) === :fixed ? (:main,) :
+        state, params, traces = KineticSamplers.warmup(rng, adapt, alg, ℓ, fill(5.0, 8))
+        phases = KineticSamplers.trajectory_rule(adapt, alg) === :fixed ? (:main,) :
             (:main, :window, :final)
         @test keys(traces) == (adapt.opening > 0 ? (:opening, phases...) : phases)
-        _, trace = Walnuts.run(rng, alg, ℓ, params, state, 20_000)
+        _, trace = KineticSamplers.run(rng, alg, ℓ, params, state, 20_000)
         if alg isa MAMS
             @test 0.8 < mean(trace.accept_prob) < 0.97
         else

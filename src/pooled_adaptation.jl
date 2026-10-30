@@ -10,8 +10,8 @@ const DEFAULT_REFITS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
                      curvature_iterations=12, curvature_quantile=0.99, max_mode_phase=nothing)
 
 Adaptation of one set of parameters shared by `K` [`Chains`](@ref) over `num_warmup` gradients
-per chain, run by [`Walnuts.warmup`](@ref) on the host between compiled runs of `block` steps
-of all chains: steps for [`MCLMC`](@ref), transitions for [`MAMS`](@ref) and draws for
+per chain, run by [`KineticSamplers.warmup`](@ref) on the host between compiled runs of `block`
+steps of all chains: steps for [`MCLMC`](@ref), transitions for [`MAMS`](@ref) and draws for
 [`WALNUTS`](@ref). By default `block` gives about 300 blocks per warmup (see
 [`block_length`](@ref)), and consecutive refits must be at least `min_refit_blocks` blocks
 apart. After each block, [`observe_block!`](@ref):
@@ -69,10 +69,10 @@ The records are kept as [`HistoryMassAdaptation`](@ref) `mass` (by default with
 for the window and the stride and as `K` draws for `min_draws`, `max_fit_draws` and `capacity`,
 so a record's draws are kept or dropped together. A fit uses evenly spaced records, at most
 `max_fit_draws ÷ K`, by the estimate of `mass` (its `stiff` directions included, which
-without `hvp` take the Hessian-vector product of the target; see [`Walnuts.warmup`](@ref)),
-and its inverse mass has the same number of columns at every fit. The schedule settings of
-`mass` are not used, and `mass.num_warmup` must equal `num_warmup`, which `mass.stiff.from`
-refers to.
+without `hvp` take the Hessian-vector product of the target; see
+[`KineticSamplers.warmup`](@ref)), and its inverse mass has the same number of columns at every
+fit. The schedule settings of `mass` are not used, and `mass.num_warmup` must equal
+`num_warmup`, which `mass.stiff.from` refers to.
 
 The trajectory length is `trajectory_steps` times the step size for MAMS, and `√d` for MCLMC
 during adaptation. For MAMS and MCLMC, `window_iterations` windows of `window` gradients per
@@ -456,7 +456,8 @@ The [`energy_statistics`](@ref) of `trace` (or a vector of traces), after checki
 throws if more than a fraction `max_divergent` of the steps diverged, or if the energy error
 variance per dimension exceeds `factor` times `target`. Between blocks of sampling, it stops a
 run whose step size has become too large for where the chains are, instead of letting it
-continue with biased draws; [`Walnuts.warmup`](@ref) applies it at the end of an MCLMC warmup.
+continue with biased draws; [`KineticSamplers.warmup`](@ref) applies it at the end of an MCLMC
+warmup.
 
 Where the variance follows `h⁶`, `factor = 4` is a step size about 26% above the one that
 reaches the target, beyond the scatter of a block of a few hundred steps. A diverged step keeps
@@ -624,7 +625,7 @@ mutable struct PooledState{G, A, L, S, M, T}
 end
 
 """
-    Walnuts.init(adapt::PooledAdaptation, alg, Θ; step_size=nothing, inverse_mass=nothing)
+    KineticSamplers.init(adapt::PooledAdaptation, alg, Θ; step_size=nothing, inverse_mass=nothing)
 
 The [`PooledState`](@ref) for chains at the columns of `Θ` (on the host), starting from
 `step_size` (by default `√d / 5` for MAMS, `√d / 4` for MCLMC and 1 for WALNUTS) and
@@ -685,7 +686,7 @@ current_step_size(pstate::PooledState) =
     min(step_size(pstate.step_size), step_size_cap(pstate))
 
 """
-    Walnuts.parameters(adapt::PooledAdaptation, pstate::PooledState)
+    KineticSamplers.parameters(adapt::PooledAdaptation, pstate::PooledState)
 
 The parameters reached: the adapted step size (see [`adapted_step_size`](@ref)) at most the
 curvature cap, the inverse mass and, for MAMS and MCLMC, the current trajectory length.
@@ -783,7 +784,7 @@ trace_chains(trace, columns) = map(
 Updates `pstate` with a block's `trace` and the `chains` it ended at, from the chains'
 positions `from` (on the host) at its start (see [`PooledAdaptation`](@ref)), refitting with
 the `stiff` directions. Once the inverse mass is final, it computes the curvature cap for the
-[`Walnuts.Target`](@ref) `target`, if given (see [`cap_step_size!`](@ref)). Returns the
+[`KineticSamplers.Target`](@ref) `target`, if given (see [`cap_step_size!`](@ref)). Returns the
 positions (on the host) at which the chains must restart with fresh velocities, after a refit
 or when a chain is stuck, and `nothing` otherwise.
 """
@@ -928,9 +929,9 @@ end
 Computes the curvature cap of the step size and caps the step-size adapter of `pstate` by it.
 At `curvature_positions` positions of the records (see [`record_positions`](@ref)) it finds
 the largest eigenvalue `λ_max` of the Hessian of the negative log density of the
-[`Walnuts.Target`](@ref) `target` in the coordinates whitened by the current inverse mass, by
-[`largest_curvatures`](@ref) with `curvature_iterations` Lanczos steps on one position per
-chain at a time. With `λ_q` the `curvature_quantile` quantile of `λ_max` and `x★` the
+[`KineticSamplers.Target`](@ref) `target` in the coordinates whitened by the current inverse
+mass, by [`largest_curvatures`](@ref) with `curvature_iterations` Lanczos steps on one position
+per chain at a time. With `λ_q` the `curvature_quantile` quantile of `λ_max` and `x★` the
 `max_mode_phase`, the cap is the step size `x★ √d / √λ_q` (see [`mode_step_size`](@ref)). The
 gradients per chain it costs, with each Hessian-vector product counted as
 [`HESSIAN_VECTOR_GRADIENTS`](@ref) gradients, count toward the warmup's.
@@ -1068,13 +1069,13 @@ final_length(adapt::PooledAdaptation, alg) =
     something(adapt.final, alg isa MAMS ? round(Int, 0.1 * adapt.num_warmup) : 0)
 
 """
-    Walnuts.warmup(rngs, adapt::PooledAdaptation, alg, target, Θ; step_size=nothing,
+    KineticSamplers.warmup(rngs, adapt::PooledAdaptation, alg, target, Θ; step_size=nothing,
                    inverse_mass=nothing, between_blocks=nothing, check=true)
 
 All phases of `adapt` for chains started at the columns of `Θ` (on the host), chain `k`
-drawing from `rngs[k]`, for the [`Walnuts.Target`](@ref) `target`, or a log density `ℓ` run as
-`Walnuts.Target(ℓ)` on the host. The chains start and restart with
-[`Walnuts.init_chains`](@ref), and each block of `n` steps is a [`run_block`](@ref) of
+drawing from `rngs[k]`, for the [`KineticSamplers.Target`](@ref) `target`, or a log density `ℓ`
+run as `KineticSamplers.Target(ℓ)` on the host. The chains start and restart with
+[`KineticSamplers.init_chains`](@ref), and each block of `n` steps is a [`run_block`](@ref) of
 [`Chains`](@ref), which records no positions in the adaptation and final blocks, and only the
 window's coordinates and projections in the window blocks (see [`RecordWindow`](@ref)). With
 Reactant the warmup compiles the chain constructor and each kind of block once and reuses them
@@ -1085,8 +1086,8 @@ with; `phase` is `:adaptation`, `:window` or `:final`. With Reactant the next bl
 the memory of the chains it returns, so a hook that keeps them must keep a copy.
 
 [`StiffDirections`](@ref) of `adapt.mass` without `hvp` take the Hessian-vector product from
-`target` (see [`Walnuts.negative_hessian_products`](@ref)); an `hvp` passed to them is used
-instead.
+`target` (see [`KineticSamplers.negative_hessian_products`](@ref)); an `hvp` passed to them is
+used instead.
 
 The curvature cap (see [`PooledAdaptation`](@ref)) takes its Hessian-vector products from
 `target` (see [`cap_step_size!`](@ref) and [`curvature_coefficients`](@ref)).

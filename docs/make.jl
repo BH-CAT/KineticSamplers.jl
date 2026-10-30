@@ -1,14 +1,14 @@
-using Walnuts
+using KineticSamplers
 using Documenter
 
-DocMeta.setdocmeta!(Walnuts, :DocTestSetup, :(using Walnuts); recursive = true)
+DocMeta.setdocmeta!(KineticSamplers, :DocTestSetup, :(using KineticSamplers); recursive = true)
 
 makedocs(;
-    modules = [Walnuts],
+    modules = [KineticSamplers],
     authors = "Paul Tiede <ptiede91@gmail.com> and contributors",
-    sitename = "Walnuts.jl",
+    sitename = "KineticSamplers.jl",
     format = Documenter.HTML(;
-        canonical = "https://ptiede.github.io/Walnuts.jl",
+        canonical = "https://ptiede.github.io/KineticSamplers.jl",
         edit_link = "main",
         assets = String[],
     ),
@@ -21,6 +21,6 @@ makedocs(;
 )
 
 deploydocs(;
-    repo = "github.com/ptiede/Walnuts.jl",
+    repo = "github.com/ptiede/KineticSamplers.jl",
     devbranch = "main",
 )

@@ -1,14 +1,14 @@
 ```@meta
-CurrentModule = Walnuts
+CurrentModule = KineticSamplers
 ```
 
-# Walnuts
+# KineticSamplers
 
-Documentation for [Walnuts](https://github.com/ptiede/Walnuts.jl).
+Documentation for [KineticSamplers](https://github.com/ptiede/KineticSamplers.jl).
 
 ```@index
 ```
 
 ```@autodocs
-Modules = [Walnuts]
+Modules = [KineticSamplers]
 ```

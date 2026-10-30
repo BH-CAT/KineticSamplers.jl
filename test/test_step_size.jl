@@ -21,45 +21,46 @@ function walnutpie_adam_step_sizes(
 end
 
 @testset "step-size adaptation" begin
-    walnutpie_rule = Walnuts.walnutpie_step_size_rule()
+    walnutpie_rule = KineticSamplers.walnutpie_step_size_rule()
 
     @testset "walnutpie's Adam" begin
         alphas = rand(Xoshiro(3), 500)
         adapter = StepSizeAdapter(0.7, walnutpie_rule)
         step_sizes = map(alphas) do α
-            adapter = Walnuts.update(adapter, α)
-            Walnuts.step_size(adapter)
+            adapter = KineticSamplers.update(adapter, α)
+            KineticSamplers.step_size(adapter)
         end
         @test step_sizes ≈ walnutpie_adam_step_sizes(0.7, alphas) rtol = 1.0e-12
-        @test Walnuts.adapted_step_size(adapter) == Walnuts.step_size(adapter)
+        @test KineticSamplers.adapted_step_size(adapter) == KineticSamplers.step_size(adapter)
 
         initial = StepSizeAdapter(0.7, walnutpie_rule)
-        Walnuts.update(initial, 0.1)
-        @test Walnuts.step_size(initial) == 0.7
+        KineticSamplers.update(initial, 0.1)
+        @test KineticSamplers.step_size(initial) == 0.7
         @test first(first(initial.state)) == [0.0]
 
-        @test Walnuts.step_size(Walnuts.update(StepSizeAdapter(0.5f0, walnutpie_rule), 0.3f0)) isa
+        @test KineticSamplers.step_size(KineticSamplers.update(StepSizeAdapter(0.5f0,
+                    walnutpie_rule), 0.3f0)) isa
             Float32
     end
 
     @testset "dual averaging" begin
-        adapter = StepSizeAdapter(0.5, Walnuts.DualAveraging(); target_accept = 0.8)
+        adapter = StepSizeAdapter(0.5, KineticSamplers.DualAveraging(); target_accept = 0.8)
         hbar, x, xbar, μ = 0.0, log(0.5), log(0.5), log(5.0)
         for (t, α) in enumerate([0.1, 0.9, 0.7, 1.0, 0.0, 0.85])
-            adapter = Walnuts.update(adapter, α)
+            adapter = KineticSamplers.update(adapter, α)
             hbar = (1 - 1 / (t + 10)) * hbar + (0.8 - α) / (t + 10)
             x = μ - sqrt(t) / 0.05 * hbar
             xbar = t^-0.75 * x + (1 - t^-0.75) * xbar
         end
-        @test Walnuts.step_size(adapter) ≈ exp(x)
-        @test Walnuts.adapted_step_size(adapter) ≈ exp(xbar)
-        @test Walnuts.DualAveraging(; t0 = 5).t0 === 5.0
-        adapter32 = StepSizeAdapter(0.5f0, Walnuts.DualAveraging())
-        @test Walnuts.update(adapter32, 0.3).log_step_size isa Vector{Float32}
+        @test KineticSamplers.step_size(adapter) ≈ exp(x)
+        @test KineticSamplers.adapted_step_size(adapter) ≈ exp(xbar)
+        @test KineticSamplers.DualAveraging(; t0 = 5).t0 === 5.0
+        adapter32 = StepSizeAdapter(0.5f0, KineticSamplers.DualAveraging())
+        @test KineticSamplers.update(adapter32, 0.3).log_step_size isa Vector{Float32}
         for rule in (
-                Walnuts.Decayed(Walnuts.DualAveraging()),
-                Walnuts.Optimisers.OptimiserChain(
-                    Walnuts.Optimisers.ClipGrad(), Walnuts.DualAveraging()
+                KineticSamplers.Decayed(KineticSamplers.DualAveraging()),
+                KineticSamplers.Optimisers.OptimiserChain(
+                    KineticSamplers.Optimisers.ClipGrad(), KineticSamplers.DualAveraging()
                 ),
             )
             @test_throws "DualAveraging sets the log step size itself" StepSizeAdapter(0.5, rule)
@@ -70,12 +71,12 @@ end
     end
 
     @testset "any Optimisers.jl rule" begin
-        adapter = StepSizeAdapter(1.0, Walnuts.Optimisers.Descent(0.1); target_accept = 0.8)
-        adapter = Walnuts.update(adapter, 0.3)
-        @test Walnuts.step_size(adapter) ≈ exp(-0.1 * 0.5)
-        decayed = Walnuts.Decayed(Walnuts.Optimisers.Descent(0.1); power = 1.0)
+        adapter = StepSizeAdapter(1.0, KineticSamplers.Optimisers.Descent(0.1); target_accept = 0.8)
+        adapter = KineticSamplers.update(adapter, 0.3)
+        @test KineticSamplers.step_size(adapter) ≈ exp(-0.1 * 0.5)
+        decayed = KineticSamplers.Decayed(KineticSamplers.Optimisers.Descent(0.1); power = 1.0)
         adapter = StepSizeAdapter(1.0, decayed; target_accept = 0.8)
-        adapter = Walnuts.update(Walnuts.update(adapter, 0.3), 0.3)
-        @test Walnuts.step_size(adapter) ≈ exp(-0.1 * 0.5 * (1 + 1 / 2))
+        adapter = KineticSamplers.update(KineticSamplers.update(adapter, 0.3), 0.3)
+        @test KineticSamplers.step_size(adapter) ≈ exp(-0.1 * 0.5 * (1 + 1 / 2))
     end
 end

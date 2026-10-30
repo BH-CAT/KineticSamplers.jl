@@ -1,4 +1,4 @@
-module Walnuts
+module KineticSamplers
 
 using ADTypes: AutoReactant
 using GPUArraysCore: @allowscalar
