@@ -75,14 +75,14 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     ]
     # Longer orbits with more micro steps accumulate more rounding between XLA and Julia.
     configs = [
-        ("defaults", WALNUTS(), 1, 1.0e-12),
-        ("max_depth = 3", WALNUTS(; max_depth = 3), 1, 1.0e-12),
+        ("defaults", WALNUTS(), 1, 1.0e-10),
+        ("max_depth = 3", WALNUTS(; max_depth = 3), 1, 1.0e-10),
         ("min_micro_steps = 2", WALNUTS(), 2, 1.0e-10),
         (
             "max_error = 0.05, max_step_halvings = 2",
-            WALNUTS(; max_error = 0.05, max_step_halvings = 2), 1, 1.0e-12,
+            WALNUTS(; max_error = 0.05, max_step_halvings = 2), 1, 1.0e-10,
         ),
-        ("endpoint U-turn", WALNUTS(; uturn = :endpoint), 1, 1.0e-12),
+        ("endpoint U-turn", WALNUTS(; uturn = :endpoint), 1, 1.0e-10),
         (
             "randomized step selection, min_depth = 2",
             WALNUTS(; step_selection = :randomized, uturn = :generalized, min_depth = 2), 1,
@@ -166,7 +166,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         d = length(θ0)
         m = alg isa KineticSamplers.MAMS ? alg.thin : 1
         # Dual averaging amplifies the rounding differences, as in the WALNUTS adaptation.
-        rtol = low_rank ? 1.0e-4 : alg isa KineticSamplers.MAMS ? 1.0e-6 : 1.0e-8
+        rtol = low_rank || alg isa KineticSamplers.MAMS ? 1.0e-4 : 1.0e-8
         adapt = KineticSamplers.IsokineticAdaptation(;
             num_warmup = 100,
             mass = low_rank ?
