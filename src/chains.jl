@@ -60,9 +60,11 @@ end
 
 Upper bounds on the random values one [`Walnuts.step`](@ref) of `alg` draws, as
 `(momenta, directions, uniforms)`: momentum vectors, trajectory directions and uniform numbers.
+For [`MAMS`](@ref) with `refresh = :langevin`, the noise of the partial refreshes comes in
+addition, one momentum vector per integrator step (see [`draw_noise`](@ref)).
 """
 draws_per_step(alg::MCLMC) = (2, 0, 0)
-draws_per_step(alg::MAMS) = (alg.thin, 0, 2 * alg.thin)
+draws_per_step(alg::MAMS) = (alg.thin, 0, (alg.refresh === :full ? 2 : 1) * alg.thin)
 draws_per_step(alg::WALNUTS) = (1, alg.max_depth, 2^(alg.max_depth + 1) + alg.max_depth)
 
 # One step of each chain, with the stacked carry of each (see `Carried`).
@@ -84,7 +86,7 @@ The sources of the chains' draws for one step: `rngs`, or for [`MAMS`](@ref) wit
 step_sources(rngs, alg, T) = rngs
 
 function step_sources(rngs, alg::MAMS, ::Type{T}) where {T}
-    alg.shared_steps || return rngs
+    alg.shared_steps && alg.refresh === :full || return rngs
     uniforms = shared_uniforms(rngs[firstindex(rngs)], T, alg.thin)
     return map(rng -> SharedSteps(rng, uniforms), rngs)
 end

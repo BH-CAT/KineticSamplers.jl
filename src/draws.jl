@@ -154,3 +154,11 @@ step_count_uniform(s::SharedSteps, ::Type{T}, take, j) where {T} =
 
 shared_uniform(s::SharedSteps, ::Type{T}, j) where {T} =
     convert(T, @allowscalar s.uniforms[firstindex(s.uniforms) + j - 1])
+
+"""
+    draw_noise(source, θ, take)
+
+The standard normal noise of a partial velocity refresh with the axes of `θ`, taken only where
+`take` holds: a momentum draw from `source` (see [`draw_momentum`](@ref)).
+"""
+draw_noise(source, θ, take) = draw_momentum(source, θ, take)

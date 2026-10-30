@@ -502,10 +502,11 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test count("stablehlo.cosine", hlo) == 2 * Walnuts.gradients_per_step(alg)
     end
 
-    @testset "MAMS chains integrate in one loop with batched gradients" begin
+    @testset "MAMS chains integrate in one loop with batched gradients: $refresh" for refresh in
+        (:full, :langevin)
         d, K = 10, 3
         ℓ = EnzymeTarget(tagged_logp, d)
-        alg = Walnuts.MAMS()
+        alg = Walnuts.MAMS(; refresh)
         params = Walnuts.IsokineticParameters(0.4, 1.5, ones(d))
         chains = Walnuts.init_chains(alg, ℓ, randn(Xoshiro(1), d, K); rngs = Xoshiro.(1:K))
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
@@ -545,6 +546,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             ("MAMS, low rank", Walnuts.MAMS(), :low_rank),
             ("MAMS, thin = 2", Walnuts.MAMS(; thin = 2), :diagonal),
             ("MAMS, separate steps", Walnuts.MAMS(; thin = 2, shared_steps = false), :diagonal),
+            ("MAMS, Langevin, low rank", Walnuts.MAMS(; refresh = :langevin), :low_rank),
             ("WALNUTS", WALNUTS(; max_depth = 5), :walnuts),
         ]
         d, K, n = 6, 3, 30
@@ -557,10 +559,13 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             Walnuts.IsokineticParameters(0.4, 1.5, inv_mass)
         chains = Walnuts.init_chains(alg, ℓ, randn(Xoshiro(1), d, K); rngs = Xoshiro.(1:K))
         bounds = Walnuts.draws_per_step(alg)
-        shared = alg isa Walnuts.MAMS && alg.shared_steps
+        langevin = alg isa Walnuts.MAMS && alg.refresh === :langevin
+        shared = alg isa Walnuts.MAMS && alg.shared_steps && !langevin
+        # Langevin MAMS also draws a noise vector after each step but the last.
+        noise = langevin ? n * 8 : 0
         source(k) = ScriptedDraws(
-            randn(Xoshiro(20k), d, n * bounds[1]), rand(Xoshiro(30k), Bool, n * bounds[2] + 1),
-            rand(Xoshiro(40k), n * bounds[3] + 1)
+            randn(Xoshiro(20k), d, n * bounds[1] + noise),
+            rand(Xoshiro(30k), Bool, n * bounds[2] + 1), rand(Xoshiro(40k), n * bounds[3] + 1)
         )
         expected = if shared
             sources = [source(k) for k in 1:K]
@@ -612,7 +617,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         if alg isa Walnuts.MAMS
             num_steps = reduce(hcat, (expected[k].trace.num_steps for k in 1:K))
             # Equal numbers of steps let the batched loop end every pass for all chains at once.
-            @test all(allequal, eachrow(num_steps)) == shared
+            @test all(allequal, eachrow(num_steps)) == (shared || langevin)
+            @test allequal(num_steps) == langevin
         end
         if alg isa Walnuts.MCLMC && alg.max_step_halvings > 0
             halvings = reduce(hcat, (expected[k].trace.step_halvings for k in 1:K))

@@ -132,3 +132,7 @@ the shared numbers. Chains stepped together in one batched program then finish e
 transition together, where with separate numbers every pass of the batched loop runs until the
 longest transition of any chain ends: with numbers uniform on ``(0, 2\bar n]``, about 62% of
 the gradients of 4 chains and 50% of many chains do useful work.
+
+With `refresh = :langevin`, MAMS refreshes the velocity partially after every integrator step
+instead of drawing the number of steps, and every transition has `round(L / h)` steps, so the
+chains need no shared numbers.

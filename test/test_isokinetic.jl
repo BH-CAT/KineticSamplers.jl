@@ -179,6 +179,47 @@ end
         end
     end
 
+    @testset "Langevin MAMS samples a correlated Gaussian: $integrator" for integrator in
+        (:mclachlan, :leapfrog)
+        ℓ = correlated_target(8)
+        Σ = inv(ℓ.precision)
+        alg = MAMS(; integrator, refresh = :langevin)
+        params = IsokineticParameters(0.5, 3.0, ones(8))
+        _, trace = Walnuts.run(Xoshiro(7), alg, ℓ, params, Walnuts.init(alg, ℓ, zeros(8)), 20_000)
+        @test 0.5 < mean(trace.accept_prob) < 1
+        @test all(==(6), trace.num_steps)
+        for j in 1:8
+            x = trace.positions[j, :]
+            @test abs(mean(x) / mcse(x)) < 5
+            @test abs((mean(abs2, x) - Σ[j, j]) / mcse(abs2.(x))) < 5
+        end
+    end
+
+    @testset "Langevin MAMS refreshes the velocity between steps and stays put on rejection" begin
+        d = 5
+        ℓ = correlated_target(d)
+        params = IsokineticParameters(0.4, 2.0, ones(d))
+        state = Walnuts.init(MAMS(), ℓ, randn(Xoshiro(3), d); rng = Xoshiro(4))
+        # 5 steps: one velocity at the start, a noise draw after each of the first 4 steps.
+        draws = ScriptedDraws(randn(Xoshiro(1), d, 5), Bool[], [0.999999])
+        _, info = Walnuts.step(draws, MAMS(; refresh = :langevin), ℓ, params, state)
+        @test draws.used == [5, 0, 1]
+        @test info.num_steps == 5
+        # Without noise the trajectory is that of a full-refresh transition of 5 steps.
+        quiet = ScriptedDraws([randn(Xoshiro(1), d, 1) zeros(d, 4)], Bool[], [0.0])
+        refreshed, _ = Walnuts.step(quiet, MAMS(; refresh = :langevin), ℓ, params, state)
+        full = ScriptedDraws(randn(Xoshiro(1), d, 1), Bool[], [0.5, 0.0])
+        expected, full_info = Walnuts.step(full, MAMS(), ℓ, params, state)
+        @test full_info.num_steps == 5
+        @test refreshed.θ ≈ expected.θ
+        # A rejection keeps the start.
+        reject = ScriptedDraws(randn(Xoshiro(1), d, 5), Bool[], [1.0])
+        stayed, info = Walnuts.step(reject, MAMS(; refresh = :langevin), ℓ, params, state)
+        @test !info.accepted
+        @test stayed.θ == state.θ && stayed.logp == state.logp
+        @test_throws "refresh must be :full or :langevin" MAMS(; refresh = :partial)
+    end
+
     @testset "thinned MAMS keeps every thin-th transition" begin
         ℓ = correlated_target(4)
         params = IsokineticParameters(0.5, 1.5, ones(4))

@@ -79,9 +79,16 @@ function Walnuts.step_chains(
         normals = stack_traced(normals), directions = stack_traced(directions),
         uniforms = stack_traced(uniforms), used, steps...,
     )
-    next_state, info, next_carry, _ = step_scripted(draws, alg, ℓ, params, state, carry)
+    noise = langevin_noise(rngs, alg, T, d)
+    next_state, info, next_carry, _ = step_scripted(draws, alg, ℓ, params, state, carry; noise)
     return next_state, info, next_carry
 end
+
+# For Langevin MAMS, a function giving each chain's noise for one pass of the batched loop,
+# drawn from the chains' generators; `nothing` otherwise.
+langevin_noise(rngs, alg, T, d) = nothing
+langevin_noise(rngs, alg::Walnuts.MAMS, T, d) = alg.refresh === :langevin ?
+    () -> stack_traced([randn(rng, T, d) for rng in rngs]) : nothing
 
 function Walnuts.step_chains(
         sources::AbstractVector{<:Walnuts.ScriptedDraws{<:TracedRArray}}, alg, ℓ, params, state,
@@ -106,7 +113,7 @@ const DRAW_FIELDS = (:normals, :directions, :uniforms, :used)
 shared_steps(sources, alg, T) = (;)
 
 function shared_steps(sources, alg::Walnuts.MAMS, T)
-    alg.shared_steps || return (;)
+    alg.shared_steps && alg.refresh === :full || return (;)
     uniforms = shared_uniforms(first(sources), T, alg.thin)
     return (; steps = stack_traced([uniforms for _ in sources]))
 end
@@ -125,16 +132,33 @@ end
 function chain_source(fields)
     source = Walnuts.ScriptedDraws(fields.normals, fields.directions, fields.uniforms, fields.used)
     haskey(fields, :steps) && return Walnuts.SharedSteps(source, fields.steps)
+    haskey(fields, :noise) && return NoiseSource(source, fields.noise)
     return source
 end
 
 draws_used(source::Walnuts.ScriptedDraws) = source.used
 draws_used(source::Walnuts.SharedSteps) = draws_used(source.source)
 
+"""
+A chain's draws from `source`, with `noise` the noise of its next partial refresh.
+"""
+struct NoiseSource{S, N}
+    source::S
+    noise::N
+end
+
+draws_used(source::NoiseSource) = draws_used(source.source)
+Walnuts.draw_noise(s::NoiseSource, θ, take) = s.noise
+Walnuts.draw_momentum(s::NoiseSource, θ) = Walnuts.draw_momentum(s.source, θ)
+Walnuts.masked_momentum(s::NoiseSource, θ, take) = Walnuts.masked_momentum(s.source, θ, take)
+Walnuts.draw_uniform(s::NoiseSource, ::Type{T}) where {T} = Walnuts.draw_uniform(s.source, T)
+Walnuts.masked_uniform(s::NoiseSource, ::Type{T}, take) where {T} =
+    Walnuts.masked_uniform(s.source, T, take)
+
 # One step of each chain, chain `k` reading its draws from the last dimension of the fields
 # of `draws`, which are those of a `ScriptedDraws`. Returns the state, info and carry, and the
 # draws each chain used.
-step_scripted(draws, alg, ℓ, params, state, carry) =
+step_scripted(draws, alg, ℓ, params, state, carry; noise = nothing) =
     step_each_chain(draws, alg, ℓ, params, state, carry)
 
 function step_each_chain(draws, alg, ℓ, params, state, carry)
@@ -152,7 +176,7 @@ end
 # A sampler stepped by the loop of `Walnuts.carried_step`: its start, each advance and its
 # finish are batched over the chains, and the advances are one loop over all chains that runs
 # until none is advancing, in which a chain that has stopped keeps its step in progress.
-function step_scripted(draws, alg::Walnuts.StepMachine, ℓ, params, state, carry)
+function step_scripted(draws, alg::Walnuts.StepMachine, ℓ, params, state, carry; noise = nothing)
     K = size(state.θ, 2)
     start_chain(shared, fields, from, from_carry) = let source = chain_source(fields)
         (Walnuts.start_step(source, alg, ℓ, shared, from, from_carry), draws_used(source))
@@ -165,7 +189,8 @@ function step_scripted(draws, alg::Walnuts.StepMachine, ℓ, params, state, carr
         end
         running = batch_chains(advancing_chain, K, params, m)
         @trace track_numbers = false while any(running)
-            advanced = batch_chains(advance_chain, K, params, merge(draws, (; used)), m)
+            fresh = isnothing(noise) ? (;) : (; noise = noise())
+            advanced = batch_chains(advance_chain, K, params, merge(draws, (; used), fresh), m)
             m, used = select_chains(running, advanced, (m, used))
             running = batch_chains(advancing_chain, K, params, m)
         end

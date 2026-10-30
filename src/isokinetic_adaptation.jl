@@ -29,12 +29,12 @@ The trajectory length is, during the main phase, `warmup_steps` times the step s
 trajectory length `√d` (the initial value of Robnik, Cohn-Gordon and Seljak 2025), which sets
 the trajectory length from the draws' integrated autocorrelation time `τ` (see
 [`autocorrelation_times`](@ref)): `trajectory_factor` times `√d` times `τ` in transitions,
-harmonically averaged over coordinates, for MAMS (factor 0.3, as in Robnik, Cohn-Gordon and
-Seljak 2025), and `trajectory_factor` times the step size times `τ` in steps, arithmetically
-averaged, for MCLMC (factor 0.4, as in BlackJAX). A final phase of
-`final_fraction * num_warmup` iterations adapts the step size again at that trajectory length
-and the inverse mass reached. `trajectory = nothing` is `:fixed` for MAMS and
-`:autocorrelation` for MCLMC.
+harmonically averaged over coordinates, for MAMS (factor 0.3, and 0.23 with
+`refresh = :langevin`, as in Robnik, Cohn-Gordon and Seljak 2025), and `trajectory_factor` times
+the step size times `τ` in steps, arithmetically averaged, for MCLMC (factor 0.4, as in
+BlackJAX). A final phase of `final_fraction * num_warmup` iterations adapts the step size again
+at that trajectory length and the inverse mass reached. `trajectory = nothing` is `:fixed` for
+MAMS and `:autocorrelation` for MCLMC.
 """
 struct IsokineticAdaptation{T, R, M, F}
     num_warmup::Int
@@ -152,10 +152,14 @@ end
 mass_adaptation(adapt::IsokineticAdaptation, alg) =
     adapt.mass isa NamedTuple ? adapt.mass[trajectory_rule(adapt, alg)] : adapt.mass
 
-trajectory_factor(adapt::IsokineticAdaptation, ::MAMS) =
-    something(adapt.trajectory_factor, 0.3)
+trajectory_factor(adapt::IsokineticAdaptation, alg::MAMS) =
+    something(adapt.trajectory_factor, mams_trajectory_factor(alg))
 trajectory_factor(adapt::IsokineticAdaptation, ::MCLMC) =
     something(adapt.trajectory_factor, 0.4)
+
+# The constant of Robnik, Cohn-Gordon and Seljak (2025) for the trajectory length from the
+# autocorrelation time, for MAMS with and without Langevin noise.
+mams_trajectory_factor(alg::MAMS) = alg.refresh === :langevin ? 0.23 : 0.3
 
 """
     EnergyVarianceAdapter
