@@ -22,20 +22,41 @@ LogDensityProblems.logdensity(target::EnzymeTarget, θ) = target.logp(θ)
 LogDensityProblems.logdensity_and_gradient(target::EnzymeTarget, θ) =
     (target.logp(θ), Enzyme.gradient(Enzyme.Reverse, Enzyme.Const(target.logp), θ)[1])
 
-gaussian_logp(scales) = θ -> -0.5 * sum(abs2, θ ./ scales)
+"""
+    TestLogp(kind; scales=Float64[], A=zeros(0, 0))
 
-function funnel_logp(θ)
+The log density of `kind`:
+
+- `:gaussian`: independent coordinates with standard deviations `scales`;
+- `:funnel`: Neal's funnel, `v ~ Normal(0, 3)` and `xᵢ | v ~ Normal(0, exp(v / 2))` for
+  `θ = [v; x]`;
+- `:stepped`: a standard Gaussian that drops by 50 where the first coordinate exceeds 1;
+- `:tagged`: a standard Gaussian with a small sine term, which tags the gradient: each copy of it
+  in a compiled program contains one cosine;
+- `:quartic`: that of `Quartic(A)`.
+
+All kinds share one type, so that the Julia code Reactant compiles for one serves them all.
+"""
+struct TestLogp
+    kind::Symbol
+    scales::Vector{Float64}
+    A::Matrix{Float64}
+end
+
+TestLogp(kind; scales = Float64[], A = zeros(0, 0)) = TestLogp(kind, scales, A)
+
+gaussian_logp(scales) = TestLogp(:gaussian; scales)
+
+function (f::TestLogp)(θ)
+    f.kind === :gaussian && return -0.5 * sum(abs2, θ ./ f.scales)
+    f.kind === :stepped && return -0.5 * sum(abs2, θ) - 50 * sum(θ[1:1] .> 1)
+    f.kind === :tagged && return -0.5 * sum(abs2, θ) + 1.0e-3 * sum(sin, θ)
+    f.kind === :quartic && return LogDensityProblems.logdensity(Quartic(f.A), θ)
+    f.kind === :funnel || throw(ArgumentError("unknown log density $(repr(f.kind))"))
     v = θ[1:1]
     x = θ[2:end]
     return -sum(abs2, v) / 18 - (length(x) / 2) * sum(v) - 0.5 * sum(abs2.(x) .* exp.(-v))
 end
-
-stepped_logp(θ) = -0.5 * sum(abs2, θ) - 50 * sum(θ[1:1] .> 1)
-
-quartic_logp(quartic) = θ -> LogDensityProblems.logdensity(quartic, θ)
-
-# The sin term tags the gradient: each copy of it in the compiled program contains one cosine.
-tagged_logp(θ) = -0.5 * sum(abs2, θ) + 1.0e-3 * sum(sin, θ)
 
 chunk_draws(d, n) = ScriptedDraws(
     randn(Xoshiro(1), d, n), rand(Xoshiro(2), Bool, 12n),
@@ -50,7 +71,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             "Gaussian", EnzymeTarget(gaussian_logp(collect(range(1.0, 5.0; length = 5))), 5),
             fill(0.5, 5), 0.8,
         ),
-        ("funnel", EnzymeTarget(funnel_logp, 10), vcat(-1.0, fill(0.2, 9)), 1.0),
+        ("funnel", EnzymeTarget(TestLogp(:funnel), 10), vcat(-1.0, fill(0.2, 9)), 1.0),
     ]
     # Longer orbits with more micro steps accumulate more rounding between XLA and Julia.
     configs = [
@@ -176,7 +197,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     end
 
     @testset "compiled run records failures as on the CPU" begin
-        ℓ = EnzymeTarget(stepped_logp, 3)
+        ℓ = EnzymeTarget(TestLogp(:stepped), 3)
         alg = WALNUTS(; record_failures = true)
         n = 30
         params = WalnutsParameters(0.4, ones(3))
@@ -479,7 +500,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
 
     @testset "one loop per level and one copy of the gradient" begin
         d = 10
-        ℓ = EnzymeTarget(tagged_logp, d)
+        ℓ = EnzymeTarget(TestLogp(:tagged), d)
         alg = WALNUTS()
         sample(draws, params, state) = Walnuts.run(draws, alg, ℓ, params, state, 5)
         args = (
@@ -493,7 +514,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
 
     @testset "MCLMC chains halve in one loop with batched gradients" begin
         d, K = 10, 3
-        ℓ = EnzymeTarget(tagged_logp, d)
+        ℓ = EnzymeTarget(TestLogp(:tagged), d)
         alg = Walnuts.MCLMC(; max_step_halvings = 3)
         params = Walnuts.IsokineticParameters(0.4, 1.5, ones(d))
         chains = Walnuts.init_chains(alg, ℓ, randn(Xoshiro(1), d, K); rngs = Xoshiro.(1:K))
@@ -509,7 +530,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     @testset "MAMS chains integrate in one loop with batched gradients: $refresh" for refresh in
         (:full, :langevin)
         d, K = 10, 3
-        ℓ = EnzymeTarget(tagged_logp, d)
+        ℓ = EnzymeTarget(TestLogp(:tagged), d)
         alg = Walnuts.MAMS(; refresh)
         params = Walnuts.IsokineticParameters(0.4, 1.5, ones(d))
         chains = Walnuts.init_chains(alg, ℓ, randn(Xoshiro(1), d, K); rngs = Xoshiro.(1:K))
@@ -682,7 +703,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     end
 
     @testset "compiled curvature matches the dense Hessian: $name" for (name, quartic) in [
-            ("forward over Enzyme's gradient", A -> EnzymeTarget(quartic_logp(Quartic(A)), 5)),
+            ("forward over Enzyme's gradient", A -> EnzymeTarget(TestLogp(:quartic; A), 5)),
             ("forward over an analytic gradient", Quartic),
             ("the log density's own product", A -> QuarticProducts(Quartic(A))),
         ]

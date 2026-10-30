@@ -325,8 +325,13 @@ function Walnuts.curvature_coefficients(
         )
         @compile coefficients(args...)
     end
-    return map(Array, program(args...))
+    return map(host_array, program(args...))
 end
+
+# `Array` of a reshaped device array compiles a new program on every call, so the reshape is
+# undone on the host.
+host_array(x::Base.ReshapedArray) = reshape(Array(parent(x)), size(x))
+host_array(x) = Array(x)
 
 # The function `V ->` the matrix whose column `p` is `Lᵀ H(x_p) L V[:, p]` (see
 # `Walnuts.whitened_hessian_products`), with the products of all columns batched.
