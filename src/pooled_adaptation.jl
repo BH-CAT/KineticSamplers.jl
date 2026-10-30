@@ -270,14 +270,15 @@ default_rule(alg) = DualAveraging(; gamma = 0.5, shift = 0)
                  stuck_shrink=4)
 
 A step-size rule for MCLMC in a [`PooledAdaptation`](@ref), from the energy errors of a block's
-steps of the chains that are not stuck. With `ξ` the mean of `min(ΔE² / d, winsor target)` over
-the steps that did not diverge and have a finite energy error, the log step size moves by
+steps of the chains that are not stuck. With `ξ` the mean over the steps of
+`min(ΔE² / d, winsor target)`, counting `winsor target` for each step that diverged and leaving
+out steps that did not diverge but have a non-finite energy error, the log step size moves by
 `-(log ξ - log target) / exponent`, limited to a factor of `max_factor` per block: the step that
-reaches the target if `ξ` grows as `h^exponent`. If a step of the block diverged, the next step
-size is also at most the block's divided by `divergence_shrink`, and if every step diverged, so
-that no chain moved, at most the block's divided by `stuck_shrink`; a block without usable steps
-changes the step size only by these. The adapted step size is the geometric mean of the step
-sizes since the rule last started, over the newer half of them.
+reaches the target if `ξ` grows as `h^exponent`. A fraction `f` of divergent steps thus makes
+`ξ` at least `f winsor target`. If a step of the block diverged, the next step size is also at
+most the block's divided by `divergence_shrink`, and if every step diverged, so that no chain
+moved, at most the block's divided by `stuck_shrink`. The adapted step size is the geometric
+mean of the step sizes since the rule last started, over the newer half of them.
 
 The energy error variance of a second-order integrator grows as `h⁶` where the integration
 error is small, so with `exponent = 6` the rule reaches the target in a few blocks from any
@@ -367,9 +368,12 @@ function update_block(
     )
     rule = adapter.rule
     errors, diverged = Array(trace.energy_error), Array(trace.diverged)
-    usable = filter(isfinite, errors[.!diverged])
-    ξ = isempty(usable) ? oftype(target, NaN) :
-        mean_of(min.(abs2.(usable) ./ d, rule.winsor * target))
+    largest = rule.winsor * target
+    counted = [
+        min.(abs2.(filter(isfinite, errors[.!diverged])) ./ d, largest);
+        fill(largest, count(diverged))
+    ]
+    ξ = isempty(counted) ? oftype(target, NaN) : mean_of(counted)
     current = last(adapter.log_step_sizes)
     limit = log(rule.max_factor)
     step = isnan(ξ) ? zero(current) :

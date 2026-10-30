@@ -125,14 +125,28 @@ using OffsetArrays: OffsetArray
         @test statistic ≈ 6 * log(2)
         @test last(update(target * 1.0e9)[1].log_step_sizes) ≈ -log(2)
         @test last(update(target * 2.0^-6)[1].log_step_sizes) ≈ log(2)
+        # A divergent step counts as `winsor` times the target.
         one_diverged = falses(10, 2)
         one_diverged[3, 2] = true
-        @test last(update(target, one_diverged)[1].log_step_sizes) ≈ -log(1.25)
-        @test last(update(target * 2.0^-6, one_diverged)[1].log_step_sizes) ≈ -log(1.25)
+        next, statistic = update(target, one_diverged)
+        @test statistic ≈ log((19 + 100) / 20)
+        @test last(next.log_step_sizes) ≈ -log((19 + 100) / 20) / 6
+        # A block with a divergence shrinks the step size by at least `divergence_shrink`.
+        rare = falses(100, 2)
+        rare[1] = true
+        long_block = (; energy_error = fill(sqrt(target * 1.0e-6 * dim), 100, 2), diverged = rare)
+        @test last(Walnuts.update_block(start, adapt, alg, long_block, dim)[1].log_step_sizes) ≈
+            -log(1.25)
+        half_diverged = [trues(5, 2); falses(5, 2)]
+        @test last(update(target, half_diverged)[1].log_step_sizes) ≈ -log((10 + 1000) / 20) / 6
         # With every step diverged, no chain moved.
         next, statistic = update(target, trues(10, 2))
         @test last(next.log_step_sizes) ≈ -log(4)
-        @test isnan(statistic)
+        @test statistic ≈ log(100)
+        # Steps that did not diverge but have no finite energy error are left out.
+        @test isnan(last(Walnuts.update_block(
+            start, adapt, alg, (; energy_error = fill(NaN, 10, 2), diverged = falses(10, 2)), dim
+        )))
         # A single large error counts at most `winsor` times the target.
         errors = zeros(10, 2)
         errors[1] = 1.0e3

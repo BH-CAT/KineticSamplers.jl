@@ -148,8 +148,9 @@ number of columns at every refit, with unit eigenvalues in the unused ones.
 ## The step size
 
 For MCLMC the default rule is [`EnergyNewton`](@ref). With ``\xi`` the mean of
-``\min(\Delta E^2/d,\ 100\,\mathrm{target})`` over the steps that did not diverge of the
-block's chains that are not stuck, it moves the log step size by
+``\min(\Delta E^2/d,\ 100\,\mathrm{target})`` over the steps of the block's chains that are not
+stuck, where a step that diverged counts as ``100\,\mathrm{target}``, it moves the log step size
+by
 
 ```math
 \log h \leftarrow \log h - \mathrm{clamp}\!\left(\frac{\log \xi - \log \mathrm{target}}{6},
@@ -158,15 +159,19 @@ block's chains that are not stuck, it moves the log step size by
 
 The energy error variance of a second-order integrator grows as ``h^6`` where the integration
 error is small, so this is the step that reaches the target, and it does so in a few blocks from
-any start. A block with a divergence also shrinks the step size by 1.25 for the next block, but
-does not cap it afterwards, and a block in which every step diverged, so that no chain moved,
-shrinks it by 4: a chain started far out whose every step diverges reaches a step size at which
-it moves in a few blocks. The limit on each step's ``\Delta E^2/d`` keeps one large error
-from setting the step size of a block. The adapted step size is the geometric mean of the step
-sizes over the newer half of the blocks since the last refit, which removes the scatter of
-single blocks. The default `target` is ``2.6 \times 10^{-4}``. Scaling a step size by ``s``
-scales the energy error variance by about ``s^6``, so this is close to a target of
-``10^{-3}`` with a safety factor of 0.8 on the step size, where the variance follows ``h^6``.
+any start. Counting the divergent steps keeps ``\xi`` from coming only from the steps that did
+not diverge, which in a block where many diverge can be small: a fraction ``f`` of divergent
+steps makes ``\xi \ge 100 f\,\mathrm{target}``, so the step size shrinks by more the more steps
+diverge, by about 1.9 at half of them. A block with a divergence also shrinks the step size by
+at least 1.25 for the next block, but does not cap it afterwards, and a block in which every
+step diverged, so that no chain moved, shrinks it by 4: a chain started far out whose every step
+diverges reaches a step size at which it moves in a few blocks. The limit on each step's
+``\Delta E^2/d`` keeps one large error from setting the step size of a block. The adapted step
+size is the geometric mean of the step sizes over the newer half of the blocks since the last
+refit, which removes the scatter of single blocks. The default `target` is
+``2.6 \times 10^{-4}``. Scaling a step size by ``s`` scales the energy error variance by about
+``s^6``, so this is close to a target of ``10^{-3}`` with a safety factor of 0.8 on the step
+size, where the variance follows ``h^6``.
 
 For MAMS and WALNUTS the statistic is the acceptance probability or acceptance statistic, which
 follows no power law of ``h``, and the rule is [`DualAveraging`](@ref) with `gamma = 0.5`,
