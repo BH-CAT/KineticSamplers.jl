@@ -2,11 +2,11 @@ module Walnuts
 
 using ADTypes: AutoReactant
 using GPUArraysCore: @allowscalar
-using LinearAlgebra: LinearAlgebra, dot, norm, svd
+using LinearAlgebra: LinearAlgebra, SymTridiagonal, dot, eigmax, norm, svd
 using LogDensityProblems: LogDensityOrder, capabilities, dimension, logdensity_and_gradient,
     logdensity_gradient_and_hessian
 using Optimisers: Optimisers
-using Random: AbstractRNG, default_rng, randn!
+using Random: AbstractRNG, Xoshiro, default_rng, randn!
 using ReactantCore: @trace, promote_to_traced, within_compile
 
 include("draws.jl")
@@ -23,6 +23,7 @@ include("history_adaptation.jl")
 include("adaptation.jl")
 include("host_adaptation.jl")
 include("isokinetic_adaptation.jl")
+include("curvature.jl")
 include("pooled_adaptation.jl")
 
 end

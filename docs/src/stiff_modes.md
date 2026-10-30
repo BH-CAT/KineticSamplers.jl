@@ -74,7 +74,9 @@ where ``x^\star`` is the largest ``x`` the bias allows and ``\lambda_{\max}`` is
 whitened curvature at the positions the chains visit. Alternatively, the inverse mass can be
 shrunk along the stiff directions so that ``\lambda_{\max}`` falls to ``(x^\star \sqrt d / h)^2``.
 A direction shrunk to that curvature still has a higher frequency than the bulk, so it still
-mixes faster than the bulk does.
+mixes faster than the bulk does. The MCLMC warmup of [`PooledAdaptation`](@ref) applies the cap
+with ``\lambda_{\max}`` a high quantile of the largest whitened curvature over visited
+positions (see [Pooled adaptation](@ref)).
 
 ## The mean energy error
 

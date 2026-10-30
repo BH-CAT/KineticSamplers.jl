@@ -1,5 +1,7 @@
 using Walnuts: MAMS, MCLMC
 using ADTypes: AutoForwardDiff, AutoReactant
+using LinearAlgebra: eigmax
+using Statistics: quantile
 using OffsetArrays: OffsetArray
 
 @testset "pooled adaptation" begin
@@ -157,7 +159,7 @@ using OffsetArrays: OffsetArray
         for record_length in (nothing, length)
             mass = Walnuts.HistoryMassAdaptation(4000; max_rank = 100, max_wide = 80, min_draws = 4)
             adapt = Walnuts.PooledAdaptation(
-                4000; block, record_length, mass, window = 0
+                4000; block, record_length, mass, window = 0, curvature_cap = false
             )
             _, _, history = Walnuts.warmup(rngs(), adapt, alg, ℓ, Θ)
             spacing = something(record_length, sqrt(d))
@@ -211,15 +213,14 @@ using OffsetArrays: OffsetArray
         @test only(pstate.history.divergent) == 0.25
 
         # A block after which stuck chains restart stores no record.
-        recording = Walnuts.PooledAdaptation(1000; refits = (0.9,))
-        pstate = Walnuts.init(recording, alg, Θ; step_size = 0.05)
+        pstate = Walnuts.init(adapt, alg, Θ; step_size = 0.05)
         pstate.burn_in = false
         pstate.since_record = Inf
-        restart = Walnuts.observe_block!(pstate, recording, from, chains, stuck_trace)
+        restart = Walnuts.observe_block!(pstate, adapt, from, chains, stuck_trace)
         @test restart == chains.state.θ[:, [1, 1, 3, 4]]
         @test pstate.history.record == [false]
         @test isempty(pstate.store.records)
-        Walnuts.observe_block!(pstate, recording, chains.state.θ .+ 1, chains, trace)
+        Walnuts.observe_block!(pstate, adapt, chains.state.θ .+ 1, chains, trace)
         @test pstate.history.record == [false, true]
         @test only(pstate.store.positions) == chains.state.θ
 
@@ -266,10 +267,11 @@ using OffsetArrays: OffsetArray
         @test length(starts) == 4 + count(history.refit)
 
         # Every block restarts chain 2, so no block stores a record.
+        uncapped = Walnuts.PooledAdaptation(4000; block = 10, window = 0, curvature_cap = false)
         _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
             :warn, r"restarts of stuck chains after the burn-in",
         ) Walnuts.warmup(
-            rngs(), adapt, alg,
+            rngs(), uncapped, alg,
             Walnuts.Target(FreezingTarget(Walnuts.Target(ℓ); frozen = typemax(Int))), Θ;
             check = false
         )
@@ -301,8 +303,11 @@ using OffsetArrays: OffsetArray
             "no refit of the inverse mass ran: when the last refit, at 0.7 of the warmup, was " *
                 "due (4200 gradients per chain), the records held 0 draws, fewer than " *
                 "mass.min_draws = $(adapt.mass.min_draws), so the inverse mass is the initial one",
+        ) (
+            :warn, "the step size has no curvature cap: the adaptation stored no records",
         ) Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, Θ; check = false)
         @test !any(history.refit)
+        @test isnothing(history.curvature)
     end
 
     @testset "an MCLMC warmup ends with the energy check" begin
@@ -538,6 +543,71 @@ using OffsetArrays: OffsetArray
         )
     end
 
+    @testset "largest curvatures by Lanczos and Hessian-vector products" begin
+        M = LowRankInverseMass(
+            exp.(0.3 .* randn(Xoshiro(11), d)), Matrix(qr(randn(Xoshiro(12), d, 3)).Q),
+            [6.0, 0.3, 1.0]
+        )
+        L = reduce(hcat, (Walnuts.unwhitened(M, Float64.(1:d .== i)) for i in 1:d))
+        X = randn(Xoshiro(13), d, 5)
+        λ, products = Walnuts.largest_curvatures(ℓ, M, X; width = K)
+        @test λ ≈ fill(eigmax(Symmetric(L' * ℓ.precision * L)), 5) rtol = 1.0e-6
+        @test products == min(12, d) * K * cld(5, K)
+        A = Matrix(Symmetric(ℓ.precision))
+        V = randn(Xoshiro(14), d, 5)
+        whitened_hessian(x) = Symmetric(L' * quartic_hessian(Quartic(A), x) * L)
+        exact = stack(p -> whitened_hessian(X[:, p]) * V[:, p], 1:5)
+        dense_λ = [eigmax(whitened_hessian(x)) for x in eachcol(X)]
+        # Central differences of the gradient.
+        @test Walnuts.whitened_hessian_products(Quartic(A), M, X)(V) ≈ exact rtol = 1.0e-7
+        λ, _ = Walnuts.largest_curvatures(Quartic(A), M, X; iterations = d)
+        @test λ ≈ dense_λ rtol = 1.0e-7
+        # The fallback through the dense Hessian of a log density of order 2.
+        dense = Quartic(A; order = 2)
+        @test Walnuts.whitened_hessian_products(dense, M, X)(V) ≈ exact rtol = 1.0e-12
+        λ, _ = Walnuts.largest_curvatures(Walnuts.Target(dense), M, X; iterations = d, width = 2)
+        @test λ ≈ dense_λ rtol = 1.0e-10
+        # A log density's own product.
+        own = QuarticProducts(Quartic(A))
+        calls = QUARTIC_PRODUCTS[]
+        @test Walnuts.whitened_hessian_products(own, M, X)(V) ≈ exact rtol = 1.0e-12
+        @test QUARTIC_PRODUCTS[] == calls + 5
+        λ, products = Walnuts.largest_curvatures(own, M, X; width = 2)
+        @test products == min(12, d) * 2 * cld(5, 2)
+        @test QUARTIC_PRODUCTS[] == calls + 5 + products
+        @test λ ≈ dense_λ rtol = 1.0e-6
+        @test Walnuts.largest_eigenvalues(V -> 2 .* V, ones(d, 2), 12) ≈ [2.0, 2.0]
+
+        values = randn(Xoshiro(15), 37)
+        @test all(p -> Walnuts.quantile_of(values, p) ≈ quantile(values, p), (0, 0.3, 0.99, 1))
+        @test Walnuts.mode_step_size(400.0, 50, 1.2) ≈ 1.2 * sqrt(50) / 20
+        @test Walnuts.mode_step_size(-1.0, 50, 1.2) == Inf
+        @test Walnuts.default_mode_phase(MCLMC()) == 1.2
+        @test Walnuts.default_mode_phase(MCLMC(; integrator = :leapfrog)) == 0.2
+    end
+
+    @testset "the curvature cap leaves the warmup before it unchanged" begin
+        uncapped = Walnuts.PooledAdaptation(6000; block = 10, window = 0, curvature_cap = false)
+        capped = Walnuts.PooledAdaptation(6000; block = 10, window = 0)
+        _, params_off, off = Walnuts.warmup(rngs(), uncapped, MCLMC(), ℓ, Θ)
+        _, params_on, on = Walnuts.warmup(rngs(), capped, MCLMC(), ℓ, Θ)
+        @test isnothing(off.curvature)
+        b = findlast(on.refit)
+        @test b == findlast(off.refit)
+        @test on.step_size[1:b] == off.step_size[1:b]
+        @test on.gradients[1:(b - 1)] == off.gradients[1:(b - 1)]
+        (; step_size_cap, gradients, positions, curvatures) = on.curvature
+        @test on.gradients[b] == off.gradients[b] + gradients
+        @test gradients == 2 * min(12, d) * cld(positions, K)
+        @test positions == min(200, count(on.record) * K)
+        @test step_size_cap ≈ 1.2 * sqrt(d / quantile(curvatures, 0.99))
+        @test all(<=(step_size_cap), on.step_size[(b + 1):end])
+        @test params_on.step_size <= step_size_cap
+        @test_throws "the curvature cap limits the step size of MCLMC only" Walnuts.init(
+            Walnuts.PooledAdaptation(1000; curvature_cap = true), MAMS(), Θ
+        )
+    end
+
     @testset "targets" begin
         target = Walnuts.Target(ℓ)
         @test target.ℓ === ℓ && isnothing(target.backend)
@@ -569,6 +639,33 @@ using OffsetArrays: OffsetArray
         @test chains.state.θ == expected_chains.state.θ
     end
 
+    @testset "the curvature cap limits the step size along stiff directions" begin
+        dim = 200
+        directions = Matrix(qr(randn(Xoshiro(16), dim, 2)).Q)
+        stiff = StiffGaussian(directions, 400.0)
+        start = randn(Xoshiro(17), dim, K)
+        stiff_variance(adapt) = begin
+            r = rngs()
+            chains, params, history = Walnuts.warmup(
+                r, adapt, MCLMC(), stiff, start; inverse_mass = ones(dim)
+            )
+            _, trace = Walnuts.run(r, MCLMC(), stiff, params, chains, 20_000)
+            projected = directions' * reshape(trace.positions, dim, :)
+            params, history, mean(var(projected; dims = 2)) * 400
+        end
+        adapt = Walnuts.PooledAdaptation(10_000; refits = ())
+        params, history, ratio = stiff_variance(adapt)
+        cap = 1.2 * sqrt(dim / 400)
+        @test history.curvature.step_size_cap ≈ cap rtol = 1.0e-6
+        @test params.step_size <= cap
+        @test abs(ratio - 1) < 0.05
+        params, _, ratio = stiff_variance(
+            Walnuts.PooledAdaptation(10_000; refits = (), curvature_cap = false)
+        )
+        @test params.step_size > 1.5 * cap
+        @test abs(ratio - 1) > 0.1
+    end
+
     @testset "argument checks" begin
         @test_throws "num_warmup must be at least 1" Walnuts.PooledAdaptation(0)
         @test_throws "refits must be increasing fractions" Walnuts.PooledAdaptation(
@@ -585,6 +682,15 @@ using OffsetArrays: OffsetArray
         )
         @test_throws "window_iterations must be at least 1" Walnuts.PooledAdaptation(
             100; window_iterations = 0
+        )
+        @test_throws "curvature_positions must be at least 1" Walnuts.PooledAdaptation(
+            100; curvature_positions = 0
+        )
+        @test_throws "curvature_quantile must be in [0, 1]" Walnuts.PooledAdaptation(
+            100; curvature_quantile = 1.5
+        )
+        @test_throws "max_mode_phase must be positive or nothing" Walnuts.PooledAdaptation(
+            100; max_mode_phase = 0
         )
         @test_throws "fewer than one per chain for 13 chains" Walnuts.init(
             Walnuts.PooledAdaptation(

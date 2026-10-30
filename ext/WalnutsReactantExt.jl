@@ -311,6 +311,31 @@ function Walnuts.run_chains(backend::AutoReactant, target, rngs, alg, params, ch
     return program(args...)
 end
 
+Walnuts.to_backend(::AutoReactant, x) = device(x)
+
+function Walnuts.curvature_coefficients(
+        ::AutoReactant, target, inverse_mass, X, start, iterations
+    )
+    args = (device(X), device(start), device(inverse_mass))
+    key = (:curvature, iterations, map(signature, args)...)
+    program = compiled!(target, key) do
+        ℓ = target.ℓ
+        coefficients(X, start, inverse_mass) = Walnuts.lanczos_coefficients(
+            whitened_hessian(ℓ, inverse_mass, X), start, iterations
+        )
+        @compile coefficients(args...)
+    end
+    return map(Array, program(args...))
+end
+
+# The function `V ->` the matrix whose column `p` is `Lᵀ H(x_p) L V[:, p]` (see
+# `Walnuts.whitened_hessian_products`), with the products of all columns batched.
+whitened_hessian(ℓ, inverse_mass, X) = function (V)
+    U = Walnuts.unwhitened(inverse_mass, V)
+    HU = batch_chains((_, x, u) -> hessian_product(ℓ, x, u), size(X, 2), (;), X, U)
+    return Walnuts.whitened(inverse_mass, -HU)
+end
+
 function Walnuts.negative_hessian_products(::AutoReactant, target)
     ℓ = target.ℓ
     return function (θ, V)

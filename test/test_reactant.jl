@@ -1,5 +1,6 @@
 using ADTypes: AutoReactant
 using Enzyme: Enzyme
+using LinearAlgebra: eigmax
 using Reactant: Reactant, @code_hlo, @compile, ConcreteRNumber, ReactantRNG
 
 Reactant.set_default_backend("cpu")
@@ -30,6 +31,8 @@ function funnel_logp(θ)
 end
 
 stepped_logp(θ) = -0.5 * sum(abs2, θ) - 50 * sum(θ[1:1] .> 1)
+
+quartic_logp(quartic) = θ -> LogDensityProblems.logdensity(quartic, θ)
 
 # The sin term tags the gradient: each copy of it in the compiled program contains one cosine.
 tagged_logp(θ) = -0.5 * sum(abs2, θ) + 1.0e-3 * sum(sin, θ)
@@ -678,6 +681,38 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test length(target.programs) == 3
     end
 
+    @testset "compiled curvature matches the dense Hessian: $name" for (name, quartic) in [
+            ("forward over Enzyme's gradient", A -> EnzymeTarget(quartic_logp(Quartic(A)), 5)),
+            ("forward over an analytic gradient", Quartic),
+            ("the log density's own product", A -> QuarticProducts(Quartic(A))),
+        ]
+        d = 5
+        B = randn(Xoshiro(1), d, d)
+        A = B' * B ./ d + I
+        ℓ = quartic(A)
+        M = LowRankInverseMass(
+            exp.(0.3 .* randn(Xoshiro(2), d)), Matrix(qr(randn(Xoshiro(3), d, 2)).Q), [4.0, 0.3]
+        )
+        L = stack(i -> Walnuts.unwhitened(M, Float64.(1:d .== i)), 1:d)
+        X, V = randn(Xoshiro(4), d, 3), randn(Xoshiro(5), d, 3)
+        whitened_hessian(x) = Symmetric(L' * quartic_hessian(Quartic(A), x) * L)
+        ext = Base.get_extension(Walnuts, :WalnutsReactantExt)
+        products(X, V, M) = ext.whitened_hessian(ℓ, M, X)(V)
+        calls = QUARTIC_PRODUCTS[]
+        args = Reactant.to_rarray.((X, V, M))
+        @test Array((@compile products(args...))(args...)) ≈
+            stack(p -> whitened_hessian(X[:, p]) * V[:, p], 1:3) rtol = 1.0e-12
+        @test (QUARTIC_PRODUCTS[] > calls) == (ℓ isa QuarticProducts)
+        target = Walnuts.Target(ℓ; backend = AutoReactant())
+        λ, num_products = Walnuts.largest_curvatures(target, M, X; iterations = d, width = 2)
+        @test λ ≈ [eigmax(whitened_hessian(x)) for x in eachcol(X)] rtol = 1.0e-10
+        @test num_products == d * 2 * 2
+        @test first(only(keys(target.programs))) === :curvature
+        # The host Lanczos on the same starts and exact products agrees.
+        host_λ, _ = Walnuts.largest_curvatures(QuarticProducts(Quartic(A)), M, X; iterations = d)
+        @test λ ≈ host_λ rtol = 1.0e-10
+    end
+
     @testset "stiff directions take the compiled Hessian-vector product" begin
         d = 6
         scales = collect(range(0.5, 2.0; length = d))
@@ -720,8 +755,12 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         chains, params, history = Walnuts.warmup(
             rngs, adapt, alg, target, Θ; between_blocks = hook
         )
-        # One chain constructor and one block run serve the warmup.
-        @test sort(collect(first.(keys(target.programs)))) == [:run, :start]
+        # One chain constructor, one block run and one curvature program serve the warmup.
+        @test sort(collect(first.(keys(target.programs)))) == [:curvature, :run, :start]
+        L = stack(i -> Walnuts.unwhitened(params.inverse_mass, Float64.(1:d .== i)), 1:d)
+        λ = eigmax(Symmetric(L' * Diagonal(1 ./ scales .^ 2) * L))
+        @test all(x -> isapprox(x, λ; rtol = 1.0e-10), history.curvature.curvatures)
+        @test params.step_size <= history.curvature.step_size_cap
         @test count(history.refit) == length(adapt.refits)
         @test count(==(:adaptation), phases) == length(history.step_size)
         @test count(==(:window), phases) > 0
@@ -738,7 +777,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test !all(isone, params.inverse_mass.stds)
         # Sampling after the warmup reuses its block run.
         Walnuts.run(rngs, alg, target, params, chains, n)
-        @test length(target.programs) == 2
+        @test length(target.programs) == 3
         # Equal host generators give equal warmups.
         host_warmup() = Walnuts.warmup([Xoshiro(k) for k in 1:K], adapt, alg, target, Θ)
         first_chains, first_params, first_history = host_warmup()
@@ -751,7 +790,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         freezing = FreezingTarget(
             Walnuts.Target(ℓ; backend = AutoReactant()); frozen = typemax(Int)
         )
-        frozen = Walnuts.PooledAdaptation(8000; block = n, mass, window = 0)
+        frozen = Walnuts.PooledAdaptation(8000; block = n, mass, window = 0, curvature_cap = false)
         _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
             :warn, r"restarts of stuck chains after the burn-in",
         ) Walnuts.warmup(rngs, frozen, alg, Walnuts.Target(freezing), Θ; check = false)

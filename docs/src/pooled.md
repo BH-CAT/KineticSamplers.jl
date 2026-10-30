@@ -33,13 +33,13 @@ chains, trace = Walnuts.run(rngs, Walnuts.MCLMC(), target, params, chains, 1000)
 ```
 
 The warmup compiles each program the first time it needs it (the chain constructor, the block
-run and the Hessian-vector products of the stiff directions; see below) and keeps it in the
-target. A program is reused for any call with the same algorithm, block length, number of
-chains and array types and shapes. The parameters keep the same array shapes at every refit, so
-one compiled block run serves the whole warmup; sampling afterwards reuses it for calls of the
-block length, and compiles one more program for each other number of steps, such as the 1000
-above. Host arrays (the starting positions, the parameters) move to the device inside the
-warmup, and the chains it returns are on the device.
+run, the Hessian-vector products of the stiff directions and the curvature computation; see
+below) and keeps it in the target. A program is reused for any call with the same algorithm,
+block length, number of chains and array types and shapes. The parameters keep the same array
+shapes at every refit, so one compiled block run serves the whole warmup; sampling afterwards
+reuses it for calls of the block length, and compiles one more program for each other number
+of steps, such as the 1000 above. Host arrays (the starting positions, the parameters) move to
+the device inside the warmup, and the chains it returns are on the device.
 
 The generators are `ReactantRNG`s with their seeds on the device, as above, or host generators
 such as `Random.Xoshiro`, from each of which the warmup draws two numbers at its start to seed a
@@ -179,9 +179,78 @@ after the last refit; `check = false` turns it off.
 
 The energy error variance cannot see a few stiff directions (see
 [Stiff modes in MCLMC](@ref)), so a run that passes the check can still be biased along them.
+More generally, the variance per dimension averages over all ``d`` coordinates, so passing the
+check does not rule out a bias concentrated in a few directions: on a banana-shaped target
+with ``d = 500``, a step size that passed it biased the variances of the two curved
+coordinates by 20 to 50%. The curvature cap (below) limits the step size for this.
 
 The mean energy error is not negative at stationarity and measures the divergence the velocity
 refresh removes per step, but only with `max_step_halvings = 0`.
+
+## The curvature cap
+
+For MCLMC the warmup also caps the step size by the curvature of the target at the positions
+the chains visit. A harmonic mode whose curvature in the coordinates whitened by the inverse mass
+is ``\lambda`` advances by a phase ``x = h\sqrt\lambda/\sqrt d`` per step, and its variance is
+within 1% of the target's for ``x \le x^\star``, with ``x^\star = 1.2`` for McLachlan's
+integrator and ``0.2`` for leapfrog (see [Stiff modes in MCLMC](@ref)). The cap is
+
+```math
+h_{\mathrm{cap}} = x^\star \sqrt d / \sqrt{\lambda_q},
+```
+
+where ``\lambda_q`` is the `curvature_quantile` quantile (0.99 by default) of the largest
+eigenvalue ``\lambda_{\max}(x)`` of the whitened Hessian ``L^\top H(x) L``, with ``H`` the
+Hessian of the negative log density and ``L L^\top`` the inverse mass, over `curvature_positions`
+positions (200 by default) evenly spaced among the positions of the stored records.
+`max_mode_phase` sets ``x^\star``. On a banana-shaped target with ``d = 500``, the energy rule's
+step size biased the variances of the two curved coordinates up to five-fold, and the cap from
+the 0.99 quantile removed the bias, where a cap from the median did not.
+
+[`cap_step_size!`](@ref) computes the cap once the inverse mass is final: right after the last
+refit, or without refits at the end of the adaptation, from records stored over the whole
+adaptation after the burn-in. It finds ``\lambda_{\max}`` at each position by
+`curvature_iterations` (12 by default) Lanczos steps with full reorthogonalization (see
+[`lanczos_coefficients`](@ref)), on Hessian-vector products at `K` positions at a time. The
+products are, in order of preference:
+
+- the log density's own, if it defines [`Walnuts.logdensity_and_hessian_vector_product`](@ref)
+  and [`Walnuts.has_hessian_vector_product`](@ref), or has the dense Hessian
+  (LogDensityProblems capabilities of order 2);
+- with Reactant, forward-mode differentiation by Enzyme of the gradient;
+- on the host, central differences of the gradient (see [`whitened_hessian_products`](@ref)).
+
+With Reactant the Lanczos steps run on the device in one compiled program per `K` positions
+(see [`curvature_coefficients`](@ref)): the positions and starting vectors move to the device
+once, and only the tridiagonal matrices come back. Each product counts as two gradients, so the
+cap costs ``2 \times 12 \times 200 = 4800`` gradients by default, or ``4800/K`` per chain.
+With refits these count toward `num_warmup`; without refits they come after it. With `K = 4`
+and `num_warmup = 20000`, that is 6% of the adaptation.
+
+Besides the records store, which holds at most `mass.capacity` positions and as many gradients
+(``2 d \times`` `mass.capacity` numbers), the cap gathers its at most `curvature_positions`
+positions and as many starting vectors into two ``d \times`` `curvature_positions` matrices on
+the host, and holds the Lanczos basis of `K` positions, ``d \times`` `curvature_iterations`
+``\times K`` numbers, where the products run.
+
+The positions come from the warmup's records, which can under-sample the tails of the target, so
+the cap can be somewhat larger than one computed from exact draws of the target: on a
+banana-shaped target, up to about 1.4 times larger.
+
+After the cap, every block runs at a step size at most ``h_{\mathrm{cap}}``: the step-size rule
+runs unchanged, but its step size is capped after every update, and the adapted step size is at
+most the cap. The window then runs at the capped step size, so the trajectory length follows
+from it. The cap binds when the energy rule's step size exceeds it, which happens where the
+curvature of a few directions, such as the curved coordinates of a banana or stiff directions
+that the inverse mass does not whiten, is far above that of the bulk. Otherwise it leaves the
+step size unchanged.
+
+The history returned by [`Walnuts.warmup`](@ref) holds the cap as `curvature`: the cap, the
+quantile ``\lambda_q`` it used, the median, 0.9 and 0.99 quantiles and maximum of
+``\lambda_{\max}``, the number of positions, the gradients per chain it cost, and
+``\lambda_{\max}`` at each position. `curvature_cap = false` turns it off. MAMS and WALNUTS,
+whose Metropolis correction makes their draws exact at any step size, do not use it and reject
+`curvature_cap = true`.
 
 ## The trajectory length
 
@@ -223,9 +292,9 @@ for `refresh = :langevin`, as in Robnik, Cohn-Gordon and Seljak (2025). The posi
 recorded at every step or transition because thinning puts a floor under the estimated ``\tau``.
 
 On an ill-conditioned Gaussian with ``d = 500`` and an inverse mass fit by the warmup, the
-trajectory length of one window gave 99–100% (MCLMC) and 85–104% (MAMS) of the smallest
-effective sample size per gradient of the best length on a grid from ``0.1\sqrt d`` to
-``12.8\sqrt d``. One window is the default.
+trajectory length of one window gave 99–100% (MCLMC, at the step size without the curvature
+cap) and 85–104% (MAMS) of the smallest effective sample size per gradient of the best length on
+a grid from ``0.1\sqrt d`` to ``12.8\sqrt d``. One window is the default.
 
 For MAMS, whose acceptance depends on the trajectory length, a final phase of `final` gradients
 per chain (10% of `num_warmup` by default; none for MCLMC) then adapts the step size again at
