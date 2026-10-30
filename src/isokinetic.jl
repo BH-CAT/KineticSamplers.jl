@@ -56,7 +56,7 @@ const LANGEVIN_PARTIAL = 1.25
 
 """
     MCLMC(; integrator=:mclachlan, divergence_threshold=0.25, max_error=divergence_threshold,
-          max_step_halvings=0)
+          max_step_halvings=3)
 
 Microcanonical Langevin Monte Carlo (Robnik, De Luca, Silverstein and Seljak 2023) without a
 Metropolis correction: each step refreshes the velocity partially, by noise that decorrelates
@@ -107,7 +107,7 @@ MCLMC(integrator, divergence_threshold, max_error, max_step_halvings) =
 )
 MCLMC(;
     integrator = :mclachlan, divergence_threshold = 0.25, max_error = divergence_threshold,
-    max_step_halvings = 0,
+    max_step_halvings = 3,
 ) = MCLMC(integrator, divergence_threshold, max_error, max_step_halvings)
 
 const Isokinetic = Union{MAMS, MCLMC}

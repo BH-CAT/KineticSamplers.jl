@@ -121,7 +121,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     end
 
     isokinetic_algs = (
-        KineticSamplers.MAMS(), KineticSamplers.MAMS(; thin = 3), KineticSamplers.MCLMC(),
+        KineticSamplers.MAMS(), KineticSamplers.MAMS(; thin = 3),
+        KineticSamplers.MCLMC(; max_step_halvings = 0),
         KineticSamplers.MCLMC(; max_error = 0.01, max_step_halvings = 3),
     )
     @testset "compiled isokinetic run matches the CPU: $tname, $alg, $mass" for
@@ -573,7 +574,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     end
 
     @testset "compiled chains match separate chains: $name" for (name, alg, mass) in [
-            ("MCLMC, low rank", KineticSamplers.MCLMC(), :low_rank),
+            ("MCLMC, low rank", KineticSamplers.MCLMC(; max_step_halvings = 0), :low_rank),
             (
                 "MCLMC, halving, low rank",
                 KineticSamplers.MCLMC(; max_error = 1.0e-4, max_step_halvings = 3), :low_rank,

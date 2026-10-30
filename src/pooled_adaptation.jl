@@ -271,11 +271,14 @@ default_rule(alg) = DualAveraging(; gamma = 0.5, shift = 0)
 
 A step-size rule for MCLMC in a [`PooledAdaptation`](@ref), from the energy errors of a block's
 steps of the chains that are not stuck. With `ξ` the mean over the steps of
-`min(ΔE² / d, winsor target)`, counting `winsor target` for each step that diverged and leaving
-out steps that did not diverge but have a non-finite energy error, the log step size moves by
+`min(ΔE² / d, winsor target)`, counting `winsor target` for each step that diverged,
+`min(winsor target, max_error²)` for each step that was halved and did not diverge (its
+`ΔE² / d` at the full step size exceeded `max_error²`; see [`MCLMC`](@ref)), and leaving out
+steps that did not diverge but have a non-finite energy error, the log step size moves by
 `-(log ξ - log target) / exponent`, limited to a factor of `max_factor` per block: the step that
 reaches the target if `ξ` grows as `h^exponent`. A fraction `f` of divergent steps thus makes
-`ξ` at least `f winsor target`. If a step of the block diverged, the next step size is also at
+`ξ` at least `f winsor target`, and halving does not hide from `ξ` the error of the steps it
+redoes. If a step of the block diverged, the next step size is also at
 most the block's divided by `divergence_shrink`, and if every step diverged, so that no chain
 moved, at most the block's divided by `stuck_shrink`. The adapted step size is the geometric
 mean of the step sizes since the rule last started, over the newer half of them.
@@ -368,10 +371,12 @@ function update_block(
     )
     rule = adapter.rule
     errors, diverged = Array(trace.energy_error), Array(trace.diverged)
+    halved = halved_steps(trace) .& .!diverged
     largest = rule.winsor * target
     counted = [
-        min.(abs2.(filter(isfinite, errors[.!diverged])) ./ d, largest);
-        fill(largest, count(diverged))
+        min.(abs2.(filter(isfinite, errors[.!(diverged .| halved)])) ./ d, largest);
+        fill(largest, count(diverged));
+        fill(min(largest, oftype(largest, alg.max_error)^2), count(halved))
     ]
     ξ = isempty(counted) ? oftype(target, NaN) : mean_of(counted)
     current = last(adapter.log_step_sizes)
@@ -413,61 +418,75 @@ block_error(adapt::PooledAdaptation, alg::WALNUTS, trace, d, target = block_targ
 
 The energy statistics of the trace of one or more blocks of MCLMC or MAMS on `d` coordinates
 (a vector of traces for several), pooled over the steps of all chains: `energy_var`, the mean of
-`ΔE² / d` over the steps that did not diverge and have a finite energy error; `divergent`, the
-fraction of steps that diverged (0 for MAMS); and `mean_energy_error`, the mean `ΔE` over the
-same steps as `energy_var`. For MAMS a step is a transition and `ΔE` that of its proposal.
+`ΔE² / d` over the steps at the full step size, those that were not halved, did not diverge and
+have a finite energy error; `divergent`, the fraction of steps that diverged (0 for MAMS);
+`halved`, the fraction of steps that were halved and did not diverge (0 for MAMS and without
+halving); and `mean_energy_error`, the mean `ΔE` over the same steps as `energy_var`. For MAMS
+a step is a transition and `ΔE` that of its proposal.
 
 At stationarity the mean energy error of MCLMC is the divergence from the target that the
 velocity refresh removes per step, and it is not negative; with `max_step_halvings > 0` the
 step map depends on the state and the mean energy error loses that meaning (see
 [Stiff modes in MCLMC](@ref)).
 """
-function energy_statistics(trace, d)
-    errors = vec(Array(trace.energy_error))
-    diverged = haskey(trace, :diverged) ? vec(Array(trace.diverged)) : falses(length(errors))
-    return pooled_energy(errors, diverged, d)
-end
+energy_statistics(trace, d) = pooled_energy(step_flags(trace)..., d)
 
 function energy_statistics(traces::AbstractVector, d)
     isempty(traces) && throw(ArgumentError("there are no traces to take energy statistics of"))
-    errors = reduce(vcat, (vec(Array(trace.energy_error)) for trace in traces))
-    diverged = reduce(
-        vcat,
-        (
-            haskey(trace, :diverged) ? vec(Array(trace.diverged)) :
-                falses(length(trace.energy_error)) for trace in traces
-        )
-    )
-    return pooled_energy(errors, diverged, d)
+    flags = map(step_flags, traces)
+    return pooled_energy((reduce(vcat, getindex.(flags, i)) for i in 1:3)..., d)
 end
 
-function pooled_energy(errors, diverged, d)
-    usable = filter(isfinite, errors[.!diverged])
+# The energy errors of the steps of `trace`, and whether each diverged and whether each was
+# halved, as vectors.
+step_flags(trace) = (
+    vec(Array(trace.energy_error)),
+    haskey(trace, :diverged) ? vec(Array(trace.diverged)) : falses(length(trace.energy_error)),
+    vec(halved_steps(trace)),
+)
+
+# Whether each step of `trace` was halved; none for a trace without halvings.
+halved_steps(trace) = haskey(trace, :step_halvings) ? Array(trace.step_halvings) .> 0 :
+    falses(size(trace.energy_error))
+
+function pooled_energy(errors, diverged, halved, d)
+    usable = filter(isfinite, errors[.!(diverged .| halved)])
     T = float(eltype(errors))
     energy_var = isempty(usable) ? T(NaN) : mean_of(abs2.(usable)) / d
     mean_energy_error = isempty(usable) ? T(NaN) : mean_of(usable)
-    return (; energy_var, divergent = T(mean_of(diverged)), mean_energy_error)
+    return (;
+        energy_var, divergent = T(mean_of(diverged)), halved = T(mean_of(halved .& .!diverged)),
+        mean_energy_error,
+    )
 end
 
 """
-    check_energy(trace, d; target=2.6e-4, factor=4, max_divergent=0.01)
+    check_energy(trace, d; target=2.6e-4, factor=4, max_divergent=0.01, max_halved=0.01)
 
 The [`energy_statistics`](@ref) of `trace` (or a vector of traces), after checking them:
-throws if more than a fraction `max_divergent` of the steps diverged, or if the energy error
-variance per dimension exceeds `factor` times `target`. Between blocks of sampling, it stops a
-run whose step size has become too large for where the chains are, instead of letting it
-continue with biased draws; [`KineticSamplers.warmup`](@ref) applies it at the end of an MCLMC
-warmup.
+throws if more than a fraction `max_divergent` of the steps diverged, if more than a fraction
+`max_halved` were halved, or if the energy error variance per dimension exceeds `factor` times
+`target`. Between blocks of sampling, it stops a run whose step size has become too large for
+where the chains are, instead of letting it continue with biased draws;
+[`KineticSamplers.warmup`](@ref) applies it at the end of an MCLMC warmup.
 
 Where the variance follows `h⁶`, `factor = 4` is a step size about 26% above the one that
 reaches the target, beyond the scatter of a block of a few hundred steps. A diverged step keeps
-its position, so at `max_divergent = 0.01` the chains stall at one step in a hundred.
+its position, so at `max_divergent = 0.01` the chains stall at one step in a hundred. A halved
+step had an energy error above `max_error √d` at the full step size, far above the target, so
+halving that is more than occasional says the step size is too large.
 """
-function check_energy(trace, d; target = 2.6e-4, factor = 4, max_divergent = 0.01)
+function check_energy(
+        trace, d; target = 2.6e-4, factor = 4, max_divergent = 0.01, max_halved = 0.01
+    )
     statistics = energy_statistics(trace, d)
-    (; energy_var, divergent) = statistics
+    (; energy_var, divergent, halved) = statistics
     divergent <= max_divergent || error(
         "a fraction $divergent of the steps diverged, above max_divergent = $max_divergent"
+    )
+    halved <= max_halved || error(
+        "a fraction $halved of the steps were halved, above max_halved = $max_halved: the " *
+            "step size is too large where the chains are"
     )
     energy_var <= factor * target || error(
         "the energy error variance per dimension is $energy_var, above factor × target = " *
@@ -477,7 +496,8 @@ function check_energy(trace, d; target = 2.6e-4, factor = 4, max_divergent = 0.0
 end
 
 block_energy(alg::Union{MCLMC, MAMS}, trace, d) = energy_statistics(trace, d)
-block_energy(alg, trace, d) = (; energy_var = NaN, divergent = NaN, mean_energy_error = NaN)
+block_energy(alg, trace, d) =
+    (; energy_var = NaN, divergent = NaN, halved = NaN, mean_energy_error = NaN)
 
 mean_of(x) = sum(x) / length(x)
 
@@ -614,12 +634,12 @@ mutable struct PooledState{G, A, L, S, M, T}
     curvature::Union{NamedTuple, Nothing}
     history::NamedTuple{
         (
-            :step_size, :error, :energy_var, :divergent, :mean_energy_error, :logp,
+            :step_size, :error, :energy_var, :divergent, :halved, :mean_energy_error, :logp,
             :gradients, :burn_in, :record, :refit, :restarted,
         ),
         Tuple{
-            Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{Int},
-            Vector{Bool}, Vector{Bool}, Vector{Bool}, Vector{Int},
+            Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{T},
+            Vector{Int}, Vector{Bool}, Vector{Bool}, Vector{Bool}, Vector{Int},
         },
     }
 end
@@ -659,7 +679,7 @@ function init(
         sqrt(T(d)), true, 0, T(something(adapt.record_length, sqrt(T(d)))), zero(T),
         firstindex(adapt.refits), nothing, true, T[], nothing,
         (;
-            step_size = T[], error = T[], energy_var = T[], divergent = T[],
+            step_size = T[], error = T[], energy_var = T[], divergent = T[], halved = T[],
             mean_energy_error = T[], logp = T[], gradients = Int[], burn_in = Bool[],
             record = Bool[], refit = Bool[], restarted = Int[],
         )
@@ -862,6 +882,7 @@ function observe_block!(
     push!(pstate.history.error, error)
     push!(pstate.history.energy_var, energy.energy_var)
     push!(pstate.history.divergent, energy.divergent)
+    push!(pstate.history.halved, energy.halved)
     push!(pstate.history.mean_energy_error, energy.mean_energy_error)
     push!(pstate.history.logp, logp)
     push!(pstate.history.gradients, pstate.gradients)
@@ -1204,4 +1225,6 @@ end
 host_energy(trace) = (;
     energy_error = Array(trace.energy_error),
     diverged = haskey(trace, :diverged) ? Array(trace.diverged) : falses(size(trace.energy_error)),
+    step_halvings = haskey(trace, :step_halvings) ? Array(trace.step_halvings) :
+        zeros(Int, size(trace.energy_error)),
 )

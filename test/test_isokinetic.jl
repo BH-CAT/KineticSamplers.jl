@@ -54,7 +54,7 @@ end
         @test MCLMC(; integrator = :leapfrog).integrator === :leapfrog
         @test MCLMC().divergence_threshold == 0.25
         @test_throws "divergence_threshold must be positive" MCLMC(; divergence_threshold = 0)
-        @test MCLMC().max_error == 0.25 && MCLMC().max_step_halvings == 0
+        @test MCLMC().max_error == 0.25 && MCLMC().max_step_halvings == 3
         @test MCLMC(; divergence_threshold = 0.5).max_error == 0.5
         @test MCLMC(; max_error = 0.1f0).max_error isa Float64
         @test_throws "max_error must be positive and at most divergence_threshold" MCLMC(;
@@ -301,8 +301,9 @@ end
         @test new_state.θ ≈ moved.θ rtol = 1.0e-12
         @test info.energy_error ≈ energy_error(2^k) rtol = 1.0e-10
         @test abs(energy_error(2^(k - 1))) > 0.01 * sqrt(d)
-        plain, plain_info =
-            KineticSamplers.step(Xoshiro(8), MCLMC(; max_error = 0.01), ℓ, params, state)
+        plain, plain_info = KineticSamplers.step(
+            Xoshiro(8), MCLMC(; max_error = 0.01, max_step_halvings = 0), ℓ, params, state
+        )
         @test plain_info.step_halvings == 0 &&
             plain_info.num_grads == KineticSamplers.gradients_per_step(alg)
         @test plain_info.energy_error ≈ energy_error(1) rtol = 1.0e-10

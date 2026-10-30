@@ -149,8 +149,9 @@ number of columns at every refit, with unit eigenvalues in the unused ones.
 
 For MCLMC the default rule is [`EnergyNewton`](@ref). With ``\xi`` the mean of
 ``\min(\Delta E^2/d,\ 100\,\mathrm{target})`` over the steps of the block's chains that are not
-stuck, where a step that diverged counts as ``100\,\mathrm{target}``, it moves the log step size
-by
+stuck, where a step that diverged counts as ``100\,\mathrm{target}`` and a step that was halved
+(see [`MCLMC`](@ref)) as ``\min(100\,\mathrm{target},\ \texttt{max\_error}^2)``, it moves the
+log step size by
 
 ```math
 \log h \leftarrow \log h - \mathrm{clamp}\!\left(\frac{\log \xi - \log \mathrm{target}}{6},
@@ -162,7 +163,10 @@ error is small, so this is the step that reaches the target, and it does so in a
 any start. Counting the divergent steps keeps ``\xi`` from coming only from the steps that did
 not diverge, which in a block where many diverge can be small: a fraction ``f`` of divergent
 steps makes ``\xi \ge 100 f\,\mathrm{target}``, so the step size shrinks by more the more steps
-diverge, by about 1.9 at half of them. A block with a divergence also shrinks the step size by
+diverge, by about 1.9 at half of them. A halved step had ``\Delta E^2/d`` above
+``\texttt{max\_error}^2`` at the full step size; the error it reaches after halving would hide
+that, and the rule would raise the step size while halving redid more and more steps at 2 to 8
+times their gradients. A block with a divergence also shrinks the step size by
 at least 1.25 for the next block, but does not cap it afterwards, and a block in which every
 step diverged, so that no chain moved, shrinks it by 4: a chain started far out whose every step
 diverges reaches a step size at which it moves in a few blocks. The limit on each step's
@@ -183,10 +187,11 @@ update per block it moves the log step size so far per update that the step size
 ## Monitoring the energy error
 
 [`energy_statistics`](@ref) gives, for the trace of one or more blocks, the energy error
-variance per dimension, the fraction of divergent steps and the mean energy error, pooled over
-all chains. The warmup history holds them for every block. Between blocks of sampling,
-[`check_energy`](@ref) throws when the variance exceeds 4 times the target or more than 1% of
-the steps diverge, so a run whose step size has become too large where the chains are stops
+variance per dimension over the steps taken at the full step size, the fractions of divergent
+and of halved steps and the mean energy error, pooled over all chains. The warmup history holds
+them for every block. Between blocks of sampling, [`check_energy`](@ref) throws when the
+variance exceeds 4 times the target or more than 1% of the steps diverge or are halved, so a
+run whose step size has become too large where the chains are stops
 instead of producing biased draws. An MCLMC [`KineticSamplers.warmup`](@ref) ends with this
 check at the adaptation's target, on the blocks of its last phase, which run at the adapted step
 size: the final phase if there is one, else the last window, or without a window the adaptation
@@ -199,8 +204,10 @@ check does not rule out a bias concentrated in a few directions: on a banana-sha
 with ``d = 500``, a step size that passed it biased the variances of the two curved
 coordinates by 20 to 50%. The curvature cap (below) limits the step size for this.
 
-The mean energy error is not negative at stationarity and measures the divergence the velocity
-refresh removes per step, but only with `max_step_halvings = 0`.
+Without step halving (`max_step_halvings = 0`; MCLMC halves up to 3 times by default), the mean
+energy error is not negative at stationarity and measures the divergence the velocity refresh
+removes per step. With halving the step map depends on the state, and the mean energy error
+loses that meaning.
 
 ## The curvature cap
 

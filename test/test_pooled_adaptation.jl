@@ -150,6 +150,25 @@ using OffsetArrays: OffsetArray
         @test isnan(last(KineticSamplers.update_block(
             start, adapt, alg, (; energy_error = fill(NaN, 10, 2), diverged = falses(10, 2)), dim
         )))
+        # A halved step counts as `min(winsor target, max_error²)` whatever its error after
+        # halving, and a step that was halved and diverged counts as diverged.
+        halvings = zeros(Int, 10, 2)
+        halvings[1:2] .= [1, 3]
+        halved_block(diverged) = (;
+            energy_error = fill(sqrt(target * dim), 10, 2), diverged, step_halvings = halvings,
+        )
+        @test last(
+            KineticSamplers.update_block(start, adapt, alg, halved_block(falses(10, 2)), dim)
+        ) ≈ log((18 + 200) / 20)
+        tight = MCLMC(; max_error = 0.01)
+        @test last(
+            KineticSamplers.update_block(start, adapt, tight, halved_block(falses(10, 2)), dim)
+        ) ≈ log((18 + 2 * 0.01^2 / target) / 20)
+        first_diverged = falses(10, 2)
+        first_diverged[1] = true
+        @test last(
+            KineticSamplers.update_block(start, adapt, tight, halved_block(first_diverged), dim)
+        ) ≈ log((18 + 100 + 0.01^2 / target) / 20)
         # A single large error counts at most `winsor` times the target.
         errors = zeros(10, 2)
         errors[1] = 1.0e3
@@ -339,7 +358,9 @@ using OffsetArrays: OffsetArray
                 "mass.min_draws = $(adapt.mass.min_draws), so the inverse mass is the initial one",
         ) (
             :warn, "the step size has no curvature cap: the adaptation stored no records",
-        ) KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, Θ; check = false)
+        ) KineticSamplers.warmup(
+            rngs(), adapt, MCLMC(; max_step_halvings = 0), ℓ, Θ; check = false
+        )
         @test !any(history.refit)
         @test isnothing(history.curvature)
     end
@@ -407,6 +428,20 @@ using OffsetArrays: OffsetArray
             (; trace.energy_error, diverged), dim; target
         )
         @test KineticSamplers.energy_statistics((; energy_error = errors), dim).divergent == 0
+        @test statistics.halved == 0
+        # Halved steps are counted apart and left out of the variance.
+        halvings = zeros(Int, 400, 4)
+        halvings[1:10] .= 1
+        halved_trace = (; trace..., step_halvings = halvings)
+        halved = KineticSamplers.energy_statistics(halved_trace, dim)
+        @test halved.halved == 10 / 1600
+        @test halved.energy_var ≈ mean(abs2, errors[11:end]) / dim
+        @test KineticSamplers.energy_statistics([halved_trace, trace], dim).halved == 10 / 3200
+        @test KineticSamplers.host_energy(halved_trace).step_halvings == halvings
+        halvings[1:40] .= 1
+        @test_throws "a fraction 0.025 of the steps were halved" KineticSamplers.check_energy(
+            halved_trace, dim; target
+        )
     end
 
     @testset "the window's trajectory length follows the autocorrelation time" begin
