@@ -4,3 +4,6 @@ KineticSamplers = "2fa3abcd-f354-4857-91b5-59f9e3d45319"
 
 [sources]
 KineticSamplers = {path = ".."}
+
+[compat]
+Documenter = "1.19.0"
