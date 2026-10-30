@@ -544,6 +544,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             ),
             ("MAMS, low rank", Walnuts.MAMS(), :low_rank),
             ("MAMS, thin = 2", Walnuts.MAMS(; thin = 2), :diagonal),
+            ("MAMS, separate steps", Walnuts.MAMS(; thin = 2, shared_steps = false), :diagonal),
             ("WALNUTS", WALNUTS(; max_depth = 5), :walnuts),
         ]
         d, K, n = 6, 3, 30
@@ -556,14 +557,38 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             Walnuts.IsokineticParameters(0.4, 1.5, inv_mass)
         chains = Walnuts.init_chains(alg, ℓ, randn(Xoshiro(1), d, K); rngs = Xoshiro.(1:K))
         bounds = Walnuts.draws_per_step(alg)
+        shared = alg isa Walnuts.MAMS && alg.shared_steps
         source(k) = ScriptedDraws(
             randn(Xoshiro(20k), d, n * bounds[1]), rand(Xoshiro(30k), Bool, n * bounds[2] + 1),
             rand(Xoshiro(40k), n * bounds[3] + 1)
         )
-        expected = map(1:K) do k
-            draws = source(k)
-            state, trace = Walnuts.run(draws, alg, ℓ, params, Walnuts.chain(chains, k), n)
-            (; state, trace, draws.used)
+        expected = if shared
+            sources = [source(k) for k in 1:K]
+            states = [Walnuts.chain(chains, k) for k in 1:K]
+            steps = map(1:n) do i
+                uniforms = Walnuts.shared_uniforms(sources[1], Float64, alg.thin)
+                map(1:K) do k
+                    states[k], info = Walnuts.step(
+                        Walnuts.SharedSteps(sources[k], uniforms), alg, ℓ, params, states[k]
+                    )
+                    (; θ = states[k].θ, states[k].logp, info.num_steps, info.accepted)
+                end
+            end
+            map(1:K) do k
+                trace = (;
+                    positions = reduce(hcat, (steps[i][k].θ for i in 1:n)),
+                    logp = [steps[i][k].logp for i in 1:n],
+                    num_steps = [steps[i][k].num_steps for i in 1:n],
+                    accepted = [steps[i][k].accepted for i in 1:n],
+                )
+                (; state = states[k], trace, sources[k].used)
+            end
+        else
+            map(1:K) do k
+                draws = source(k)
+                state, trace = Walnuts.run(draws, alg, ℓ, params, Walnuts.chain(chains, k), n)
+                (; state, trace, draws.used)
+            end
         end
 
         sample(rngs, params, chains) = Walnuts.run(rngs, alg, ℓ, params, chains, n)
@@ -586,7 +611,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         end
         if alg isa Walnuts.MAMS
             num_steps = reduce(hcat, (expected[k].trace.num_steps for k in 1:K))
-            @test any(row -> !allequal(row), eachrow(num_steps))
+            # Equal numbers of steps let the batched loop end every pass for all chains at once.
+            @test all(allequal, eachrow(num_steps)) == shared
         end
         if alg isa Walnuts.MCLMC && alg.max_step_halvings > 0
             halvings = reduce(hcat, (expected[k].trace.step_halvings for k in 1:K))

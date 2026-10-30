@@ -1,5 +1,5 @@
 """
-    MAMS(; integrator=:mclachlan, thin=1)
+    MAMS(; integrator=:mclachlan, thin=1, shared_steps=true)
 
 The Metropolis-adjusted microcanonical sampler (Robnik, Cohn-Gordon and Seljak 2025). Each
 transition draws a velocity uniformly on the unit sphere, takes `n` steps of isokinetic
@@ -15,18 +15,29 @@ kinetic term of the isokinetic dynamics.
 With `thin = K`, each [`Walnuts.step`](@ref) is a block of `K` transitions, so
 [`Walnuts.run`](@ref) keeps every `K`-th state and an [`IsokineticAdaptation`](@ref) updates
 once per block.
+
+With `shared_steps`, [`Chains`](@ref) share each transition's number of steps: the first
+chain's generator draws them at the start of each step, before its own draws, and every chain
+uses them (see [`SharedSteps`](@ref)). The number is drawn independently of the states from
+the same distribution as without sharing, so each chain on its own is a MAMS chain;
+the chains are independent given the shared numbers. Every chain then takes the same number of
+integrator steps, so chains stepped together in one batched program finish their transitions
+together, where with separate numbers each pass runs until the longest transition of any chain
+ends. A single chain draws its own numbers either way.
 """
 struct MAMS
     integrator::Symbol
     thin::Int
-    function MAMS(integrator, thin)
+    shared_steps::Bool
+    function MAMS(integrator, thin, shared_steps)
         check_integrator(integrator)
         thin >= 1 || throw(ArgumentError("thin must be at least 1, got $thin"))
-        return new(integrator, thin)
+        return new(integrator, thin, shared_steps)
     end
 end
 
-MAMS(; integrator = :mclachlan, thin = 1) = MAMS(integrator, thin)
+MAMS(; integrator = :mclachlan, thin = 1, shared_steps = true) =
+    MAMS(integrator, thin, shared_steps)
 
 """
     MCLMC(; integrator=:mclachlan, divergence_threshold=0.25, max_error=divergence_threshold,
@@ -300,7 +311,7 @@ may_advance(::MAMS) = true
 # The first transition from `state` started, and the sums of the transitions' info. `g_state`
 # is the whitened gradient of `state` and `g` that of `proposal`.
 function start_step(rng, alg::MAMS, ℓ, params, state, carry)
-    proposal, n = start_transition(rng, alg, params, state)
+    proposal, n = start_transition(rng, alg, params, state, true, 1)
     g_state = whitened(params.inverse_mass, state.grad)
     T = typeof(state.logp)
     return (;
@@ -327,7 +338,7 @@ function advance_step(rng, alg::MAMS, ℓ, params, m)
     g_state = select(ends & info.accepted, g, m.g_state)
     transitions = ifelse(ends, m.transitions + 1, m.transitions)
     starts = ends & (transitions < alg.thin)
-    start, n = start_transition(rng, alg, params, state, starts)
+    start, n = start_transition(rng, alg, params, state, starts, transitions + 1)
     return (;
         state, g_state, proposal = select_state(starts, start, proposal),
         g = select(starts, g_state, g), n = ifelse(starts, n, m.n), i = ifelse(starts, 0, i),
@@ -348,16 +359,21 @@ function finish_step(rng, alg::MAMS, params, state, carry, m)
     return m.state, info, carry
 end
 
-# The start of a proposal from `state`, a copy with a new velocity, and its number of
-# integrator steps, drawn where `take` holds.
-function start_transition(rng, alg::MAMS, params, state, take = true)
+# The start of the `j`-th proposal of a step from `state`, a copy with a new velocity, and its
+# number of integrator steps, drawn where `take` holds.
+function start_transition(rng, alg::MAMS, params, state, take, j)
     h, inv_mass = params.step_size, params.inverse_mass
     check_axes(state, inv_mass)
     T = typeof(state.logp)
     u0 = unit_vector(draw_momentum(rng, state.θ, take))
-    scale = num_steps_scale(params.trajectory_length / h)
-    n = max(unsafe_trunc(Int, ceil(draw_uniform(rng, T, take) * scale)), 1)
+    n = transition_steps(rng, alg, params, T, take, j)
     return IsokineticState(copy(state.θ), u0, copy(state.logp), copy(state.grad)), n
+end
+
+function transition_steps(rng, alg::MAMS, params, T, take, j)
+    mean_steps = params.trajectory_length / params.step_size
+    scale = num_steps_scale(mean_steps)
+    return max(unsafe_trunc(Int, ceil(step_count_uniform(rng, T, take, j) * scale)), 1)
 end
 
 # The accept/reject of `proposal`, reached from `state` in `n` integrator steps that changed

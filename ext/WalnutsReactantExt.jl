@@ -70,13 +70,14 @@ function Walnuts.step_chains(
     d = size(state.θ, 1)
     num_normals, num_directions, num_uniforms = Walnuts.draws_per_step(alg)
     T = Reactant.unwrapped_eltype(state.θ)
+    steps = shared_steps(rngs, alg, T)
     normals = [randn(rng, T, d, num_normals) for rng in rngs]
     directions = [rand(rng, UInt32, max(num_directions, 1)) .>= 0x80000000 for rng in rngs]
     uniforms = [rand(rng, T, max(num_uniforms, 1)) for rng in rngs]
     used = fill!(similar(state.θ, Int, (3, length(rngs))), 0)
     draws = (;
         normals = stack_traced(normals), directions = stack_traced(directions),
-        uniforms = stack_traced(uniforms), used,
+        uniforms = stack_traced(uniforms), used, steps...,
     )
     next_state, info, next_carry, _ = step_scripted(draws, alg, ℓ, params, state, carry)
     return next_state, info, next_carry
@@ -86,9 +87,11 @@ function Walnuts.step_chains(
         sources::AbstractVector{<:Walnuts.ScriptedDraws{<:TracedRArray}}, alg, ℓ, params, state,
         carry
     )
+    steps = shared_steps(sources, alg, Reactant.unwrapped_eltype(state.θ))
     draws = NamedTuple{DRAW_FIELDS}(
         map(name -> stack_traced([getfield(source, name) for source in sources]), DRAW_FIELDS)
     )
+    draws = merge(draws, steps)
     state, info, carry, used = step_scripted(draws, alg, ℓ, params, state, carry)
     for (k, source) in enumerate(sources)
         copyto!(source.used, used[:, k])
@@ -97,6 +100,36 @@ function Walnuts.step_chains(
 end
 
 const DRAW_FIELDS = (:normals, :directions, :uniforms, :used)
+
+# The shared numbers of steps of a step's transitions (see `Walnuts.step_sources`), as a field
+# `steps` holding them for each chain, drawn from the first chain's source; empty without them.
+shared_steps(sources, alg, T) = (;)
+
+function shared_steps(sources, alg::Walnuts.MAMS, T)
+    alg.shared_steps || return (;)
+    uniforms = shared_uniforms(first(sources), T, alg.thin)
+    return (; steps = stack_traced([uniforms for _ in sources]))
+end
+
+shared_uniforms(rng::ReactantRNG, T, n) = rand(rng, T, n)
+
+function shared_uniforms(source::Walnuts.ScriptedDraws, T, n)
+    uniforms = similar(source.uniforms, T, n)
+    for j in 1:n
+        @allowscalar uniforms[j] = Walnuts.draw_uniform(source, TracedRNumber{T})
+    end
+    return uniforms
+end
+
+# A chain's source of draws from its fields of the stacked draws.
+function chain_source(fields)
+    source = Walnuts.ScriptedDraws(fields.normals, fields.directions, fields.uniforms, fields.used)
+    haskey(fields, :steps) && return Walnuts.SharedSteps(source, fields.steps)
+    return source
+end
+
+draws_used(source::Walnuts.ScriptedDraws) = source.used
+draws_used(source::Walnuts.SharedSteps) = draws_used(source.source)
 
 # One step of each chain, chain `k` reading its draws from the last dimension of the fields
 # of `draws`, which are those of a `ScriptedDraws`. Returns the state, info and carry, and the
@@ -107,11 +140,11 @@ step_scripted(draws, alg, ℓ, params, state, carry) =
 function step_each_chain(draws, alg, ℓ, params, state, carry)
     # The names here differ from the enclosing function's locals, which the closure would
     # otherwise capture: `Ops.batch` would find the traced values assigned to them.
-    step_chain(shared, fields, start, start_carry) = let source = Walnuts.ScriptedDraws(fields...)
+    step_chain(shared, fields, start, start_carry) = let source = chain_source(fields)
         next, chain_info, next_carry = Walnuts.carried_step(
             source, alg, ℓ, shared, start, start_carry
         )
-        (next, map(to_traced, chain_info), next_carry, source.used)
+        (next, map(to_traced, chain_info), next_carry, draws_used(source))
     end
     return batch_chains(step_chain, size(state.θ, 2), params, draws, state, carry)
 end
@@ -121,14 +154,14 @@ end
 # until none is advancing, in which a chain that has stopped keeps its step in progress.
 function step_scripted(draws, alg::Walnuts.StepMachine, ℓ, params, state, carry)
     K = size(state.θ, 2)
-    start_chain(shared, fields, from, from_carry) = let source = Walnuts.ScriptedDraws(fields...)
-        (Walnuts.start_step(source, alg, ℓ, shared, from, from_carry), source.used)
+    start_chain(shared, fields, from, from_carry) = let source = chain_source(fields)
+        (Walnuts.start_step(source, alg, ℓ, shared, from, from_carry), draws_used(source))
     end
     m, used = batch_chains(start_chain, K, params, draws, state, carry)
     if Walnuts.may_advance(alg)
         advancing_chain(shared, step) = Walnuts.advancing(alg, step)
-        advance_chain(shared, fields, step) = let source = Walnuts.ScriptedDraws(fields...)
-            (Walnuts.advance_step(source, alg, ℓ, shared, step), source.used)
+        advance_chain(shared, fields, step) = let source = chain_source(fields)
+            (Walnuts.advance_step(source, alg, ℓ, shared, step), draws_used(source))
         end
         running = batch_chains(advancing_chain, K, params, m)
         @trace track_numbers = false while any(running)
@@ -138,11 +171,11 @@ function step_scripted(draws, alg::Walnuts.StepMachine, ℓ, params, state, carr
         end
     end
     finish_chain(shared, fields, from, from_carry, step) =
-        let source = Walnuts.ScriptedDraws(fields...)
+        let source = chain_source(fields)
             next, chain_info, next_carry = Walnuts.finish_step(
                 source, alg, shared, from, from_carry, step
             )
-            (next, map(to_traced, chain_info), next_carry, source.used)
+            (next, map(to_traced, chain_info), next_carry, draws_used(source))
         end
     draws = merge(draws, (; used))
     return batch_chains(finish_chain, K, params, draws, state, carry, m)

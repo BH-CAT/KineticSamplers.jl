@@ -121,3 +121,14 @@ coordinates at every step. The trajectory length is `trajectory_factor` ``h \tau
 integrated autocorrelation time in steps (see [`autocorrelation_times`](@ref)). The positions
 are recorded at every step because thinning puts a floor under the estimated ``\tau``. At a
 thinning of 50 steps, a ``\tau`` of a few thinned draws cannot be told apart from a shorter one.
+
+## MAMS chains
+
+[`MAMS`](@ref) with `shared_steps = true` (the default) gives all chains the same number of
+integrator steps in each transition, drawn from the first chain's generator. Each chain on its
+own is the same Markov chain as with its own numbers of steps, since the number is drawn
+independently of the states from the same distribution, and the chains are independent given
+the shared numbers. Chains stepped together in one batched program then finish each
+transition together, where with separate numbers every pass of the batched loop runs until the
+longest transition of any chain ends: with numbers uniform on ``(0, 2\bar n]``, about 62% of
+the gradients of 4 chains and 50% of many chains do useful work.

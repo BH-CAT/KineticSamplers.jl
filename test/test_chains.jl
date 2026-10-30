@@ -5,7 +5,7 @@
     Θ = randn(Xoshiro(1), d, K)
     samplers = [
         ("WALNUTS", WALNUTS(), WalnutsParameters(0.5, ones(d))),
-        ("MAMS", MAMS(; thin = 2), IsokineticParameters(0.4, 1.5, ones(d))),
+        ("MAMS", MAMS(; thin = 2, shared_steps = false), IsokineticParameters(0.4, 1.5, ones(d))),
         ("MCLMC", MCLMC(), IsokineticParameters(0.4, 1.5, ones(d))),
     ]
 
@@ -30,6 +30,28 @@
         @test_throws DimensionMismatch Walnuts.run(
             [Xoshiro(1)], alg, ℓ, params, chains, n
         )
+    end
+
+    @testset "MAMS chains share their numbers of steps" begin
+        alg = MAMS(; thin = 2)
+        params = IsokineticParameters(0.4, 1.5, ones(d))
+        chains = Walnuts.init_chains(alg, ℓ, Θ; rngs = [Xoshiro(k) for k in 1:K])
+        new_chains, trace = Walnuts.run([Xoshiro(10 + k) for k in 1:K], alg, ℓ, params, chains, n)
+        @test all(allequal, eachrow(trace.num_steps))
+        @test !allequal(trace.num_steps[:, 1])
+        rngs = [Xoshiro(10 + k) for k in 1:K]
+        states = [Walnuts.chain(chains, k) for k in 1:K]
+        for i in 1:n
+            uniforms = Walnuts.shared_uniforms(rngs[1], Float64, alg.thin)
+            for k in 1:K
+                states[k], info = Walnuts.step(
+                    Walnuts.SharedSteps(rngs[k], uniforms), alg, ℓ, params, states[k]
+                )
+                @test trace.positions[:, i, k] == states[k].θ
+                @test trace.num_steps[i, k] == info.num_steps
+            end
+        end
+        @test all(Walnuts.chain(new_chains, k).θ == states[k].θ for k in 1:K)
     end
 
     @testset "draws per step bound a step's draws: $name" for (name, alg) in [

@@ -118,3 +118,39 @@ function masked_uniform(source::ScriptedDraws, ::Type{T}, take) where {T}
     k = masked_index!(source, 3, length(source.uniforms), take)
     return convert(T, @allowscalar source.uniforms[firstindex(source.uniforms) + k - 1])
 end
+
+"""
+    SharedSteps(source, uniforms)
+
+A source of a chain's draws for one [`MAMS`](@ref) step whose numbers of integrator steps come
+from `uniforms`, which several chains share: the `j`-th transition of the step draws its
+number of steps from `uniforms[j]` (see [`step_count_uniform`](@ref)) and every other value
+from `source`.
+"""
+struct SharedSteps{S, U <: AbstractVector}
+    source::S
+    uniforms::U
+end
+
+draw_momentum(s::SharedSteps, θ) = draw_momentum(s.source, θ)
+masked_momentum(s::SharedSteps, θ, take) = masked_momentum(s.source, θ, take)
+draw_direction(s::SharedSteps) = draw_direction(s.source)
+draw_uniform(s::SharedSteps, ::Type{T}) where {T} = draw_uniform(s.source, T)
+masked_uniform(s::SharedSteps, ::Type{T}, take) where {T} = masked_uniform(s.source, T, take)
+
+"""
+    step_count_uniform(source, T, take, j)
+
+The uniform draw of type `T` that sets the number of integrator steps of the `j`-th transition
+of a [`MAMS`](@ref) step, taken only where `take` holds (see [`draw_uniform`](@ref)): from
+`source`, or the shared `uniforms[j]` of a [`SharedSteps`](@ref).
+"""
+step_count_uniform(source, ::Type{T}, take, j) where {T} = draw_uniform(source, T, take)
+
+step_count_uniform(s::SharedSteps, ::Type{T}, take::Bool, j) where {T} =
+    take ? shared_uniform(s, T, j) : zero(T)
+step_count_uniform(s::SharedSteps, ::Type{T}, take, j) where {T} =
+    shared_uniform(s, T, min(j, length(s.uniforms)))
+
+shared_uniform(s::SharedSteps, ::Type{T}, j) where {T} =
+    convert(T, @allowscalar s.uniforms[firstindex(s.uniforms) + j - 1])

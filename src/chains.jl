@@ -67,11 +67,29 @@ draws_per_step(alg::WALNUTS) = (1, alg.max_depth, 2^(alg.max_depth + 1) + alg.ma
 
 # One step of each chain, with the stacked carry of each (see `Carried`).
 function step_chains(rngs, alg, ℓ, params, state, carry)
-    steps = map(eachindex(rngs), axes(state.θ, 2)) do i, k
-        carried_step(rngs[i], alg, ℓ, params, unstack_chain(state, k), unstack_chain(carry, k))
+    sources = step_sources(rngs, alg, eltype(state.logp))
+    steps = map(eachindex(sources), axes(state.θ, 2)) do i, k
+        carried_step(sources[i], alg, ℓ, params, unstack_chain(state, k), unstack_chain(carry, k))
     end
     return ntuple(j -> stack_chains(getindex.(steps, j)), 3)
 end
+
+"""
+    step_sources(rngs, alg, T)
+
+The sources of the chains' draws for one step: `rngs`, or for [`MAMS`](@ref) with
+`shared_steps` each wrapped as a [`SharedSteps`](@ref) with `alg.thin` uniform draws of type
+`T` from the first generator.
+"""
+step_sources(rngs, alg, T) = rngs
+
+function step_sources(rngs, alg::MAMS, ::Type{T}) where {T}
+    alg.shared_steps || return rngs
+    uniforms = shared_uniforms(rngs[firstindex(rngs)], T, alg.thin)
+    return map(rng -> SharedSteps(rng, uniforms), rngs)
+end
+
+shared_uniforms(source, ::Type{T}, n) where {T} = T[draw_uniform(source, T) for _ in 1:n]
 
 """
     Walnuts.run(rngs, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, chains::Chains, n)
