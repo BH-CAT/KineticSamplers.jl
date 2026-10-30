@@ -67,9 +67,11 @@ The records are kept as [`HistoryMassAdaptation`](@ref) `mass` (by default with
 `max_rank = 100` and `max_wide = 80`) keeps its draws, with each record counted as one draw
 for the window and the stride and as `K` draws for `min_draws`, `max_fit_draws` and `capacity`,
 so a record's draws are kept or dropped together. A fit uses evenly spaced records, at most
-`max_fit_draws ÷ K`, by the estimate of `mass` (its `stiff` directions included), and its
-inverse mass has the same number of columns at every fit. The schedule settings of `mass`
-are not used, and `mass.num_warmup` must equal `num_warmup`, which `mass.stiff.from` refers to.
+`max_fit_draws ÷ K`, by the estimate of `mass` (its `stiff` directions included, which
+without `hvp` take the Hessian-vector product of the target; see [`Walnuts.warmup`](@ref)),
+and its inverse mass has the same number of columns at every fit. The schedule settings of
+`mass` are not used, and `mass.num_warmup` must equal `num_warmup`, which `mass.stiff.from`
+refers to.
 
 The trajectory length is `trajectory_steps` times the step size for MAMS, and `√d` for MCLMC
 during adaptation. For MAMS and MCLMC, `window_iterations` windows of `window` gradients per
@@ -513,14 +515,14 @@ end
 
 """
     fit_pooled(store::PooledMassStore, ha::HistoryMassAdaptation, previous, gradients,
-               previous_stiff)
+               previous_stiff; stiff=ha.stiff)
 
-The [`LowRankInverseMass`](@ref) and stiff summary fit from the evenly spaced records of `store`
-(see [`PooledAdaptation`](@ref)) at `gradients` gradients per chain, or `nothing` while it holds
-fewer than `ha.min_draws` draws.
+The [`LowRankInverseMass`](@ref) and summary of the `stiff` directions fit from the evenly
+spaced records of `store` (see [`PooledAdaptation`](@ref)) at `gradients` gradients per chain,
+or `nothing` while it holds fewer than `ha.min_draws` draws.
 """
 function fit_pooled(store::PooledMassStore, ha::HistoryMassAdaptation, previous, gradients,
-        previous_stiff)
+        previous_stiff; stiff = ha.stiff)
     held = length(store.records)
     held == 0 && return nothing
     K = size(first(store.positions), 2)
@@ -530,7 +532,7 @@ function fit_pooled(store::PooledMassStore, ha::HistoryMassAdaptation, previous,
     grads = reduce(hcat, store.grads[selected])
     n = size(draws, 2)
     columns = [1:n; fill(1, estimate_columns(ha) - n)]
-    return fit_low_rank(ha, draws, grads, columns, n, previous, gradients, previous_stiff)
+    return fit_low_rank(ha, draws, grads, columns, n, previous, gradients, previous_stiff; stiff)
 end
 
 """
@@ -721,15 +723,17 @@ trace_chains(trace, columns) = map(
 )
 
 """
-    observe_block!(pstate::PooledState, adapt::PooledAdaptation, from, chains::Chains, trace)
+    observe_block!(pstate::PooledState, adapt::PooledAdaptation, from, chains::Chains, trace;
+                   stiff=adapt.mass.stiff)
 
 Updates `pstate` with a block's `trace` and the `chains` it ended at, from the chains'
-positions `from` (on the host) at its start (see [`PooledAdaptation`](@ref)). Returns the
-positions (on the host) at which the chains must restart with fresh velocities, after a refit
-or when a chain is stuck, and `nothing` otherwise.
+positions `from` (on the host) at its start (see [`PooledAdaptation`](@ref)), refitting with
+the `stiff` directions. Returns the positions (on the host) at which the chains must restart
+with fresh velocities, after a refit or when a chain is stuck, and `nothing` otherwise.
 """
 function observe_block!(
-        pstate::PooledState, adapt::PooledAdaptation, from, chains::Chains, trace
+        pstate::PooledState, adapt::PooledAdaptation, from, chains::Chains, trace;
+        stiff = adapt.mass.stiff
     )
     Θ = Array(chains.state.θ)
     d, K = size(Θ)
@@ -759,7 +763,7 @@ function observe_block!(
     refit = false
     if refit_due(pstate, adapt) && refit_spaced(pstate, adapt, alg)
         fit = fit_pooled(
-            pstate.store, adapt.mass, pstate.inverse_mass, pstate.gradients, pstate.stiff
+            pstate.store, adapt.mass, pstate.inverse_mass, pstate.gradients, pstate.stiff; stiff
         )
         last_refit = lastindex(adapt.refits)
         if !isnothing(fit)
@@ -944,18 +948,21 @@ final_length(adapt::PooledAdaptation, alg) =
     something(adapt.final, alg isa MAMS ? round(Int, 0.1 * adapt.num_warmup) : 0)
 
 """
-    Walnuts.warmup(rngs, adapt::PooledAdaptation, alg, ℓ, Θ; step_size=nothing,
-                   inverse_mass=nothing, run=Walnuts.run,
-                   start=(rngs, Θ) -> Walnuts.init_chains(alg, ℓ, Θ; rngs), device=identity,
-                   between_blocks=nothing, check=true)
+    Walnuts.warmup(rngs, adapt::PooledAdaptation, alg, target, Θ; step_size=nothing,
+                   inverse_mass=nothing, between_blocks=nothing, check=true)
 
 All phases of `adapt` for chains started at the columns of `Θ` (on the host), chain `k`
-drawing from `rngs[k]`. Each block is `run(rngs, alg, ℓ, params, chains, n)` with `n` the block
-length, chains (re)start as `start(rngs, device(Θ))`, and the parameters are passed as
-`device(params)`; for a compiled run, `run` and `start` are compiled functions and `device`
-moves arrays to the device. After each block, `between_blocks(chains, (; phase, block,
-gradients))`, if given, returns the chains to continue with; `phase` is `:adaptation`,
-`:window` or `:final`.
+drawing from `rngs[k]`, for the [`Walnuts.Target`](@ref) `target`, or a log density `ℓ` run as
+`Walnuts.Target(ℓ)` on the host. The chains start and restart with
+[`Walnuts.init_chains`](@ref), and each block of `n` steps is the
+[`Walnuts.run`](@ref)`(rngs, alg, target, params, chains, n)` of [`Chains`](@ref), so with
+Reactant the warmup compiles the chain constructor and the block run once and reuses them for
+every block. After each block, `between_blocks(chains, (; phase, block, gradients))`, if given,
+returns the chains to continue with; `phase` is `:adaptation`, `:window` or `:final`.
+
+[`StiffDirections`](@ref) of `adapt.mass` without `hvp` take the Hessian-vector product from
+`target` (see [`Walnuts.negative_hessian_products`](@ref)); an `hvp` passed to them is used
+instead.
 
 With `check`, the MCLMC warmup ends with [`check_energy`](@ref) at the adaptation's target on
 the blocks of its last phase: the final phase, or the last window, which run at the adapted
@@ -969,26 +976,27 @@ log density (see [`window_times`](@ref)) and the trajectory length it gave.
 """
 function warmup(
         rngs, adapt::PooledAdaptation, alg::Sampler, ℓ, Θ::AbstractMatrix;
-        step_size = nothing, inverse_mass = nothing, run = Walnuts.run,
-        start = (rngs, Θ) -> init_chains(alg, ℓ, Θ; rngs), device = identity,
-        between_blocks = nothing, check = true
+        step_size = nothing, inverse_mass = nothing, between_blocks = nothing, check = true
     )
+    target = as_target(ℓ)
+    rngs = backend_rngs(target.backend, rngs)
+    stiff = stiff_with_products(adapt.mass.stiff, target)
     pstate = init(adapt, alg, Θ; step_size, inverse_mass)
     d, K = size(Θ)
     n = block_length(adapt, alg)
     hook(chains, phase, block, gradients) = isnothing(between_blocks) ? chains :
         between_blocks(chains, (; phase, block, gradients))
     block_gradients(trace) = round(Int, sum(Array(trace.num_grads)) / K)
-    chains = start(rngs, device(Θ))
+    chains = init_chains(alg, target, Θ; rngs)
     block = 0
     # The energy errors of the blocks of the current phase.
     energies = []
     while pstate.gradients < adapt.num_warmup
         block += 1
         from = Array(chains.state.θ)
-        chains, trace = run(rngs, alg, ℓ, device(current_parameters(adapt, pstate)), chains, n)
-        restart = observe_block!(pstate, adapt, from, chains, trace)
-        isnothing(restart) || (chains = start(rngs, device(restart)))
+        chains, trace = run(rngs, alg, target, current_parameters(adapt, pstate), chains, n)
+        restart = observe_block!(pstate, adapt, from, chains, trace; stiff)
+        isnothing(restart) || (chains = init_chains(alg, target, restart; rngs))
         if last(pstate.history.refit)
             empty!(energies)
         else
@@ -997,10 +1005,10 @@ function warmup(
         chains = hook(chains, :adaptation, block, pstate.gradients)
     end
     history = pstate.history
-    target = block_target(adapt, alg)
+    goal = block_target(adapt, alg)
     if alg isa WALNUTS || adapt.window == 0
         warn_restarts(pstate.history)
-        alg isa MCLMC && check && check_energy(energies, d; target)
+        alg isa MCLMC && check && check_energy(energies, d; target = goal)
         return chains, parameters(adapt, pstate), history
     end
     h = adapted_step_size(pstate.step_size)
@@ -1015,7 +1023,7 @@ function warmup(
         gradients = 0
         while gradients < adapt.window
             block += 1
-            chains, trace = run(rngs, alg, ℓ, device(params), chains, n)
+            chains, trace = run(rngs, alg, target, params, chains, n)
             push!(positions, host_rows(trace.positions, rows))
             push!(projected, host_projections(trace.positions, stds, directions))
             push!(logps, Array(trace.logp))
@@ -1035,7 +1043,7 @@ function warmup(
         gradients = 0
         while gradients < final_length(adapt, alg)
             block += 1
-            chains, trace = run(rngs, alg, ℓ, device(current_parameters(adapt, pstate)), chains, n)
+            chains, trace = run(rngs, alg, target, current_parameters(adapt, pstate), chains, n)
             pstate.step_size, _ = update_block(pstate.step_size, adapt, alg, trace, d)
             push!(energies, host_energy(trace))
             gradients += block_gradients(trace)
@@ -1043,7 +1051,7 @@ function warmup(
         end
     end
     warn_restarts(pstate.history)
-    alg isa MCLMC && check && check_energy(energies, d; target)
+    alg isa MCLMC && check && check_energy(energies, d; target = goal)
     return chains, parameters(adapt, pstate),
         merge(history, (; trajectory_length = L, windows = Tuple(windows)))
 end

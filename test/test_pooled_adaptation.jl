@@ -1,4 +1,5 @@
 using Walnuts: MAMS, MCLMC
+using ADTypes: AutoForwardDiff, AutoReactant
 using OffsetArrays: OffsetArray
 
 @testset "pooled adaptation" begin
@@ -63,10 +64,9 @@ using OffsetArrays: OffsetArray
     @testset "refits restart the chains and keep the columns" begin
         alg = MCLMC()
         adapt = Walnuts.PooledAdaptation(6000; block = 10, window = 0)
-        starts = Ref(0)
-        start(rngs, Θ) = (starts[] += 1; Walnuts.init_chains(alg, ℓ, Θ; rngs))
-        _, _, history = Walnuts.warmup(rngs(), adapt, alg, ℓ, Θ; start)
-        @test starts[] == 1 + count(history.refit)
+        counting = FreezingTarget(Walnuts.Target(ℓ))
+        _, _, history = Walnuts.warmup(rngs(), adapt, alg, Walnuts.Target(counting), Θ)
+        @test length(counting.starts) == 1 + count(history.refit)
         @test !haskey(history, :trajectory_length)
 
         pstate = Walnuts.init(adapt, alg, Θ)
@@ -254,25 +254,10 @@ using OffsetArrays: OffsetArray
     @testset "a warmup restarts stuck chains and warns after the burn-in" begin
         alg = MCLMC()
         adapt = Walnuts.PooledAdaptation(4000; block = 10, window = 0)
-        # A run in which chain 2 keeps its state in the first `frozen` blocks.
-        function freezing_run(frozen)
-            blocks = Ref(0)
-            return function (rngs, alg, ℓ, params, chains, n)
-                blocks[] += 1
-                before = copy(chains.state)
-                chains, trace = Walnuts.run(rngs, alg, ℓ, params, chains, n)
-                if blocks[] <= frozen
-                    chains.state.θ[:, 2] = before.θ[:, 2]
-                    chains.state.grad[:, 2] = before.grad[:, 2]
-                    chains.state.logp[2] = before.logp[2]
-                end
-                return chains, trace
-            end
-        end
-        starts = Matrix{Float64}[]
-        start(rngs, Θ) = (push!(starts, copy(Θ)); Walnuts.init_chains(alg, ℓ, Θ; rngs))
+        freezing = FreezingTarget(Walnuts.Target(ℓ); frozen = 3)
+        starts = freezing.starts
         _, _, history = @test_logs Walnuts.warmup(
-            rngs(), adapt, alg, ℓ, Θ; run = freezing_run(3), start, check = false
+            rngs(), adapt, alg, Walnuts.Target(freezing), Θ; check = false
         )
         @test history.restarted[1:3] == [1, 1, 1]
         @test all(history.burn_in[1:3])
@@ -281,11 +266,12 @@ using OffsetArrays: OffsetArray
         @test length(starts) == 4 + count(history.refit)
 
         # Every block restarts chain 2, so no block stores a record.
-        adapt = Walnuts.PooledAdaptation(4000; block = 10, window = 0)
         _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
             :warn, r"restarts of stuck chains after the burn-in",
         ) Walnuts.warmup(
-            rngs(), adapt, alg, ℓ, Θ; run = freezing_run(typemax(Int)), check = false
+            rngs(), adapt, alg,
+            Walnuts.Target(FreezingTarget(Walnuts.Target(ℓ); frozen = typemax(Int))), Θ;
+            check = false
         )
         @test all(==(1), history.restarted)
         @test any(!, history.burn_in)
@@ -490,6 +476,97 @@ using OffsetArrays: OffsetArray
         positions = randn(Xoshiro(3), d, 5, K)
         @test Walnuts.host_projections(positions, stds, directions) ≈
             reshape(directions' * (reshape(positions, d, :) ./ stds), :, 5, K)
+    end
+
+    @testset "Hessian-vector products" begin
+        A = Matrix(Symmetric(ℓ.precision))
+        x, V = randn(Xoshiro(13), d), randn(Xoshiro(14), d, 3)
+        @test !Walnuts.has_hessian_vector_product(Quartic(A))
+        @test_throws "the log density has no Hessian-vector product" (
+            Walnuts.logdensity_and_hessian_vector_product(Quartic(A), x, V[:, 1])
+        )
+        @test_throws "pass `hvp` to StiffDirections" Walnuts.negative_hessian_products(
+            nothing, Walnuts.Target(Quartic(A))
+        )
+        # The fallback through the dense Hessian of a log density of order 2.
+        dense = Quartic(A; order = 2)
+        @test Walnuts.has_hessian_vector_product(dense)
+        @test Walnuts.has_hessian_vector_product(typeof(dense))
+        logp, Hv = Walnuts.logdensity_and_hessian_vector_product(dense, x, V[:, 1])
+        @test logp == LogDensityProblems.logdensity(dense, x)
+        @test Hv ≈ -(quartic_hessian(dense, x) * V[:, 1]) rtol = 1.0e-12
+        @test Walnuts.negative_hessian_products(nothing, Walnuts.Target(dense))(x, V) ≈
+            quartic_hessian(dense, x) * V rtol = 1.0e-12
+        # A log density's own product.
+        own = QuarticProducts(Quartic(A))
+        @test Walnuts.has_hessian_vector_product(own)
+        calls = QUARTIC_PRODUCTS[]
+        @test Walnuts.negative_hessian_products(nothing, Walnuts.Target(own))(x, V) ≈
+            quartic_hessian(dense, x) * V rtol = 1.0e-12
+        @test QUARTIC_PRODUCTS[] == calls + 3
+    end
+
+    @testset "stiff directions take the Hessian-vector product of the target" begin
+        dim = 40
+        directions = Matrix(qr(randn(Xoshiro(18), dim, 2)).Q)
+        gaussian = StiffGaussian(directions, 100.0)
+        start = randn(Xoshiro(19), dim, K)
+        calls = Ref(0)
+        explicit(θ, V) = (calls[] += 1; stack(v -> precision(gaussian, v), eachcol(V)))
+        settings = (; directions = 2, block = 6, from = 0.1)
+        θ, V = randn(Xoshiro(20), dim), randn(Xoshiro(21), dim, 3)
+        target = Walnuts.Target(gaussian)
+        default = Walnuts.stiff_with_products(Walnuts.StiffDirections(; settings...), target)
+        @test default.hvp(θ, V) == explicit(θ, V)
+        given = Walnuts.StiffDirections(explicit; settings...)
+        @test Walnuts.stiff_with_products(given, target) === given
+        function stiff_warmup(stiff, ℓ)
+            mass = Walnuts.HistoryMassAdaptation(6000; max_rank = 100, max_wide = 80, stiff)
+            adapt = Walnuts.PooledAdaptation(6000; block = 10, mass, window = 0)
+            return Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, start; inverse_mass = ones(dim))
+        end
+        calls[] = 0
+        chains, params, history = stiff_warmup(Walnuts.StiffDirections(; settings...), gaussian)
+        @test calls[] == 0
+        expected_chains, expected_params, expected = stiff_warmup(given, gaussian)
+        @test calls[] > 0
+        @test isequal(history, expected)
+        @test Walnuts.leaves(params) == Walnuts.leaves(expected_params)
+        @test chains.state.θ == expected_chains.state.θ
+        @test_throws "pass `hvp` to StiffDirections" stiff_warmup(
+            Walnuts.StiffDirections(; settings...), CorrelatedGaussian(zeros(dim), I(dim))
+        )
+    end
+
+    @testset "targets" begin
+        target = Walnuts.Target(ℓ)
+        @test target.ℓ === ℓ && isnothing(target.backend)
+        @test Walnuts.as_target(target) === target
+        @test_throws "the backend must be nothing or ADTypes.AutoReactant()" Walnuts.Target(
+            ℓ; backend = AutoForwardDiff()
+        )
+        if isnothing(Base.get_extension(Walnuts, :WalnutsReactantExt))
+            @test_throws "needs Reactant: load it with `using Reactant`" Walnuts.Target(
+                ℓ; backend = AutoReactant()
+            )
+        end
+        @test_throws "pass the log density `target.ℓ` here" Walnuts.init(MCLMC(), target, Θ[:, 1])
+        r, r_expected = rngs(), rngs()
+        chains = Walnuts.init_chains(MCLMC(), target, Θ; rngs = r)
+        expected = Walnuts.init_chains(MCLMC(), ℓ, Θ; rngs = r_expected)
+        @test chains.state.u == expected.state.u
+        params = Walnuts.IsokineticParameters(0.3, 2.0, ones(d))
+        _, trace = Walnuts.run(r, MCLMC(), target, params, chains, 5)
+        _, expected_trace = Walnuts.run(r_expected, MCLMC(), ℓ, params, expected, 5)
+        @test trace.positions == expected_trace.positions
+        # A log density and its target on the host give the same warmup.
+        adapt = Walnuts.PooledAdaptation(6000; block = 10, window = 0)
+        chains, params, history = Walnuts.warmup(rngs(), adapt, MCLMC(), target, Θ)
+        expected_chains, expected_params, expected =
+            Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, Θ)
+        @test isequal(history, expected)
+        @test Walnuts.leaves(params) == Walnuts.leaves(expected_params)
+        @test chains.state.θ == expected_chains.state.θ
     end
 
     @testset "argument checks" begin

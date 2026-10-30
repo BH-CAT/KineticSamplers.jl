@@ -1,0 +1,149 @@
+"""
+    Walnuts.Target(ℓ; backend=nothing)
+
+The log density `ℓ` and the backend the samplers run it on. `ℓ` implements LogDensityProblems
+with gradients (`capabilities`, `dimension` and `logdensity_and_gradient`) and, optionally,
+[`Walnuts.logdensity_and_hessian_vector_product`](@ref). The backend is one of
+
+- `nothing`: plain Julia on the host;
+- `ADTypes.AutoReactant()`: programs that the samplers compile with Reactant, which must be
+  loaded, and run on Reactant's default device. The log density must trace under Reactant.
+
+[`Walnuts.warmup`](@ref) with a [`PooledAdaptation`](@ref), [`Walnuts.init_chains`](@ref) and
+the [`Walnuts.run`](@ref) of [`Chains`](@ref) take a target in place of `ℓ`; given `ℓ` itself,
+they run it as `Target(ℓ)`. With Reactant they compile each program the first time they need
+it and keep it in the target, keyed on the algorithm, the block length and the types and shapes
+of the arrays, so later calls with values of the same shapes reuse it. Host arrays passed to
+them (starting positions, parameters, chains) move to the device there. A generator is either a
+`Reactant.ReactantRNG` whose seed is on the device, which advances there, or a host
+`Random.AbstractRNG`, from which each call draws two `UInt64`s to seed a `ReactantRNG` for its
+chain (see [`Walnuts.backend_rngs`](@ref)); the warmup draws them once, at its start. Equal host
+generators thus give equal draws.
+"""
+struct Target{L, B}
+    ℓ::L
+    backend::B
+    programs::Dict{Any, Any}
+    function Target{L, B}(ℓ, backend) where {L, B}
+        check_backend(backend)
+        return new{L, B}(ℓ, backend, Dict{Any, Any}())
+    end
+end
+
+Target(ℓ; backend = nothing) = Target{typeof(ℓ), typeof(backend)}(ℓ, backend)
+
+check_backend(::Nothing) = nothing
+
+function check_backend(backend::AutoReactant)
+    isnothing(Base.get_extension(@__MODULE__, :WalnutsReactantExt)) && throw(
+        ArgumentError("the backend $backend needs Reactant: load it with `using Reactant`")
+    )
+    return nothing
+end
+
+check_backend(backend) = throw(
+    ArgumentError("the backend must be nothing or ADTypes.AutoReactant(), got $backend")
+)
+
+"""
+    Walnuts.backend_rngs(backend, rngs)
+
+The generators `rngs`, one per chain, as `backend` draws from them: `rngs` itself on the host,
+and with `ADTypes.AutoReactant()` a `Reactant.ReactantRNG` for each, the generator itself if it
+is one with its seed on the device, and otherwise one seeded with `rand(rng, UInt64, 2)`.
+"""
+backend_rngs(::Nothing, rngs) = rngs
+
+as_target(target::Target) = target
+as_target(ℓ) = Target(ℓ)
+
+log_density_state(target::Target, θ) = throw(
+    ArgumentError(
+        "only Walnuts.warmup with a PooledAdaptation, Walnuts.init_chains and the " *
+            "Walnuts.run of Chains take a Walnuts.Target; pass the log density `target.ℓ` here"
+    )
+)
+
+"""
+    Walnuts.has_hessian_vector_product(T::Type)
+
+Whether the log densities of type `T` (or of the type of a value, for convenience) support
+[`Walnuts.logdensity_and_hessian_vector_product`](@ref). By default, those whose
+`LogDensityProblems.capabilities` are at least `LogDensityOrder(2)`, which use the fallback
+through the dense Hessian. A type that implements the product without the dense Hessian
+defines a method returning `true`.
+"""
+function has_hessian_vector_product(T::Type)
+    order = capabilities(T)
+    return order isa LogDensityOrder && order >= LogDensityOrder(2)
+end
+
+has_hessian_vector_product(x) = has_hessian_vector_product(typeof(x))
+
+"""
+    Walnuts.logdensity_and_hessian_vector_product(ℓ, x, v)
+
+The log density `ℓ` at `x` and the product of its Hessian at `x` with the vector `v`. The
+fallback, for log densities whose `LogDensityProblems.capabilities` are at least
+`LogDensityOrder(2)`, multiplies the dense Hessian of
+`LogDensityProblems.logdensity_gradient_and_hessian` with `v`. A log density can define a
+method to supply its own product, together with
+[`Walnuts.has_hessian_vector_product`](@ref).
+"""
+function logdensity_and_hessian_vector_product(ℓ, x, v)
+    order = capabilities(ℓ)
+    order isa LogDensityOrder && order >= LogDensityOrder(2) || throw(
+        ArgumentError(
+            "the log density has no Hessian-vector product: its capabilities are $order, " *
+                "and it defines no method of Walnuts.logdensity_and_hessian_vector_product"
+        )
+    )
+    logp, _, H = logdensity_gradient_and_hessian(ℓ, x)
+    return logp, H * v
+end
+
+"""
+    Walnuts.negative_hessian_products(backend, target::Walnuts.Target)
+
+The function `(θ, V) ->` the Hessian of the negative log density of `target` at `θ` times each
+column of the matrix `V`, with `θ`, `V` and the result on the host. On the host it takes
+[`Walnuts.logdensity_and_hessian_vector_product`](@ref) one column at a time. With Reactant it
+runs one compiled program per type and shape of `θ` and `V`, kept in the target, on the
+products of the log density if it has them (see [`Walnuts.has_hessian_vector_product`](@ref)),
+and otherwise on forward-mode differentiation with Enzyme of its gradient.
+"""
+function negative_hessian_products(::Nothing, target)
+    ℓ = target.ℓ
+    has_hessian_vector_product(ℓ) || throw(
+        ArgumentError(
+            "the log density has no Hessian-vector product: it defines no method of " *
+                "Walnuts.logdensity_and_hessian_vector_product and its capabilities are " *
+                "$(capabilities(ℓ)); pass `hvp` to StiffDirections"
+        )
+    )
+    product(θ, v) = last(logdensity_and_hessian_vector_product(ℓ, θ, v))
+    return (θ, V) -> -stack(v -> product(θ, v), eachcol(V))
+end
+
+"""
+    Walnuts.init_chains(alg, target::Walnuts.Target, Θ; rngs=nothing)
+
+[`Chains`](@ref) started at the columns of `Θ` for the log density of `target`, on its backend
+(see [`Walnuts.Target`](@ref)).
+"""
+init_chains(alg, target::Target, Θ; rngs = nothing) =
+    start_chains(target.backend, target, alg, Θ, rngs)
+
+start_chains(::Nothing, target, alg, Θ, rngs) = init_chains(alg, target.ℓ, Θ; rngs)
+
+"""
+    Walnuts.run(rngs, alg, target::Walnuts.Target, params, chains::Chains, n)
+
+The [`Walnuts.run`](@ref) of `chains` for the log density of `target`, on its backend (see
+[`Walnuts.Target`](@ref)).
+"""
+run(rngs::AbstractVector, alg::Sampler, target::Target, params, chains::Chains, n::Integer) =
+    run_chains(target.backend, target, rngs, alg, params, chains, n)
+
+run_chains(::Nothing, target, rngs, alg, params, chains, n) =
+    run(rngs, alg, target.ℓ, params, chains, n)

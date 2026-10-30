@@ -106,7 +106,7 @@ LogDensityProblems.dimension(target::SteppedGaussian) = target.d
 Zero-mean Gaussian with precision `I + (curvature - 1) U Uᵀ` for the orthonormal columns `U` of
 `directions`. Calling it on `θ` returns `(log density, gradient)`; it also implements
 LogDensityProblems, and `precision(target, v)` is its Hessian of the negative log density
-times `v`.
+times `v`, which is also its `Walnuts.logdensity_and_hessian_vector_product`, negated.
 """
 struct StiffGaussian{M, T}
     directions::M
@@ -123,6 +123,10 @@ end
 
 LogDensityProblems.dimension(target::StiffGaussian) = size(target.directions, 1)
 
+Walnuts.has_hessian_vector_product(::Type{<:StiffGaussian}) = true
+Walnuts.logdensity_and_hessian_vector_product(target::StiffGaussian, θ, v) =
+    (first(target(θ)), -precision(target, v))
+
 const CallableTarget = Union{
     DiagonalGaussian, CorrelatedGaussian, Funnel, CountingTarget, SteppedGaussian, StiffGaussian,
 }
@@ -130,6 +134,102 @@ const CallableTarget = Union{
 LogDensityProblems.capabilities(::Type{<:CallableTarget}) = LogDensityProblems.LogDensityOrder{1}()
 LogDensityProblems.logdensity(target::CallableTarget, θ) = first(target(θ))
 LogDensityProblems.logdensity_and_gradient(target::CallableTarget, θ) = target(θ)
+
+"""
+    Quartic(A; order=1)
+
+The log density `-Σ θ⁴ / 4 - θᵀ A θ / 2`, whose Hessian of the negative log density is
+`Diagonal(3θ²) + A`, with LogDensityProblems capabilities of order `order`: with `order = 2` it
+also gives the dense Hessian.
+"""
+struct Quartic{O, M}
+    A::M
+end
+
+Quartic(A; order = 1) = Quartic{order, typeof(A)}(A)
+
+quartic_hessian(target::Quartic, θ) = Diagonal(3 .* θ .^ 2) + target.A
+
+LogDensityProblems.capabilities(::Type{<:Quartic{O}}) where {O} =
+    LogDensityProblems.LogDensityOrder{O}()
+LogDensityProblems.dimension(target::Quartic) = size(target.A, 1)
+LogDensityProblems.logdensity(target::Quartic, θ) =
+    -sum(θ .^ 4) / 4 - sum(θ .* (target.A * θ)) / 2
+LogDensityProblems.logdensity_and_gradient(target::Quartic, θ) =
+    (LogDensityProblems.logdensity(target, θ), -(θ .^ 3 .+ target.A * θ))
+LogDensityProblems.logdensity_gradient_and_hessian(target::Quartic, θ) =
+    (LogDensityProblems.logdensity_and_gradient(target, θ)..., -quartic_hessian(target, θ))
+
+"""
+    QuarticProducts(quartic)
+
+`quartic` with its own Hessian-vector product, which counts its calls in `QUARTIC_PRODUCTS`.
+"""
+struct QuarticProducts{Q}
+    quartic::Q
+end
+
+const QUARTIC_PRODUCTS = Ref(0)
+
+LogDensityProblems.capabilities(::Type{<:QuarticProducts}) = LogDensityProblems.LogDensityOrder{1}()
+LogDensityProblems.dimension(target::QuarticProducts) = LogDensityProblems.dimension(target.quartic)
+LogDensityProblems.logdensity_and_gradient(target::QuarticProducts, θ) =
+    LogDensityProblems.logdensity_and_gradient(target.quartic, θ)
+Walnuts.has_hessian_vector_product(::Type{<:QuarticProducts}) = true
+
+function Walnuts.logdensity_and_hessian_vector_product(target::QuarticProducts, θ, v)
+    QUARTIC_PRODUCTS[] += 1
+    logp = LogDensityProblems.logdensity(target.quartic, θ)
+    return logp, -(3 .* θ .^ 2 .* v .+ target.quartic.A * v)
+end
+
+"""
+    FreezingTarget(target::Walnuts.Target; frozen=0)
+
+A target for [`Walnuts.warmup`](@ref) that runs `target`, records in `starts` the positions of
+every start of the chains, and keeps chain 2 where it was in the first `frozen` blocks: on the
+host by restoring its state, and on a device by restarting all chains with chain 2 at its
+position before the block.
+"""
+struct FreezingTarget{T}
+    target::T
+    frozen::Int
+    blocks::Base.RefValue{Int}
+    starts::Vector{Matrix{Float64}}
+end
+
+FreezingTarget(target; frozen = 0) = FreezingTarget(target, frozen, Ref(0), Matrix{Float64}[])
+
+LogDensityProblems.capabilities(::Type{<:FreezingTarget}) = LogDensityProblems.LogDensityOrder{1}()
+LogDensityProblems.dimension(f::FreezingTarget) = LogDensityProblems.dimension(f.target.ℓ)
+LogDensityProblems.logdensity_and_gradient(f::FreezingTarget, θ) =
+    LogDensityProblems.logdensity_and_gradient(f.target.ℓ, θ)
+
+function Walnuts.init_chains(alg, target::Walnuts.Target{<:FreezingTarget}, Θ; rngs = nothing)
+    f = target.ℓ
+    push!(f.starts, Array(Θ))
+    return Walnuts.init_chains(alg, f.target, Θ; rngs)
+end
+
+function Walnuts.run(
+        rngs::AbstractVector, alg::Walnuts.Sampler, target::Walnuts.Target{<:FreezingTarget},
+        params, chains::Walnuts.Chains, n::Integer
+    )
+    f = target.ℓ
+    f.blocks[] += 1
+    before = copy(chains.state)
+    chains, trace = Walnuts.run(rngs, alg, f.target, params, chains, n)
+    f.blocks[] <= f.frozen || return chains, trace
+    if chains.state.θ isa Array
+        chains.state.θ[:, 2] = before.θ[:, 2]
+        chains.state.grad[:, 2] = before.grad[:, 2]
+        chains.state.logp[2] = before.logp[2]
+        return chains, trace
+    end
+    after = Array(chains.state.θ)
+    after[:, 2] = Array(before.θ)[:, 2]
+    return Walnuts.init_chains(alg, f.target, after; rngs), trace
+end
 
 """
     nutpie_window_counts(num_tune; good=trues(num_tune))

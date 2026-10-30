@@ -414,6 +414,12 @@
             )
             la = Walnuts.LowRankMassAdaptation(100; max_rank = 5, stiff)
             @test Walnuts.low_rank_dimension(la, 1000) == 5 + 8
+            @test isnothing(Walnuts.StiffDirections().hvp)
+            for mass in (Walnuts.LowRankMassAdaptation, Walnuts.HistoryMassAdaptation)
+                @test_throws "the Walnuts.Target of a pooled warmup only" Walnuts.fresh_mass(
+                    mass(100; stiff = Walnuts.StiffDirections()), zeros(3), ones(3)
+                )
+            end
         end
 
         @testset "stiff_correction finds the largest curvatures and continues its block" begin

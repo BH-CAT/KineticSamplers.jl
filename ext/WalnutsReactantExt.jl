@@ -1,6 +1,10 @@
 module WalnutsReactantExt
 
-using Reactant: Reactant, ReactantRNG, TracedRArray, TracedRNumber, @allowscalar, @trace
+using ADTypes: AutoReactant
+using LogDensityProblems: logdensity_and_gradient
+using Random: AbstractRNG
+using Reactant: Reactant, Enzyme, ReactantRNG, TracedRArray, TracedRNumber, @allowscalar,
+    @compile, @trace
 using Walnuts: Walnuts
 
 # Reactant's bit generator has no 1-bit type, so take the direction from the top bit of a UInt32.
@@ -253,6 +257,82 @@ function Walnuts.host_projections(positions::Reactant.ConcreteRArray, stds, vecs
         Reactant.@compile Walnuts.projections(positions, traced_stds, traced_vecs)
     end
     return Array(project(positions, traced_stds, traced_vecs))
+end
+
+# Arrays and numbers moved to the device, unless all are already there: `to_rarray` copies
+# arrays that are.
+device(x) = all(on_device, Walnuts.leaves(x)) ? x : Reactant.to_rarray(x; track_numbers = Number)
+
+on_device(x) = x isa Union{Reactant.ConcreteRArray, Reactant.ConcreteRNumber}
+
+# What a compiled program depends on in its arguments: their types and array shapes.
+signature(rngs::AbstractVector{<:ReactantRNG}) =
+    (typeof(rngs), map(rng -> size(rng.seed), rngs))
+signature(x) = (typeof(x), map(size, Walnuts.leaves(x)))
+
+# The program for `key`, compiled by `compile()` the first time it is needed and then kept in
+# the target.
+compiled!(compile, target, key) = get!(compile, target.programs, key)
+
+Walnuts.backend_rngs(::AutoReactant, rngs) = map(device_rng, rngs)
+
+function device_rng(rng::ReactantRNG)
+    rng.seed isa Reactant.ConcreteRArray && return rng
+    throw(
+        ArgumentError(
+            "with the backend AutoReactant a ReactantRNG must have its seed on the device"
+        )
+    )
+end
+
+device_rng(rng::AbstractRNG) = ReactantRNG(Reactant.to_rarray(rand(rng, UInt64, 2)))
+
+function Walnuts.start_chains(backend::AutoReactant, target, alg, Θ, rngs)
+    rngs = isnothing(rngs) ? nothing : Walnuts.backend_rngs(backend, rngs)
+    args = (rngs, device(Θ))
+    key = (:start, alg, isnothing(rngs) ? nothing : signature(rngs), signature(args[2]))
+    program = compiled!(target, key) do
+        ℓ = target.ℓ
+        chains_at(rngs, Θ) = Walnuts.init_chains(alg, ℓ, Θ; rngs)
+        @compile chains_at(args...)
+    end
+    return program(args...)
+end
+
+function Walnuts.run_chains(backend::AutoReactant, target, rngs, alg, params, chains, n)
+    rngs = Walnuts.backend_rngs(backend, rngs)
+    args = (rngs, device(params), device(chains))
+    key = (:run, alg, n, map(signature, args)...)
+    program = compiled!(target, key) do
+        ℓ = target.ℓ
+        block(rngs, params, chains) = Walnuts.run(rngs, alg, ℓ, params, chains, n)
+        @compile block(args...)
+    end
+    return program(args...)
+end
+
+function Walnuts.negative_hessian_products(::AutoReactant, target)
+    ℓ = target.ℓ
+    return function (θ, V)
+        args = (device(θ), device(V))
+        key = (:hvp, map(signature, args)...)
+        program = compiled!(target, key) do
+            negative_products(θ, V) = -batch_chains(
+                (shared, v) -> hessian_product(ℓ, shared.θ, v), size(V, 2), (; θ), V
+            )
+            @compile negative_products(args...)
+        end
+        return Array(program(args...))
+    end
+end
+
+# The product of the Hessian of the log density at `x` with `u`: the log density's own, or
+# forward-mode differentiation of its gradient.
+function hessian_product(ℓ, x, u)
+    Walnuts.has_hessian_vector_product(ℓ) &&
+        return last(Walnuts.logdensity_and_hessian_vector_product(ℓ, x, u))
+    gradient_at(θ) = last(logdensity_and_gradient(ℓ, θ))
+    return only(Enzyme.autodiff(Enzyme.Forward, gradient_at, Enzyme.Duplicated(x, u)))
 end
 
 # The arrays `xs` stacked along a new trailing dimension.

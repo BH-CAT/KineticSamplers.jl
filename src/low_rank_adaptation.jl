@@ -202,6 +202,7 @@ low_rank_dimension(la, d) = draw_rank(la, d) + stiff_slots(la.stiff)
 
 function fresh_mass(la::LowRankMassAdaptation, θ, inverse_mass)
     Base.require_one_based_indexing(θ)
+    check_stiff_products(la.stiff)
     d, capacity = length(θ), la.capacity
     draws = fill!(similar(θ, (d, capacity)), 0)
     slots = fill!(similar(θ, Int, capacity), 0) .+ (1:capacity)
@@ -319,12 +320,12 @@ const FIT_BLOCK_ROWS = 8192
 
 """
     fit_low_rank(la, draws, grads, columns, count, previous, draw,
-                 previous_stiff=initial_stiff_summary(la.stiff, previous))
+                 previous_stiff=initial_stiff_summary(la.stiff, previous); stiff=la.stiff)
 
 The [`LowRankInverseMass`](@ref) estimated by the adaptation `la` at warmup draw `draw` from
 the columns `columns[1:count]` of `draws` and `grads`, in the order they were drawn, and the
-summary of its stiff directions (see [`stiff_correction`](@ref), and `previous_stiff` before
-`la.stiff.from`); or `previous` and `previous_stiff` if
+summary of its `stiff` directions (see [`stiff_correction`](@ref), and `previous_stiff` before
+`stiff.from`); or `previous` and `previous_stiff` if
 the estimate is not finite, as when a coordinate of the draws does not vary.
 Outside the full space (see [`full_space`](@ref)), `columns` has
 [`estimate_columns`](@ref)`(la)` entries, and the draws are standardized and reduced
@@ -332,7 +333,7 @@ Outside the full space (see [`full_space`](@ref)), `columns` has
 """
 function fit_low_rank(
         la, draws, grads, columns, count, previous, draw,
-        previous_stiff = initial_stiff_summary(la.stiff, previous)
+        previous_stiff = initial_stiff_summary(la.stiff, previous); stiff = la.stiff
     )
     # The identity in XXᵀ/γ + I is about γ / ‖X‖² of XXᵀ, below Float32 resolution, so the
     # estimate is computed in at least Float64 and returned in the element type of `draws`,
@@ -342,7 +343,7 @@ function fit_low_rank(
     k = length(columns)
     weights = ifelse.(Base.OneTo(k) .<= count, one(T), zero(T))
     n = T(count)
-    held = stiff_draws(la.stiff, draws, grads, columns, count, T)
+    held = stiff_draws(stiff, draws, grads, columns, count, T)
     d = size(draws, 1)
     # Outside the span of the draws and gradients both covariances are the identity, so the
     # estimate there has eigenvalue 1 and the span is all that has to be resolved.
@@ -401,8 +402,8 @@ function fit_low_rank(
         end
         vecs = orthonormalized(vecs)
     end
-    vecs, vals, stiff = with_stiff(
-        la.stiff, la, LowRankInverseMass(stds, vecs, vals), held, draw, previous_stiff, S
+    vecs, vals, summary = with_stiff(
+        stiff, la, LowRankInverseMass(stds, vecs, vals), held, draw, previous_stiff, S
     )
     finite = isfinite(sum(raw_stds) + sum(vals) + sum(vecs))
     inverse_mass = LowRankInverseMass(
@@ -410,7 +411,7 @@ function fit_low_rank(
         select(finite, as_eltype(eltype(previous.vecs), vecs), previous.vecs),
         select(finite, as_eltype(S, vals), previous.vals)
     )
-    return inverse_mass, select_tree(finite, stiff, previous_stiff)
+    return inverse_mass, select_tree(finite, summary, previous_stiff)
 end
 
 with_stiff(::Nothing, la, inverse_mass, held, draw, previous_stiff, S) =

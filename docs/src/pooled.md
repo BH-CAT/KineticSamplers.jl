@@ -18,12 +18,37 @@ rngs = [Random.Xoshiro(k) for k in 1:K]
 chains, params, history = Walnuts.warmup(rngs, adapt, Walnuts.MCLMC(), ℓ, Θ)
 ```
 
-`Θ` holds one starting position per column. For a compiled run, pass the compiled block run
-as `run`, a compiled chain constructor as `start`, and a function that moves arrays to the
-device as `device`. The parameters keep the same array shapes at every refit, so one compiled
-block run serves the whole warmup. `between_blocks(chains, (; phase, block, gradients))` is
-called after every block and returns the chains to continue with. It is where moves specific to
-a problem go. `phase` is `:adaptation`, `:window` or `:final`.
+`Θ` holds one starting position per column, on the host. The log density `ℓ` implements
+LogDensityProblems with gradients, and runs on the host. To run the chains with Reactant
+instead, pass a [`Walnuts.Target`](@ref) with the `AutoReactant` backend of ADTypes:
+
+```julia
+using ADTypes: AutoReactant
+using Reactant: Reactant, ReactantRNG
+
+target = Walnuts.Target(ℓ; backend = AutoReactant())
+rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
+chains, params, history = Walnuts.warmup(rngs, adapt, Walnuts.MCLMC(), target, Θ)
+chains, trace = Walnuts.run(rngs, Walnuts.MCLMC(), target, params, chains, 1000)
+```
+
+The warmup compiles each program the first time it needs it (the chain constructor, the block
+run and the Hessian-vector products of the stiff directions; see below) and keeps it in the
+target. A program is reused for any call with the same algorithm, block length, number of
+chains and array types and shapes. The parameters keep the same array shapes at every refit, so
+one compiled block run serves the whole warmup; sampling afterwards reuses it for calls of the
+block length, and compiles one more program for each other number of steps, such as the 1000
+above. Host arrays (the starting positions, the parameters) move to the device inside the
+warmup, and the chains it returns are on the device.
+
+The generators are `ReactantRNG`s with their seeds on the device, as above, or host generators
+such as `Random.Xoshiro`, from each of which the warmup draws two numbers at its start to seed a
+`ReactantRNG` for its chain (see [`Walnuts.backend_rngs`](@ref)). Equal host generators thus
+give equal warmups.
+
+`between_blocks(chains, (; phase, block, gradients))` is called after every block and returns
+the chains to continue with. It is where moves specific to a problem go. `phase` is
+`:adaptation`, `:window` or `:final`.
 
 ## The burn-in
 
@@ -93,7 +118,11 @@ A fit uses the estimator of [`HistoryMassAdaptation`](@ref): a diagonal scale, t
 correction from the geometric mean of the draw covariance and the inverse gradient covariance,
 with at most `max_rank = 100` directions, at most `max_wide = 80` of them wider than the
 diagonal scale. With `mass.stiff`, the fit also shrinks the inverse mass along stiff directions
-(see [`StiffDirections`](@ref)).
+(see [`StiffDirections`](@ref)). Their Hessian-vector products are by default those of the
+target (see [`Walnuts.negative_hessian_products`](@ref)): of the log density on the host, which
+must then have them (see [`Walnuts.has_hessian_vector_product`](@ref)), and with Reactant those
+of the log density if it has them and otherwise forward-mode differentiation by Enzyme of its
+gradient, compiled. `StiffDirections(hvp)` uses `hvp` instead.
 
 Records are spaced by the time the dynamics advance, not by blocks. With ``r`` the
 `record_length`, by default ``\sqrt d`` (the MCLMC trajectory length during adaptation), and

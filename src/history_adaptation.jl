@@ -142,6 +142,7 @@ end
 
 function fresh_mass(ha::HistoryMassAdaptation, θ, inverse_mass)
     Base.require_one_based_indexing(θ)
+    check_stiff_products(ha.stiff)
     d, capacity = length(θ), ha.capacity
     draws = fill!(similar(θ, (d, capacity)), 0)
     slots = fill!(similar(θ, Int, capacity), 0) .+ (1:capacity)

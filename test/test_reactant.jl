@@ -1,3 +1,4 @@
+using ADTypes: AutoReactant
 using Enzyme: Enzyme
 using Reactant: Reactant, @code_hlo, @compile, ConcreteRNumber, ReactantRNG
 
@@ -639,7 +640,70 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test all(Array(rngs[k].seed) != UInt64[k, 2k] for k in 1:K)
     end
 
-    @testset "pooled warmup reuses one compiled block run" begin
+    @testset "a target compiles the programs it runs once" begin
+        d, K, n = 6, 2, 20
+        scales = collect(range(0.5, 2.0; length = d))
+        ℓ = EnzymeTarget(gaussian_logp(scales), d)
+        alg = Walnuts.MCLMC()
+        Θ = randn(Xoshiro(1), d, K)
+        new_rngs() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
+        target = Walnuts.Target(ℓ; backend = AutoReactant())
+        # A host generator seeds a ReactantRNG with two numbers drawn from it.
+        seeded = [ReactantRNG(Reactant.to_rarray(rand(Xoshiro(k), UInt64, 2))) for k in 1:K]
+        host_rngs = [Xoshiro(k) for k in 1:K]
+        @test Array(Walnuts.init_chains(alg, target, Θ; rngs = host_rngs).state.u) ==
+            Array(Walnuts.init_chains(alg, target, Θ; rngs = seeded).state.u)
+        @test host_rngs == [(rng = Xoshiro(k); rand(rng, UInt64, 2); rng) for k in 1:K]
+        # The target's programs are those compiled by hand.
+        start(rngs, Θ) = Walnuts.init_chains(alg, ℓ, Θ; rngs)
+        sample(rngs, params, chains) = Walnuts.run(rngs, alg, ℓ, params, chains, n)
+        by_hand, by_target = new_rngs(), new_rngs()
+        chains = (@compile start(by_hand, Reactant.to_rarray(Θ)))(by_hand, Reactant.to_rarray(Θ))
+        target_chains = Walnuts.init_chains(alg, target, Θ; rngs = by_target)
+        @test Array(target_chains.state.u) == Array(chains.state.u)
+        params = Walnuts.IsokineticParameters(0.5, 2.0, exp.(0.1 .* randn(Xoshiro(2), d)))
+        _, trace = (@compile sample(by_hand, traced(params), chains))(
+            by_hand, traced(params), chains
+        )
+        target_chains, target_trace = Walnuts.run(by_target, alg, target, params, target_chains, n)
+        @test Array(target_trace.positions) == Array(trace.positions)
+        @test target_chains.state.θ isa Reactant.ConcreteRArray
+        @test sort(collect(first.(keys(target.programs)))) == [:run, :start]
+        # Values of the same shapes reuse the programs, and chains on the host move to the device.
+        host_chains = Walnuts.init_chains(alg, ℓ, Θ; rngs = [Xoshiro(k) for k in 1:K])
+        Walnuts.run(by_target, alg, target, params, host_chains, n)
+        Walnuts.init_chains(alg, target, Θ .+ 1; rngs = by_target)
+        @test length(target.programs) == 2
+        Walnuts.run(by_target, alg, target, params, target_chains, 2n)
+        @test length(target.programs) == 3
+    end
+
+    @testset "stiff directions take the compiled Hessian-vector product" begin
+        d = 6
+        scales = collect(range(0.5, 2.0; length = d))
+        target = Walnuts.Target(EnzymeTarget(gaussian_logp(scales), d); backend = AutoReactant())
+        explicit(θ, V) = V ./ scales .^ 2
+        settings = (; draws = 2, directions = 2, block = 4, iterations = 5)
+        given = Walnuts.StiffDirections(explicit; settings...)
+        @test Walnuts.stiff_with_products(given, target) === given
+        stiff = Walnuts.stiff_with_products(Walnuts.StiffDirections(; settings...), target)
+        θ, V = randn(Xoshiro(1), d), randn(Xoshiro(2), d, 4)
+        @test stiff.hvp(θ, V) ≈ explicit(θ, V) rtol = 1.0e-12
+        @test first(only(keys(target.programs))) === :hvp
+        inverse_mass = LowRankInverseMass(ones(d), zeros(d, 1), ones(1))
+        draws, grads = randn(Xoshiro(3), d, 2), randn(Xoshiro(4), d, 4)
+        correct(stiff) =
+            Walnuts.stiff_correction(stiff, inverse_mass, draws, grads, zeros(d, 4), Float64)
+        vecs, vals, summary = correct(stiff)
+        expected_vecs, expected_vals, expected = correct(given)
+        @test summary.curvatures ≈ expected.curvatures rtol = 1.0e-10
+        @test vals ≈ expected_vals rtol = 1.0e-10
+        @test vecs * ((vals .- 1) .* vecs') ≈
+            expected_vecs * ((expected_vals .- 1) .* expected_vecs') atol = 1.0e-8
+        @test length(target.programs) == 1
+    end
+
+    @testset "pooled warmup with a compiled target" begin
         d, K, n = 6, 2, 20
         scales = collect(range(0.5, 2.0; length = d))
         ℓ = EnzymeTarget(gaussian_logp(scales), d)
@@ -650,19 +714,14 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         )
         Θ = randn(Xoshiro(1), d, K)
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
-        start(rngs, Θ) = Walnuts.init_chains(alg, ℓ, Θ; rngs)
-        sample(rngs, params, chains) = Walnuts.run(rngs, alg, ℓ, params, chains, n)
-        compiled_start = @compile start(rngs, Reactant.to_rarray(Θ))
-        chains = compiled_start(rngs, Reactant.to_rarray(Θ))
-        params = traced(Walnuts.current_parameters(adapt, Walnuts.init(adapt, alg, Θ)))
-        compiled_sample = @compile sample(rngs, params, chains)
+        target = Walnuts.Target(ℓ; backend = AutoReactant())
         phases = Symbol[]
-        block_run(rngs, alg, ℓ, params, chains, len) = compiled_sample(rngs, params, chains)
         hook(chains, info) = (push!(phases, info.phase); chains)
         chains, params, history = Walnuts.warmup(
-            rngs, adapt, alg, ℓ, Θ; run = block_run, start = compiled_start, device = traced,
-            between_blocks = hook
+            rngs, adapt, alg, target, Θ; between_blocks = hook
         )
+        # One chain constructor and one block run serve the warmup.
+        @test sort(collect(first.(keys(target.programs)))) == [:run, :start]
         @test count(history.refit) == length(adapt.refits)
         @test count(==(:adaptation), phases) == length(history.step_size)
         @test count(==(:window), phases) > 0
@@ -677,25 +736,27 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             (0, 5, K)
         @test chains.state.θ isa Reactant.ConcreteRArray
         @test !all(isone, params.inverse_mass.stds)
+        # Sampling after the warmup reuses its block run.
+        Walnuts.run(rngs, alg, target, params, chains, n)
+        @test length(target.programs) == 2
+        # Equal host generators give equal warmups.
+        host_warmup() = Walnuts.warmup([Xoshiro(k) for k in 1:K], adapt, alg, target, Θ)
+        first_chains, first_params, first_history = host_warmup()
+        second_chains, second_params, second_history = host_warmup()
+        @test Array(first_chains.state.θ) == Array(second_chains.state.θ)
+        @test Walnuts.leaves(first_params) == Walnuts.leaves(second_params)
+        @test isequal(first_history, second_history)
 
         # Chain 2 keeps its position in every block, so it restarts after each.
-        function frozen_run(rngs, alg, ℓ, params, chains, len)
-            before = Array(chains.state.θ)
-            chains, trace = compiled_sample(rngs, params, chains)
-            after = Array(chains.state.θ)
-            after[:, 2] = before[:, 2]
-            return compiled_start(rngs, Reactant.to_rarray(after)), trace
-        end
-        starts = Ref(0)
-        counting_start(rngs, Θ) = (starts[] += 1; compiled_start(rngs, Θ))
+        freezing = FreezingTarget(
+            Walnuts.Target(ℓ; backend = AutoReactant()); frozen = typemax(Int)
+        )
         frozen = Walnuts.PooledAdaptation(8000; block = n, mass, window = 0)
         _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
             :warn, r"restarts of stuck chains after the burn-in",
-        ) Walnuts.warmup(
-            rngs, frozen, alg, ℓ, Θ; run = frozen_run, start = counting_start, device = traced,
-            check = false
-        )
+        ) Walnuts.warmup(rngs, frozen, alg, Walnuts.Target(freezing), Θ; check = false)
         @test all(==(1), history.restarted)
-        @test starts[] == 1 + length(history.restarted)
+        @test length(freezing.starts) == 1 + length(history.restarted)
+        @test sort(collect(first.(keys(freezing.target.programs)))) == [:run, :start]
     end
 end

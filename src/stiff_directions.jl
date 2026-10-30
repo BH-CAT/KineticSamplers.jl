@@ -1,11 +1,14 @@
 """
-    StiffDirections(hvp; draws=2, directions=8, block=directions + 8, iterations=3, power=8,
-                    level=1, from=0.3)
+    StiffDirections(hvp=nothing; draws=2, directions=8, block=directions + 8, iterations=3,
+                    power=8, level=1, from=0.3)
 
 Stiff directions added by a [`LowRankMassAdaptation`](@ref) to each estimate from the
 fraction `from` of its warmup on, following the stiff-core correction of Comrade's
 `FisherLowRank`. `hvp(θ, V)` returns the Hessian of the negative log density at `θ` times
-each column of the matrix `V`; under Reactant it must trace.
+each column of the matrix `V`; under Reactant it must trace. Without `hvp`, the
+[`Walnuts.warmup`](@ref) of a [`PooledAdaptation`](@ref) takes the product from its
+[`Walnuts.Target`](@ref) (see [`Walnuts.negative_hessian_products`](@ref)), and the other
+adaptations reject the directions.
 
 In the coordinates whitened by the estimate, a block of `block` orthonormal columns takes
 `iterations` steps of subspace iteration on the Hessians at `draws` of the held draws, evenly
@@ -57,12 +60,34 @@ function StiffDirections(hvp, draws, directions, block, iterations, power, level
 end
 
 StiffDirections(
-    hvp; draws = 2, directions = 8, block = directions + 8, iterations = 3, power = 8,
-    level = 1, from = 0.3
+    hvp = nothing; draws = 2, directions = 8, block = directions + 8, iterations = 3,
+    power = 8, level = 1, from = 0.3
 ) = StiffDirections(hvp, draws, directions, block, iterations, power, level, from)
 
 stiff_slots(::Nothing) = 0
 stiff_slots(stiff::StiffDirections) = stiff.directions
+
+"""
+    stiff_with_products(stiff, target::Target)
+
+`stiff`, or for [`StiffDirections`](@ref) without a Hessian-vector product the same directions
+with the product of `target` (see [`Walnuts.negative_hessian_products`](@ref)).
+"""
+stiff_with_products(stiff, target) = stiff
+
+stiff_with_products(stiff::StiffDirections{Nothing}, target) = StiffDirections(
+    negative_hessian_products(target.backend, target), stiff.draws, stiff.directions,
+    stiff.block, stiff.iterations, stiff.power, stiff.level, stiff.from
+)
+
+check_stiff_products(stiff) = nothing
+
+check_stiff_products(::StiffDirections{Nothing}) = throw(
+    ArgumentError(
+        "StiffDirections without `hvp` take the Hessian-vector product from the " *
+            "Walnuts.Target of a pooled warmup only; pass `hvp` to StiffDirections"
+    )
+)
 
 """
     initial_stiff_summary(stiff, inverse_mass)

@@ -4,6 +4,7 @@ version = "0.1.0"
 authors = ["Paul Tiede <ptiede91@gmail.com> and contributors"]
 
 [deps]
+ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
 GPUArraysCore = "46192b85-c4d5-4398-a991-12ede77f4527"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
@@ -18,6 +19,7 @@ Reactant = "3c362404-f566-11ee-1572-e11a4b42c853"
 WalnutsReactantExt = "Reactant"
 
 [compat]
+ADTypes = "1.19"
 Enzyme = "0.13"
 GPUArraysCore = "0.2"
 LinearAlgebra = "1"
