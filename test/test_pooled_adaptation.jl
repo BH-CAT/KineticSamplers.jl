@@ -1,4 +1,5 @@
 using Walnuts: MAMS, MCLMC
+using OffsetArrays: OffsetArray
 
 @testset "pooled adaptation" begin
     @testset "the store keeps or drops a record's chains together: K = $K" for K in (1, 4)
@@ -42,8 +43,11 @@ using Walnuts: MAMS, MCLMC
         r = rngs()
         chains, params, history = Walnuts.warmup(r, adapt, alg, ℓ, Θ; between_blocks = hook)
         @test count(==(:adaptation), phases) == length(history.step_size)
-        @test (count(==(:window), phases) > 0) == (alg isa MCLMC)
+        @test count(==(:window), phases) > 0
+        @test (count(==(:final), phases) > 0) == (alg isa MAMS)
         @test count(history.refit) == length(adapt.refits)
+        @test params.trajectory_length == history.trajectory_length > 0
+        @test history.trajectory_length == only(history.windows).trajectory_length
         # The generalized eigenvalues of the covariance and the inverse mass.
         ratios = eigvals(Symmetric(Σ), Symmetric(dense_inverse_mass(params.inverse_mass)))
         @test all(x -> 0.5 < x < 2, ratios)
@@ -51,7 +55,6 @@ using Walnuts: MAMS, MCLMC
         if alg isa MCLMC
             ξ = mean(abs2, trace.energy_error) / d
             @test 1 / 3 < ξ / 2.6e-4 < 3
-            @test params.trajectory_length == history.trajectory_length > 0
         else
             @test abs(mean(trace.accept_prob) - 0.9) < 0.05
         end
@@ -72,8 +75,12 @@ using Walnuts: MAMS, MCLMC
         chains = Walnuts.init_chains(alg, ℓ, Θ; rngs = r)
         while pstate.gradients < adapt.num_warmup
             params = Walnuts.current_parameters(adapt, pstate)
+            from = Array(chains.state.θ)
             chains, trace = Walnuts.run(r, alg, ℓ, params, chains, 10)
-            if Walnuts.observe_block!(pstate, adapt, chains, trace)
+            restart = Walnuts.observe_block!(pstate, adapt, from, chains, trace)
+            @test isnothing(restart) == !last(pstate.history.refit)
+            if last(pstate.history.refit)
+                @test restart == chains.state.θ
                 @test size(pstate.inverse_mass.vecs) == columns
                 @test length(pstate.step_size.log_step_sizes) == 1
             end
@@ -91,8 +98,9 @@ using Walnuts: MAMS, MCLMC
             chains = Walnuts.init_chains(alg, ℓ, Θ; rngs = r)
             for _ in 1:60
                 params = Walnuts.current_parameters(adapt, pstate)
+                from = Array(chains.state.θ)
                 chains, trace = Walnuts.run(r, alg, ℓ, params, chains, n)
-                Walnuts.observe_block!(pstate, adapt, chains, trace)
+                Walnuts.observe_block!(pstate, adapt, from, chains, trace)
             end
             final = Walnuts.adapted_step_size(pstate.step_size)
             @test all(x -> abs(x / final - 1) < 0.25, pstate.history.step_size[15:end])
@@ -119,8 +127,9 @@ using Walnuts: MAMS, MCLMC
         one_diverged[3, 2] = true
         @test last(update(target, one_diverged)[1].log_step_sizes) ≈ -log(1.25)
         @test last(update(target * 2.0^-6, one_diverged)[1].log_step_sizes) ≈ -log(1.25)
+        # With every step diverged, no chain moved.
         next, statistic = update(target, trues(10, 2))
-        @test last(next.log_step_sizes) ≈ -log(1.25)
+        @test last(next.log_step_sizes) ≈ -log(4)
         @test isnan(statistic)
         # A single large error counts at most `winsor` times the target.
         errors = zeros(10, 2)
@@ -137,6 +146,9 @@ using Walnuts: MAMS, MCLMC
             MAMS(), Θ
         )
         @test_throws "max_factor must be greater than 1" Walnuts.EnergyNewton(; max_factor = 1)
+        @test_throws "stuck_shrink must be at least divergence_shrink" Walnuts.EnergyNewton(;
+            stuck_shrink = 1.1
+        )
     end
 
     @testset "records are a record length apart: $(nameof(typeof(alg)))" for (alg, block, length) in [
@@ -144,15 +156,21 @@ using Walnuts: MAMS, MCLMC
         ]
         for record_length in (nothing, length)
             mass = Walnuts.HistoryMassAdaptation(4000; max_rank = 100, max_wide = 80, min_draws = 4)
-            adapt = Walnuts.PooledAdaptation(4000; block, record_length, mass, window = 0)
+            adapt = Walnuts.PooledAdaptation(
+                4000; block, record_length, mass, window = 0
+            )
             _, _, history = Walnuts.warmup(rngs(), adapt, alg, ℓ, Θ)
             spacing = something(record_length, sqrt(d))
             last_refit = adapt.refits[end] * adapt.num_warmup
             since = 0.0
+            burn_in = history.burn_in
             expected = map(eachindex(history.step_size)) do b
                 since += block * history.step_size[b] * (alg isa MCLMC ? 1 : adapt.trajectory_steps)
-                record = history.gradients[b] <= last_refit && since >= spacing
+                record = !burn_in[b] && history.restarted[b] == 0 &&
+                    history.gradients[b] <= last_refit && since >= spacing
                 record && (since = 0.0)
+                # The burn-in ends after its last block.
+                burn_in[b] && (b == lastindex(burn_in) || !burn_in[b + 1]) && (since = 0.0)
                 record
             end
             @test history.record == expected
@@ -162,13 +180,142 @@ using Walnuts: MAMS, MCLMC
         end
     end
 
-    @testset "a refit without enough draws is skipped with a warning" begin
+    @testset "stuck chains restart at chains that move" begin
+        @test Walnuts.unmoved_chains([1.0 2.0; 3.0 4.0], [1.0 5.0; 3.0 4.0]) == [true, false]
+        @test_throws DimensionMismatch Walnuts.unmoved_chains(zeros(2, 3), zeros(2, 2))
+        @test Walnuts.restart_sources([false, true, true, false, true]) == [1, 1, 4, 4, 1]
+        @test Walnuts.restart_sources([true, true]) == [1, 2]
+        @test Walnuts.restart_sources([false, false]) == [1, 2]
+
+        alg = MCLMC()
+        adapt = Walnuts.PooledAdaptation(1000; refits = ())
+        r = rngs()
+        chains = Walnuts.init_chains(alg, ℓ, Θ; rngs = r)
+        pstate = Walnuts.init(adapt, alg, Θ; step_size = 0.05)
+        chains, trace = Walnuts.run(r, alg, ℓ, Walnuts.current_parameters(adapt, pstate), chains, 10)
+        @test !any(trace.diverged)
+        # Chain 2 ends where it started, having diverged on every step.
+        from = copy(chains.state.θ)
+        from[:, [1, 3, 4]] .+= 1
+        stuck_trace = merge(trace, (; diverged = copy(trace.diverged)))
+        stuck_trace.diverged[:, 2] .= true
+        target = Walnuts.burn_in_target(adapt, alg)
+        moving = (; energy_error = trace.energy_error[:, [1, 3, 4]], diverged = falses(10, 3))
+        expected, _ = Walnuts.update_block(pstate.step_size, adapt, alg, moving, d, target)
+        pooled, _ = Walnuts.update_block(pstate.step_size, adapt, alg, stuck_trace, d, target)
+        @test last(pooled.log_step_sizes) < last(expected.log_step_sizes)
+        restart = Walnuts.observe_block!(pstate, adapt, from, chains, stuck_trace)
+        @test restart == chains.state.θ[:, [1, 1, 3, 4]]
+        @test pstate.step_size.log_step_sizes == expected.log_step_sizes
+        @test pstate.history.restarted == [1]
+        @test only(pstate.history.divergent) == 0.25
+
+        # A block after which stuck chains restart stores no record.
+        recording = Walnuts.PooledAdaptation(1000; refits = (0.9,))
+        pstate = Walnuts.init(recording, alg, Θ; step_size = 0.05)
+        pstate.burn_in = false
+        pstate.since_record = Inf
+        restart = Walnuts.observe_block!(pstate, recording, from, chains, stuck_trace)
+        @test restart == chains.state.θ[:, [1, 1, 3, 4]]
+        @test pstate.history.record == [false]
+        @test isempty(pstate.store.records)
+        Walnuts.observe_block!(pstate, recording, chains.state.θ .+ 1, chains, trace)
+        @test pstate.history.record == [false, true]
+        @test only(pstate.store.positions) == chains.state.θ
+
+        # With every chain stuck, the step size shrinks by `stuck_shrink`, no chain restarts,
+        # and the burn-in goes on past its limit.
+        pstate = Walnuts.init(adapt, alg, Θ; step_size = 0.05)
+        pstate.gradients = 10 * Walnuts.burn_in_limit(adapt)
+        restart = Walnuts.observe_block!(
+            pstate, adapt, chains.state.θ, chains, merge(trace, (; diverged = trues(10, K)))
+        )
+        @test isnothing(restart)
+        @test last(pstate.step_size.log_step_sizes) ≈ first(pstate.step_size.log_step_sizes) - log(4)
+        @test pstate.history.restarted == [0]
+        @test pstate.burn_in && isempty(pstate.burn_in_logp)
+        Walnuts.observe_block!(pstate, adapt, chains.state.θ .+ 1, chains, trace)
+        @test !pstate.burn_in
+
+        # Over blocks of 4 steps, a chain is stuck once it has not moved for 12.
+        pstate = Walnuts.init(adapt, alg, Θ; step_size = 0.05)
+        chains, trace = Walnuts.run(r, alg, ℓ, Walnuts.current_parameters(adapt, pstate), chains, 4)
+        from = copy(chains.state.θ)
+        from[:, [1, 3, 4]] .+= 1
+        @test isnothing(Walnuts.observe_block!(pstate, adapt, from, chains, trace))
+        @test isnothing(Walnuts.observe_block!(pstate, adapt, from, chains, trace))
+        @test pstate.unmoved == [0, 8, 0, 0]
+        restart = Walnuts.observe_block!(pstate, adapt, from, chains, trace)
+        @test restart == chains.state.θ[:, [1, 1, 3, 4]]
+        @test pstate.history.restarted == [0, 0, 1]
+        @test pstate.unmoved == zeros(Int, K)
+    end
+
+    @testset "a warmup restarts stuck chains and warns after the burn-in" begin
+        alg = MCLMC()
+        adapt = Walnuts.PooledAdaptation(4000; block = 10, window = 0)
+        # A run in which chain 2 keeps its state in the first `frozen` blocks.
+        function freezing_run(frozen)
+            blocks = Ref(0)
+            return function (rngs, alg, ℓ, params, chains, n)
+                blocks[] += 1
+                before = copy(chains.state)
+                chains, trace = Walnuts.run(rngs, alg, ℓ, params, chains, n)
+                if blocks[] <= frozen
+                    chains.state.θ[:, 2] = before.θ[:, 2]
+                    chains.state.grad[:, 2] = before.grad[:, 2]
+                    chains.state.logp[2] = before.logp[2]
+                end
+                return chains, trace
+            end
+        end
+        starts = Matrix{Float64}[]
+        start(rngs, Θ) = (push!(starts, copy(Θ)); Walnuts.init_chains(alg, ℓ, Θ; rngs))
+        _, _, history = @test_logs Walnuts.warmup(
+            rngs(), adapt, alg, ℓ, Θ; run = freezing_run(3), start, check = false
+        )
+        @test history.restarted[1:3] == [1, 1, 1]
+        @test all(history.burn_in[1:3])
+        @test !any(history.restarted[4:end] .> 0)
+        @test all(Θ -> Θ[:, 2] == Θ[:, 1], starts[2:4])
+        @test length(starts) == 4 + count(history.refit)
+
+        # Every block restarts chain 2, so no block stores a record.
+        adapt = Walnuts.PooledAdaptation(4000; block = 10, window = 0)
+        _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
+            :warn, r"restarts of stuck chains after the burn-in",
+        ) Walnuts.warmup(
+            rngs(), adapt, alg, ℓ, Θ; run = freezing_run(typemax(Int)), check = false
+        )
+        @test all(==(1), history.restarted)
+        @test any(!, history.burn_in)
+        @test !any(history.record)
+    end
+
+    @testset "a refit waits for enough records" begin
+        adapt = Walnuts.PooledAdaptation(6000; block = 10, record_length = 100.0, window = 0)
+        _, _, history = @test_logs Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, Θ; check = false)
+        held = cumsum(history.record) .* K
+        first_due = adapt.refits[1] * adapt.num_warmup
+        first_ready = findfirst(eachindex(held)) do b
+            history.gradients[b] >= first_due && held[b] >= adapt.mass.min_draws
+        end
+        @test findfirst(history.refit) == first_ready
+        # The refits due by the first fit run as one.
+        @test history.gradients[first_ready] >= adapt.refits[2] * adapt.num_warmup
+        fits = history.gradients[history.refit]
+        @test all(>=(adapt.min_refit_blocks * 10 * 2), diff(fits))
+        @test 1 < length(fits) < length(adapt.refits)
+    end
+
+    @testset "a warmup without a refit warns once" begin
         adapt = Walnuts.PooledAdaptation(6000; block = 10, record_length = 1.0e9, window = 0)
         _, _, history = @test_logs (
             :warn,
-            "skipped the refit at 0.05 of the warmup (300 gradients per chain): its records " *
-                "hold 0 draws, fewer than mass.min_draws = $(adapt.mass.min_draws)",
-        ) match_mode = :any Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, Θ; check = false)
+            "no refit of the inverse mass ran: when the last refit, at 0.7 of the warmup, was " *
+                "due (4200 gradients per chain), the records held 0 draws, fewer than " *
+                "mass.min_draws = $(adapt.mass.min_draws), so the inverse mass is the initial one",
+        ) Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, Θ; check = false)
         @test !any(history.refit)
     end
 
@@ -239,12 +386,110 @@ using Walnuts: MAMS, MCLMC
         for k in 1:2, j in 2:n
             positions[:, j, k] = ρ .* positions[:, j - 1, k] .+ sqrt(1 - ρ^2) .* randn(rng, 50)
         end
-        adapt = Walnuts.PooledAdaptation(1000)
         τ = (1 + ρ) / (1 - ρ)
-        @test Walnuts.window_trajectory_length(adapt, positions, 2.0) ≈ 0.4 * 2.0 * τ rtol = 0.1
-        @test_throws "no recorded coordinate of chain 1 varies over the window" Walnuts.window_trajectory_length(
-            adapt, ones(3, 10, 2), 1.0
+        # Projections that mix twice as fast as the coordinates, and a log density.
+        fast = positions[1:10, 1:2:end, :]
+        times = Walnuts.window_times(positions, fast, positions[1, :, :])
+        @test all(x -> isapprox(x, τ; rtol = 0.15), times.coordinates)
+        @test all(x -> isapprox(x, (1 + ρ^2) / (1 - ρ^2); rtol = 0.15), times.projections)
+        @test isapprox(times.logp, τ; rtol = 0.15)
+        all_τ = [times.coordinates; times.projections]
+        adapt = Walnuts.PooledAdaptation(1000)
+        @test Walnuts.window_trajectory_length(adapt, MCLMC(), times, 2.0, 30.0) ≈
+            0.4 * 2.0 * mean(all_τ)
+        @test Walnuts.window_trajectory_length(adapt, MAMS(), times, 2.0, 30.0) ≈
+            0.3 * 30.0 * length(all_τ) / sum(inv, all_τ)
+        @test Walnuts.window_trajectory_length(
+            adapt, MAMS(; refresh = :langevin), times, 2.0, 30.0
+        ) ≈ 0.23 * 30.0 * length(all_τ) / sum(inv, all_τ)
+        flat = Walnuts.window_times(ones(3, 10, 2), zeros(0, 10, 2), ones(10, 2))
+        @test isnan(flat.logp)
+        @test_throws "no recorded coordinate varies over the window" Walnuts.window_trajectory_length(
+            adapt, MCLMC(), flat, 1.0, 1.0
         )
+    end
+
+    @testset "the autocorrelation time of several chains together" begin
+        function ar1(rng, ρ, rows, n, chains)
+            x = zeros(rows, n, chains)
+            x[:, 1, :] = randn(rng, rows, chains)
+            for k in 1:chains, j in 2:n
+                x[:, j, k] = ρ .* x[:, j - 1, k] .+ sqrt(1 - ρ^2) .* randn(rng, rows)
+            end
+            return x
+        end
+        chain_mean(x) = map(axes(x, 1)) do j
+            mean(k -> only(Walnuts.autocorrelation_times(x[j:j, :, k])), axes(x, 3))
+        end
+        ρ = 0.9
+        τ = (1 + ρ) / (1 - ρ)
+        for (n, chains, rtol) in ((400, 4, 0.15), (400, 16, 0.1), (20_000, 4, 0.02))
+            times = Walnuts.multichain_times(ar1(Xoshiro(20), ρ, 200, n, chains))
+            @test mean(times) ≈ τ rtol = rtol
+        end
+        # A slow component, which differs between the chains over a short window.
+        slow = ar1(Xoshiro(21), 0.5, 200, 300, 4) .+ ar1(Xoshiro(22), 0.99, 200, 300, 4)
+        slow_τ = (3 + 199) / 2
+        times = Walnuts.multichain_times(slow)
+        @test mean(times) ≈ slow_τ rtol = 0.15
+        @test mean(times) > 2 * mean(chain_mean(slow))
+        @test all(times .> chain_mean(slow) .* 0.9)
+
+        x = ar1(Xoshiro(23), ρ, 3, 50, 2)
+        offset = Walnuts.multichain_times(OffsetArray(x, -2, 5, 0))
+        @test axes(offset) == (-1:1,)
+        @test parent(offset) ≈ Walnuts.multichain_times(x)
+        @test Walnuts.multichain_times(view(x, :, 1:50, :)) ≈ Walnuts.multichain_times(x)
+        one_chain = ar1(Xoshiro(24), ρ, 1, 2000, 1)
+        @test only(Walnuts.multichain_times(one_chain)) ≈
+            only(Walnuts.autocorrelation_times(one_chain[:, :, 1])) rtol = 0.01
+        @test isnan(only(Walnuts.multichain_times(ones(1, 10, 3))))
+        @test only(Walnuts.multichain_times(repeat(reshape([0.0, 1.0], 1, 1, 2), 1, 10))) > 10
+        @test_throws "at least 2 steps" Walnuts.multichain_times(ones(1, 1, 3))
+    end
+
+    @testset "the burn-in ends once the log density settles" begin
+        @test !Walnuts.log_density_settled(collect(1.0:10.0))
+        @test Walnuts.log_density_settled(zeros(10) .+ 0.01 .* (-1) .^ (1:10))
+        @test !Walnuts.log_density_settled(zeros(9))
+        far = Θ .+ 30
+        adapt = Walnuts.PooledAdaptation(20_000; window = 0)
+        _, _, history = Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, far)
+        ended = findfirst(!, history.burn_in)
+        @test !isnothing(ended) && ended > 1
+        @test all(history.burn_in[1:(ended - 1)]) && !any(history.burn_in[ended:end])
+        @test history.gradients[ended - 1] < Walnuts.burn_in_limit(adapt) + 1000
+        @test !any(history.record[1:(ended - 1)])
+        @test history.logp[ended - 1] > history.logp[1]
+        # The burn-in ends half way to the first refit at the latest.
+        _, _, history = Walnuts.warmup(
+            rngs(), Walnuts.PooledAdaptation(20_000; window = 0, block = 10), MCLMC(), ℓ, Θ
+        )
+        ended = findfirst(!, history.burn_in)
+        @test history.gradients[ended - 1] >= Walnuts.burn_in_limit(adapt) ||
+            Walnuts.log_density_settled(history.logp[1:(ended - 1)])
+        @test Walnuts.burn_in_target(adapt, MCLMC()) ≈ 2.6e-4
+        @test Walnuts.burn_in_target(adapt, MAMS()) == 0.9
+        loose = Walnuts.PooledAdaptation(100; burn_in_factor = 30, burn_in_accept = 0.6)
+        @test Walnuts.burn_in_target(loose, MCLMC()) ≈ 30 * 2.6e-4
+        @test Walnuts.burn_in_target(loose, MAMS()) == 0.6
+        @test Walnuts.burn_in_target(
+            Walnuts.PooledAdaptation(100; target = 0.5, burn_in_accept = 0.6), MAMS()
+        ) == 0.5
+    end
+
+    @testset "windows record projections and iterate" begin
+        adapt = Walnuts.PooledAdaptation(8000; window_iterations = 2)
+        chains, params, history = Walnuts.warmup(rngs(), adapt, MCLMC(), ℓ, Θ)
+        first_window, second = history.windows
+        @test !isempty(first_window.projections) && all(isfinite, first_window.projections)
+        @test isfinite(first_window.logp)
+        @test second.trajectory_length == params.trajectory_length
+        @test first_window.trajectory_length != second.trajectory_length
+        stds, directions = Walnuts.projected_directions(params.inverse_mass)
+        positions = randn(Xoshiro(3), d, 5, K)
+        @test Walnuts.host_projections(positions, stds, directions) ≈
+            reshape(directions' * (reshape(positions, d, :) ./ stds), :, 5, K)
     end
 
     @testset "argument checks" begin
@@ -254,6 +499,15 @@ using Walnuts: MAMS, MCLMC
         )
         @test_throws "mass.num_warmup must equal num_warmup = 100" Walnuts.PooledAdaptation(
             100; mass = Walnuts.HistoryMassAdaptation(50)
+        )
+        @test_throws "burn_in_factor must be at least 1" Walnuts.PooledAdaptation(
+            100; burn_in_factor = 0.5
+        )
+        @test_throws "burn_in_accept must be in (0, 1) or nothing" Walnuts.PooledAdaptation(
+            100; burn_in_accept = 1
+        )
+        @test_throws "window_iterations must be at least 1" Walnuts.PooledAdaptation(
+            100; window_iterations = 0
         )
         @test_throws "fewer than one per chain for 13 chains" Walnuts.init(
             Walnuts.PooledAdaptation(

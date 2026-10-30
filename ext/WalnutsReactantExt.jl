@@ -241,6 +241,20 @@ function Walnuts.host_rows(positions::Reactant.ConcreteRArray, rows)
     return Array(pick(positions, traced_rows))
 end
 
+const PROJECTORS = Dict{Any, Any}()
+
+# The projections are computed by a compiled program, compiled once per shape, so that only
+# they reach the host.
+function Walnuts.host_projections(positions::Reactant.ConcreteRArray, stds, vecs)
+    _, n, K = size(positions)
+    size(vecs, 2) == 0 && return zeros(Reactant.unwrapped_eltype(positions), 0, n, K)
+    traced_stds, traced_vecs = Reactant.to_rarray(stds), Reactant.to_rarray(vecs)
+    project = get!(PROJECTORS, (size(positions), size(vecs))) do
+        Reactant.@compile Walnuts.projections(positions, traced_stds, traced_vecs)
+    end
+    return Array(project(positions, traced_stds, traced_vecs))
+end
+
 # The arrays `xs` stacked along a new trailing dimension.
 stack_traced(xs) = cat((reshape(x, size(x)..., 1) for x in xs)...; dims = ndims(first(xs)) + 1)
 

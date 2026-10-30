@@ -641,9 +641,13 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
 
     @testset "pooled warmup reuses one compiled block run" begin
         d, K, n = 6, 2, 20
-        ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
+        scales = collect(range(0.5, 2.0; length = d))
+        ℓ = EnzymeTarget(gaussian_logp(scales), d)
         alg = Walnuts.MCLMC()
-        adapt = Walnuts.PooledAdaptation(8000; block = n, window = 400, window_coordinates = 3)
+        mass = Walnuts.HistoryMassAdaptation(8000; max_rank = 100, max_wide = 80, min_draws = 4)
+        adapt = Walnuts.PooledAdaptation(
+            8000; block = n, mass, window = 400, window_coordinates = 3
+        )
         Θ = randn(Xoshiro(1), d, K)
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
         start(rngs, Θ) = Walnuts.init_chains(alg, ℓ, Θ; rngs)
@@ -663,7 +667,35 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test count(==(:adaptation), phases) == length(history.step_size)
         @test count(==(:window), phases) > 0
         @test isfinite(params.trajectory_length) && params.trajectory_length > 0
+        @test all(isfinite, only(history.windows).projections)
+        # The window's projections come from a compiled program.
+        positions = randn(Xoshiro(2), d, 5, K)
+        stds, vecs = exp.(0.2 .* randn(Xoshiro(3), d)), Matrix(qr(randn(Xoshiro(4), d, 2)).Q)
+        @test Walnuts.host_projections(Reactant.to_rarray(positions), stds, vecs) ≈
+            Walnuts.projections(positions, stds, vecs)
+        @test size(Walnuts.host_projections(Reactant.to_rarray(positions), stds, vecs[:, 1:0])) ==
+            (0, 5, K)
         @test chains.state.θ isa Reactant.ConcreteRArray
         @test !all(isone, params.inverse_mass.stds)
+
+        # Chain 2 keeps its position in every block, so it restarts after each.
+        function frozen_run(rngs, alg, ℓ, params, chains, len)
+            before = Array(chains.state.θ)
+            chains, trace = compiled_sample(rngs, params, chains)
+            after = Array(chains.state.θ)
+            after[:, 2] = before[:, 2]
+            return compiled_start(rngs, Reactant.to_rarray(after)), trace
+        end
+        starts = Ref(0)
+        counting_start(rngs, Θ) = (starts[] += 1; compiled_start(rngs, Θ))
+        frozen = Walnuts.PooledAdaptation(8000; block = n, mass, window = 0)
+        _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
+            :warn, r"restarts of stuck chains after the burn-in",
+        ) Walnuts.warmup(
+            rngs, frozen, alg, ℓ, Θ; run = frozen_run, start = counting_start, device = traced,
+            check = false
+        )
+        @test all(==(1), history.restarted)
+        @test starts[] == 1 + length(history.restarted)
     end
 end

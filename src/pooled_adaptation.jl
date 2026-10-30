@@ -3,8 +3,10 @@ const DEFAULT_REFITS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
 """
     PooledAdaptation(num_warmup; block=nothing, refits=(0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5,
                      0.6, 0.7), mass=nothing, step_size=nothing, target=nothing,
-                     trajectory_steps=10, record_length=nothing, min_refit_blocks=10,
-                     window=nothing, window_coordinates=1000, trajectory_factor=0.4)
+                     burn_in_factor=1, burn_in_accept=nothing, trajectory_steps=10,
+                     record_length=nothing, min_refit_blocks=10, window=nothing,
+                     window_coordinates=1000, window_iterations=1, trajectory_factor=nothing,
+                     final=nothing)
 
 Adaptation of one set of parameters shared by `K` [`Chains`](@ref) over `num_warmup` gradients
 per chain, run by [`Walnuts.warmup`](@ref) on the host between compiled runs of `block` steps
@@ -13,22 +15,53 @@ of all chains: steps for [`MCLMC`](@ref), transitions for [`MAMS`](@ref) and dra
 [`block_length`](@ref)), and consecutive refits must be at least `min_refit_blocks` blocks
 apart. After each block, [`observe_block!`](@ref):
 
-- updates the step size from the block's steps of all chains by `step_size`: by default
+- finds the stuck chains: a chain is stuck once its position, compared at the start and end
+  of each block, has stayed the same over consecutive blocks of at least 10 steps,
+  transitions or draws in all, one block for MCLMC by default. Every MCLMC step of a stuck
+  chain diverged, every MAMS transition was rejected, or every WALNUTS draw returned its
+  start;
+- updates the step size from the block's steps of the chains that are not stuck (of all
+  chains if every chain is stuck) by `step_size`: by default
   [`EnergyNewton`](@ref) for MCLMC, with `target` the energy error variance per dimension
   (`2.6e-4` by default), and for MAMS and WALNUTS [`DualAveraging`](@ref) with `gamma = 0.5`,
   starting at the current step size, with gradient `target - mean(α)` (the acceptance
   probability with `target = 0.9` for MAMS, the acceptance statistic with `target = 0.8` for
   WALNUTS). An Optimisers.jl rule for MCLMC takes the gradient
   `clamp(log(mean(ΔE²) / (d target)), -5, 5) / 6`, plus `1/2` if a step diverged;
-- records the energy statistics of the block (see [`energy_statistics`](@ref));
-- until the last refit, stores the chains' last positions and gradients as one record once
-  the dynamics have advanced a time of at least `record_length` (by default `√d`) since the
-  last record: every `record_length / h` steps for MCLMC, every
-  `⌈record_length / (trajectory_steps h)⌉` transitions for MAMS, and every draw for WALNUTS;
+- records the energy statistics of the block over all chains (see
+  [`energy_statistics`](@ref)) and its mean log density;
+- unless every chain is stuck, restarts each stuck chain at the position, log density and
+  gradient of a chain that is not stuck, the stuck chains in chain order taking the chains
+  that are not stuck in turn. All chains then restart at their positions with fresh
+  velocities, as after a refit. A stuck chain is expected far from the typical set; one
+  after the burn-in points at a problem with the target or the step size, and the warmup
+  ends with a warning that counts these restarts;
+- after the burn-in and until the last refit, stores the chains' positions and gradients as
+  one record once the dynamics have advanced a time of at least `record_length` (by default
+  `√d`) since the last record: every `record_length / h` steps for MCLMC, every
+  `⌈record_length / (trajectory_steps h)⌉` transitions for MAMS, and every draw for WALNUTS. A
+  block after which stuck chains restart stores no record, so that no position is in a
+  record twice;
 - once the gradients per chain reach a fraction in `refits` of `num_warmup`, refits the
   inverse mass from the stored records, after which the step-size rule restarts from the
-  current step size and the chains restart at their positions with fresh velocities. A refit
-  whose records hold fewer than `mass.min_draws` draws is skipped with a warning.
+  current step size and the chains restart at their positions with fresh velocities. A due
+  refit waits until the records hold at least `mass.min_draws` draws and the gradients per
+  chain since the last fit reach those of `min_refit_blocks` blocks (as
+  [`block_length`](@ref) counts them), and the refits due by then run as one fit. If the
+  records hold too few draws when the last refit falls due, no refit runs, a warning says so,
+  and the inverse mass stays the initial one.
+
+The warmup starts with a burn-in, whose draws are not stored. In it the step-size rule aims at
+`burn_in_factor` times `target` for MCLMC, and at `burn_in_accept` (if given and lower than
+`target`) for MAMS and WALNUTS. By default the burn-in target is the target: far from the
+typical set the energy errors exceed any of these targets by orders of magnitude, so the largest
+step the rule takes per block, and the divergences, set the step size there, and a looser target
+does not bring chains started far out to the typical set in fewer gradients. It ends once the
+mean log density of the blocks stops rising (see [`log_density_settled`](@ref)), and at the
+latest half way to the first refit, so that the first fit, which uses the newer half of the
+records, has its records. It does not end after a block in which every chain is stuck, and such
+a block does not count toward the mean log densities. The step-size rule then restarts from the
+current step size.
 
 The records are kept as [`HistoryMassAdaptation`](@ref) `mass` (by default with
 `max_rank = 100` and `max_wide = 80`) keeps its draws, with each record counted as one draw
@@ -39,11 +72,22 @@ inverse mass has the same number of columns at every fit. The schedule settings 
 are not used, and `mass.num_warmup` must equal `num_warmup`, which `mass.stiff.from` refers to.
 
 The trajectory length is `trajectory_steps` times the step size for MAMS, and `√d` for MCLMC
-during adaptation. For MCLMC, a window of `window` gradients per chain (by default 15% of
-`num_warmup`) then runs at the adapted step size `h` and `√d`, recording `window_coordinates`
-evenly spaced coordinates at every step, and the trajectory length is `trajectory_factor h τ`,
-where `τ` is the median over chains of the median over the recorded coordinates of the
-integrated autocorrelation time in steps (see [`autocorrelation_times`](@ref)).
+during adaptation. For MAMS and MCLMC, `window_iterations` windows of `window` gradients per
+chain each (by default 15% of `num_warmup`) then run at the adapted step size `h`, the first
+at trajectory length `√d` and each later one at the trajectory length the one before gave. A
+window records at every step (MCLMC) or transition (MAMS) `window_coordinates` evenly spaced
+coordinates, the coordinates of the scaled position along the directions of the inverse mass
+whose eigenvalue is not 1 (see [`projections`](@ref)), which evenly spaced coordinates can miss
+when they are few among many, and the log density. From the integrated autocorrelation times
+`τ` of the coordinates and projections together, each estimated from all chains together (see
+[`window_times`](@ref)), the trajectory length is `trajectory_factor h` times the arithmetic
+mean of `τ` in steps for MCLMC (factor 0.4, as in BlackJAX), and `trajectory_factor` times the
+window's trajectory length times the harmonic mean of `τ` in transitions for MAMS (factor 0.3,
+and 0.23 with `refresh = :langevin`, as in Robnik, Cohn-Gordon and Seljak 2025); see
+[`window_trajectory_length`](@ref). A final phase of `final` gradients per chain (by default
+10% of `num_warmup` for MAMS and none for MCLMC; see [`final_length`](@ref)) then adapts the
+step size again at that trajectory length. The windows and the final phase come after the
+`num_warmup` gradients.
 """
 struct PooledAdaptation{T, H, R}
     num_warmup::Int
@@ -52,19 +96,24 @@ struct PooledAdaptation{T, H, R}
     mass::H
     step_size::R
     target::Union{T, Nothing}
+    burn_in_factor::T
+    burn_in_accept::Union{T, Nothing}
     trajectory_steps::T
     record_length::Union{T, Nothing}
     min_refit_blocks::Int
     window::Int
     window_coordinates::Int
-    trajectory_factor::T
+    window_iterations::Int
+    trajectory_factor::Union{T, Nothing}
+    final::Union{Int, Nothing}
 end
 
 function PooledAdaptation(
         num_warmup::Integer; block = nothing, refits = DEFAULT_REFITS, mass = nothing,
-        step_size = nothing, target = nothing, trajectory_steps = 10, record_length = nothing,
+        step_size = nothing, target = nothing, burn_in_factor = BURN_IN_FACTOR,
+        burn_in_accept = nothing, trajectory_steps = 10, record_length = nothing,
         min_refit_blocks = 10, window = nothing, window_coordinates = 1000,
-        trajectory_factor = 0.4
+        window_iterations = 1, trajectory_factor = nothing, final = nothing
     )
     num_warmup >= 1 || throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
     isnothing(block) || block >= 1 ||
@@ -93,18 +142,31 @@ function PooledAdaptation(
     window >= 0 || throw(ArgumentError("window must be nonnegative, got $window"))
     window_coordinates >= 1 ||
         throw(ArgumentError("window_coordinates must be at least 1, got $window_coordinates"))
-    trajectory_factor > 0 ||
-        throw(ArgumentError("trajectory_factor must be positive, got $trajectory_factor"))
+    isnothing(trajectory_factor) || trajectory_factor > 0 || throw(
+        ArgumentError("trajectory_factor must be positive or nothing, got $trajectory_factor")
+    )
+    burn_in_factor >= 1 ||
+        throw(ArgumentError("burn_in_factor must be at least 1, got $burn_in_factor"))
+    isnothing(burn_in_accept) || 0 < burn_in_accept < 1 || throw(
+        ArgumentError("burn_in_accept must be in (0, 1) or nothing, got $burn_in_accept")
+    )
+    window_iterations >= 1 ||
+        throw(ArgumentError("window_iterations must be at least 1, got $window_iterations"))
+    isnothing(final) || final >= 0 ||
+        throw(ArgumentError("final must be nonnegative or nothing, got $final"))
     T = float(
         promote_type(
-            eltype(refits), typeof(trajectory_steps), typeof(trajectory_factor)
+            eltype(refits), typeof(trajectory_steps), typeof(burn_in_factor)
         )
     )
     return PooledAdaptation{T, typeof(mass), typeof(step_size)}(
-        num_warmup, block, collect(T, refits), mass, step_size, target, trajectory_steps,
-        record_length, min_refit_blocks, window, window_coordinates, trajectory_factor
+        num_warmup, block, collect(T, refits), mass, step_size, target, burn_in_factor,
+        burn_in_accept, trajectory_steps, record_length, min_refit_blocks, window,
+        window_coordinates, window_iterations, trajectory_factor, final
     )
 end
+
+const BURN_IN_FACTOR = 1
 
 const BLOCKS_PER_WARMUP = 300
 # The gradients of a WALNUTS draw vary with the trajectory; this is a typical count.
@@ -153,21 +215,29 @@ block_target(adapt::PooledAdaptation, ::MCLMC) = something(adapt.target, 2.6e-4)
 block_target(adapt::PooledAdaptation, ::MAMS) = something(adapt.target, 0.9)
 block_target(adapt::PooledAdaptation, ::WALNUTS) = something(adapt.target, 0.8)
 
+# The target of the step-size rule during the burn-in: looser than `block_target`.
+burn_in_target(adapt::PooledAdaptation, alg::MCLMC) =
+    adapt.burn_in_factor * block_target(adapt, alg)
+burn_in_target(adapt::PooledAdaptation, alg) =
+    min(something(adapt.burn_in_accept, block_target(adapt, alg)), block_target(adapt, alg))
+
 step_size_rule(adapt::PooledAdaptation, alg) = something(adapt.step_size, default_rule(alg))
 default_rule(::MCLMC) = EnergyNewton()
 default_rule(alg) = DualAveraging(; gamma = 0.5, shift = 0)
 
 """
-    EnergyNewton(; exponent=6, max_factor=2, winsor=100, divergence_shrink=1.25)
+    EnergyNewton(; exponent=6, max_factor=2, winsor=100, divergence_shrink=1.25,
+                 stuck_shrink=4)
 
-A step-size rule for MCLMC in a [`PooledAdaptation`](@ref), from the energy errors of a
-block's steps of all chains. With `ξ` the mean of `min(ΔE² / d, winsor target)` over the steps
-that did not diverge and have a finite energy error, the log step size moves by
-`-(log ξ - log target) / exponent`, limited to a factor of `max_factor` per block: the step
-that reaches the target if `ξ` grows as `h^exponent`. If a step of the block diverged, the
-next step size is also at most the block's divided by `divergence_shrink`; a block without
-usable steps changes the step size only by that. The adapted step size is the geometric mean
-of the step sizes since the rule last started, over the newer half of them.
+A step-size rule for MCLMC in a [`PooledAdaptation`](@ref), from the energy errors of a block's
+steps of the chains that are not stuck. With `ξ` the mean of `min(ΔE² / d, winsor target)` over
+the steps that did not diverge and have a finite energy error, the log step size moves by
+`-(log ξ - log target) / exponent`, limited to a factor of `max_factor` per block: the step that
+reaches the target if `ξ` grows as `h^exponent`. If a step of the block diverged, the next step
+size is also at most the block's divided by `divergence_shrink`, and if every step diverged, so
+that no chain moved, at most the block's divided by `stuck_shrink`; a block without usable steps
+changes the step size only by these. The adapted step size is the geometric mean of the step
+sizes since the rule last started, over the newer half of them.
 
 The energy error variance of a second-order integrator grows as `h⁶` where the integration
 error is small, so with `exponent = 6` the rule reaches the target in a few blocks from any
@@ -178,7 +248,10 @@ struct EnergyNewton{T}
     max_factor::T
     winsor::T
     divergence_shrink::T
-    function EnergyNewton{T}(exponent, max_factor, winsor, divergence_shrink) where {T}
+    stuck_shrink::T
+    function EnergyNewton{T}(
+            exponent, max_factor, winsor, divergence_shrink, stuck_shrink
+        ) where {T}
         exponent > 0 || throw(ArgumentError("exponent must be positive, got $exponent"))
         max_factor > 1 ||
             throw(ArgumentError("max_factor must be greater than 1, got $max_factor"))
@@ -186,21 +259,29 @@ struct EnergyNewton{T}
         divergence_shrink >= 1 || throw(
             ArgumentError("divergence_shrink must be at least 1, got $divergence_shrink")
         )
-        return new{T}(exponent, max_factor, winsor, divergence_shrink)
+        stuck_shrink >= divergence_shrink || throw(
+            ArgumentError(
+                "stuck_shrink must be at least divergence_shrink = $divergence_shrink, " *
+                    "got $stuck_shrink"
+            )
+        )
+        return new{T}(exponent, max_factor, winsor, divergence_shrink, stuck_shrink)
     end
 end
 
-function EnergyNewton(exponent, max_factor, winsor, divergence_shrink)
+function EnergyNewton(exponent, max_factor, winsor, divergence_shrink, stuck_shrink)
     T = float(
         promote_type(
-            typeof(exponent), typeof(max_factor), typeof(winsor), typeof(divergence_shrink)
+            typeof(exponent), typeof(max_factor), typeof(winsor), typeof(divergence_shrink),
+            typeof(stuck_shrink)
         )
     )
-    return EnergyNewton{T}(exponent, max_factor, winsor, divergence_shrink)
+    return EnergyNewton{T}(exponent, max_factor, winsor, divergence_shrink, stuck_shrink)
 end
 
-EnergyNewton(; exponent = 6, max_factor = 2, winsor = 100, divergence_shrink = 1.25) =
-    EnergyNewton(exponent, max_factor, winsor, divergence_shrink)
+EnergyNewton(;
+    exponent = 6, max_factor = 2, winsor = 100, divergence_shrink = 1.25, stuck_shrink = 4,
+) = EnergyNewton(exponent, max_factor, winsor, divergence_shrink, stuck_shrink)
 
 """
     EnergyNewtonAdapter
@@ -225,22 +306,26 @@ block_adapter(rule::EnergyNewton, h) = EnergyNewtonAdapter(rule, [log(float(h))]
 block_adapter(rule, h) = StepSizeAdapter(h, rule)
 
 """
-    update_block(adapter, adapt::PooledAdaptation, alg, trace, d)
+    update_block(adapter, adapt::PooledAdaptation, alg, trace, d,
+                 target=block_target(adapt, alg))
 
-The step-size adapter after a block's `trace` of all chains on `d` coordinates, and the
+The step-size adapter after a block's `trace` of the chains on `d` coordinates at `target`, and the
 block's statistic for the history: the gradient of the log step size for an Optimisers.jl
 rule, and `log(ξ / target)` for [`EnergyNewton`](@ref).
 """
-function update_block(adapter::StepSizeAdapter, adapt::PooledAdaptation, alg, trace, d)
-    error = block_error(adapt, alg, trace, d)
+function update_block(
+        adapter::StepSizeAdapter, adapt::PooledAdaptation, alg, trace, d,
+        target = block_target(adapt, alg)
+    )
+    error = block_error(adapt, alg, trace, d, target)
     return descend(adapter, error), error
 end
 
 function update_block(
-        adapter::EnergyNewtonAdapter, adapt::PooledAdaptation, alg::MCLMC, trace, d
+        adapter::EnergyNewtonAdapter, adapt::PooledAdaptation, alg::MCLMC, trace, d,
+        target = block_target(adapt, alg)
     )
     rule = adapter.rule
-    target = block_target(adapt, alg)
     errors, diverged = Array(trace.energy_error), Array(trace.diverged)
     usable = filter(isfinite, errors[.!diverged])
     ξ = isempty(usable) ? oftype(target, NaN) :
@@ -250,30 +335,34 @@ function update_block(
     step = isnan(ξ) ? zero(current) :
         clamp((log(ξ) - log(target)) / rule.exponent, -limit, limit)
     next = current - step
-    if any(diverged)
+    if all(diverged)
+        next = min(next, current - log(rule.stuck_shrink))
+    elseif any(diverged)
         next = min(next, current - log(rule.divergence_shrink))
     end
     return EnergyNewtonAdapter(rule, [adapter.log_step_sizes; next]), log(ξ / target)
 end
 
 """
-    block_error(adapt::PooledAdaptation, alg, trace, d)
+    block_error(adapt::PooledAdaptation, alg, trace, d, target=block_target(adapt, alg))
 
-The gradient of the log step size from a block's `trace` of all chains on `d` coordinates (see
-[`PooledAdaptation`](@ref)): positive when the step size should shrink.
+The gradient of the log step size from a block's `trace` of the chains on `d` coordinates at
+`target` (see [`PooledAdaptation`](@ref)): positive when the step size should shrink.
 """
-function block_error(adapt::PooledAdaptation, alg::MCLMC, trace, d)
+function block_error(
+        adapt::PooledAdaptation, alg::MCLMC, trace, d, target = block_target(adapt, alg)
+    )
     errors = filter(isfinite, Array(trace.energy_error))
     ξ = isempty(errors) ? Inf : sum(abs2, errors) / (length(errors) * d)
     penalty = any(Array(trace.diverged)) ? 0.5 : 0.0
-    return clamp(log(ξ / block_target(adapt, alg)), -5, 5) / 6 + penalty
+    return clamp(log(ξ / target), -5, 5) / 6 + penalty
 end
 
-block_error(adapt::PooledAdaptation, alg::MAMS, trace, d) =
-    block_target(adapt, alg) - mean_of(Array(trace.accept_prob))
+block_error(adapt::PooledAdaptation, alg::MAMS, trace, d, target = block_target(adapt, alg)) =
+    target - mean_of(Array(trace.accept_prob))
 
-block_error(adapt::PooledAdaptation, alg::WALNUTS, trace, d) =
-    block_target(adapt, alg) - mean_of(Array(trace.accept_stat))
+block_error(adapt::PooledAdaptation, alg::WALNUTS, trace, d, target = block_target(adapt, alg)) =
+    target - mean_of(Array(trace.accept_stat))
 
 """
     energy_statistics(trace, d)
@@ -448,12 +537,17 @@ end
     PooledState
 
 The host state of a [`PooledAdaptation`](@ref): the sampler, the step-size adapter, the inverse
-mass and its stiff summary, the store of records, the trajectory length during adaptation (for
-MCLMC), the gradients per chain so far, the record length (see [`PooledAdaptation`](@ref)) and
-the time the dynamics have advanced since the last record, the index of the next refit, and the history of the blocks: the step size each
-ran with, its statistic for the step-size rule (see [`update_block`](@ref)), its
-[`energy_statistics`](@ref) (`NaN` for WALNUTS), the gradients per chain after it, and whether
-a record was stored and a refit followed after it.
+mass and its stiff summary, the store of records, the steps, transitions or draws over which
+each chain's position has not changed (counted in whole blocks), the trajectory length (for
+MCLMC, and for MAMS once it no longer follows the step size), whether the MAMS trajectory length
+follows the step size, the gradients per chain so far, the record length (see
+[`PooledAdaptation`](@ref)) and the time the dynamics have advanced since the last record, the
+index of the next refit, the gradients per chain at the last fit (`nothing` before the first),
+whether the burn-in is on, the mean log densities of its blocks, and the history of the blocks:
+the step size each ran with, its statistic for the step-size rule (see [`update_block`](@ref)),
+its [`energy_statistics`](@ref) (`NaN` for WALNUTS), its mean log density over the steps of all
+chains, the gradients per chain after it, whether it was part of the burn-in, whether a record
+was stored and a refit followed after it, and the number of stuck chains restarted after it.
 """
 mutable struct PooledState{G, A, L, S, M, T}
     alg::G
@@ -461,19 +555,24 @@ mutable struct PooledState{G, A, L, S, M, T}
     inverse_mass::L
     stiff::S
     store::M
+    unmoved::Vector{Int}
     trajectory_length::T
+    tied::Bool
     gradients::Int
     record_length::T
     since_record::T
     next_refit::Int
+    last_fit::Union{Int, Nothing}
+    burn_in::Bool
+    burn_in_logp::Vector{T}
     history::NamedTuple{
         (
-            :step_size, :error, :energy_var, :divergent, :mean_energy_error, :gradients,
-            :record, :refit,
+            :step_size, :error, :energy_var, :divergent, :mean_energy_error, :logp,
+            :gradients, :burn_in, :record, :refit, :restarted,
         ),
         Tuple{
-            Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{Int}, Vector{Bool},
-            Vector{Bool},
+            Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{Int},
+            Vector{Bool}, Vector{Bool}, Vector{Bool}, Vector{Int},
         },
     }
 end
@@ -484,7 +583,7 @@ end
 The [`PooledState`](@ref) for chains at the columns of `Θ` (on the host), starting from
 `step_size` (by default `√d / 5` for MAMS, `√d / 4` for MCLMC and 1 for WALNUTS) and
 `inverse_mass` (ones by default, or a vector holding the diagonal, or a
-[`LowRankInverseMass`](@ref) of the rank of the fits).
+[`LowRankInverseMass`](@ref) of the rank of the fits), in the burn-in.
 """
 function init(
         adapt::PooledAdaptation, alg::Sampler, Θ::AbstractMatrix; step_size = nothing,
@@ -507,12 +606,13 @@ function init(
     T = typeof(h)
     return PooledState(
         alg, block_adapter(rule, h), low_rank,
-        initial_stiff_summary(adapt.mass.stiff, low_rank), PooledMassStore(Θ),
-        sqrt(T(d)), 0, T(something(adapt.record_length, sqrt(T(d)))), zero(T),
-        firstindex(adapt.refits),
+        initial_stiff_summary(adapt.mass.stiff, low_rank), PooledMassStore(Θ), zeros(Int, K),
+        sqrt(T(d)), true, 0, T(something(adapt.record_length, sqrt(T(d)))), zero(T),
+        firstindex(adapt.refits), nothing, true, T[],
         (;
             step_size = T[], error = T[], energy_var = T[], divergent = T[],
-            mean_energy_error = T[], gradients = Int[], record = Bool[], refit = Bool[],
+            mean_energy_error = T[], logp = T[], gradients = Int[], burn_in = Bool[],
+            record = Bool[], refit = Bool[], restarted = Int[],
         )
     )
 end
@@ -534,37 +634,122 @@ current_parameters(adapt::PooledAdaptation, pstate::PooledState) =
     Walnuts.parameters(adapt::PooledAdaptation, pstate::PooledState)
 
 The parameters reached: the adapted step size (see [`adapted_step_size`](@ref)), the inverse
-mass and, for MAMS and MCLMC, the trajectory length during adaptation.
+mass and, for MAMS and MCLMC, the current trajectory length.
 """
 parameters(adapt::PooledAdaptation, pstate::PooledState) =
     sampler_parameters(adapt, pstate, adapted_step_size(pstate.step_size))
 
 sampler_parameters(adapt, pstate::PooledState{<:WALNUTS}, h) =
     WalnutsParameters(h, pstate.inverse_mass)
-sampler_parameters(adapt, pstate::PooledState{<:MAMS}, h) =
-    IsokineticParameters(h, adapt.trajectory_steps * h, pstate.inverse_mass)
+sampler_parameters(adapt, pstate::PooledState{<:MAMS}, h) = IsokineticParameters(
+    h, pstate.tied ? adapt.trajectory_steps * h : pstate.trajectory_length,
+    pstate.inverse_mass
+)
 sampler_parameters(adapt, pstate::PooledState{<:MCLMC}, h) =
     IsokineticParameters(h, pstate.trajectory_length, pstate.inverse_mass)
 
 refit_gradients(adapt::PooledAdaptation, i) = adapt.refits[i] * adapt.num_warmup
 
-"""
-    observe_block!(pstate::PooledState, adapt::PooledAdaptation, chains::Chains, trace)
+refit_due(pstate::PooledState, adapt::PooledAdaptation) =
+    pstate.next_refit <= lastindex(adapt.refits) &&
+    pstate.gradients >= refit_gradients(adapt, pstate.next_refit)
 
-Updates `pstate` with a block's `trace` and the `chains` it ended at (see
-[`PooledAdaptation`](@ref)). Returns whether the inverse mass was refit, in which case the
-chains must restart at their positions with fresh velocities.
+refit_spaced(pstate::PooledState, adapt::PooledAdaptation, alg) =
+    isnothing(pstate.last_fit) || pstate.gradients - pstate.last_fit >=
+    adapt.min_refit_blocks * block_length(adapt, alg) * unit_gradients(adapt, alg)
+
+# The gradients per chain by which the burn-in ends: half way to the first refit, so the first
+# fit, which uses the newer half of the records, has its records.
+burn_in_limit(adapt::PooledAdaptation) =
+    (isempty(adapt.refits) ? 0.05 : first(adapt.refits)) / 2 * adapt.num_warmup
+
+const SETTLE_BLOCKS = 5
+
 """
-function observe_block!(pstate::PooledState, adapt::PooledAdaptation, chains::Chains, trace)
+    log_density_settled(means)
+
+Whether the mean log densities `means` of consecutive blocks have stopped rising: the mean of
+the last 5 is at most 2 standard errors above the mean of the 5 before.
+"""
+function log_density_settled(means)
+    m = SETTLE_BLOCKS
+    length(means) >= 2m || return false
+    recent = means[(end - m + 1):end]
+    previous = means[(end - 2m + 1):(end - m)]
+    spread(x) = sum(abs2, x .- mean_of(x)) / (m - 1)
+    return mean_of(recent) - mean_of(previous) <= 2 * sqrt((spread(recent) + spread(previous)) / m)
+end
+
+# The steps, transitions or draws over which a chain's position stays the same before it counts
+# as stuck.
+const STUCK_STEPS = 10
+
+"""
+    unmoved_chains(from, Θ)
+
+Whether each chain's position `Θ[:, k]` at the end of a block equals its position `from[:, k]`
+at the start.
+"""
+function unmoved_chains(from, Θ)
+    axes(from) == axes(Θ) || throw(
+        DimensionMismatch("the positions at the start and end of a block must match: " *
+            "$(axes(from)) vs $(axes(Θ))")
+    )
+    return map(k -> view(Θ, :, k) == view(from, :, k), axes(Θ, 2))
+end
+
+"""
+    restart_sources(stuck)
+
+The chain each chain restarts from: itself if it is not stuck, and for the stuck chains in
+order the chains that are not stuck in turn; itself for every chain if all are stuck.
+"""
+function restart_sources(stuck)
+    sources = collect(eachindex(stuck))
+    moving = findall(!, stuck)
+    isempty(moving) && return sources
+    for (i, k) in enumerate(findall(stuck))
+        sources[k] = moving[mod1(i, length(moving))]
+    end
+    return sources
+end
+
+# The fields of a block's `trace` besides the positions, of the chains `columns`, on the host.
+trace_chains(trace, columns) = map(
+    x -> selectdim(Array(x), ndims(x), columns),
+    NamedTuple{filter(!=(:positions), keys(trace))}(trace)
+)
+
+"""
+    observe_block!(pstate::PooledState, adapt::PooledAdaptation, from, chains::Chains, trace)
+
+Updates `pstate` with a block's `trace` and the `chains` it ended at, from the chains'
+positions `from` (on the host) at its start (see [`PooledAdaptation`](@ref)). Returns the
+positions (on the host) at which the chains must restart with fresh velocities, after a refit
+or when a chain is stuck, and `nothing` otherwise.
+"""
+function observe_block!(
+        pstate::PooledState, adapt::PooledAdaptation, from, chains::Chains, trace
+    )
     Θ = Array(chains.state.θ)
     d, K = size(Θ)
+    n = size(trace.positions, 2)
+    pstate.unmoved = ifelse.(unmoved_chains(from, Θ), pstate.unmoved .+ n, 0)
+    stuck = pstate.unmoved .>= STUCK_STEPS
+    moving = findall(!, stuck)
+    restarting = any(stuck) && !isempty(moving)
+    sources = restart_sources(stuck)
     alg = pstate.alg
     h = step_size(pstate.step_size)
-    pstate.step_size, error = update_block(pstate.step_size, adapt, alg, trace, d)
+    burn_in = pstate.burn_in
+    target = burn_in ? burn_in_target(adapt, alg) : block_target(adapt, alg)
+    step_trace = restarting ? trace_chains(trace, moving) : trace
+    pstate.step_size, error = update_block(pstate.step_size, adapt, alg, step_trace, d, target)
     energy = block_energy(alg, trace, d)
+    logp = mean_of(Array(trace.logp))
     pstate.gradients += round(Int, sum(Array(trace.num_grads)) / K)
-    pstate.since_record += block_time(adapt, alg, h, size(trace.positions, 2))
-    record = !isempty(adapt.refits) &&
+    pstate.since_record += block_time(adapt, alg, h, n)
+    record = !burn_in && !restarting && !isempty(adapt.refits) &&
         pstate.gradients <= refit_gradients(adapt, lastindex(adapt.refits)) &&
         pstate.since_record >= pstate.record_length
     if record
@@ -572,23 +757,39 @@ function observe_block!(pstate::PooledState, adapt::PooledAdaptation, chains::Ch
         pstate.since_record = zero(pstate.since_record)
     end
     refit = false
-    if pstate.next_refit <= lastindex(adapt.refits) &&
-            pstate.gradients >= refit_gradients(adapt, pstate.next_refit)
-        pstate.next_refit += 1
+    if refit_due(pstate, adapt) && refit_spaced(pstate, adapt, alg)
         fit = fit_pooled(
             pstate.store, adapt.mass, pstate.inverse_mass, pstate.gradients, pstate.stiff
         )
-        if isnothing(fit)
-            held_draws = length(pstate.store.records) * K
-            @warn "skipped the refit at $(adapt.refits[pstate.next_refit - 1]) of the " *
-                "warmup ($(pstate.gradients) gradients per chain): its records hold " *
-                "$held_draws draws, fewer than mass.min_draws = $(adapt.mass.min_draws)"
-        else
+        last_refit = lastindex(adapt.refits)
+        if !isnothing(fit)
             pstate.inverse_mass, pstate.stiff = fit
             pstate.step_size = block_adapter(
                 step_size_rule(adapt, alg), step_size(pstate.step_size)
             )
+            pstate.last_fit = pstate.gradients
+            while refit_due(pstate, adapt)
+                pstate.next_refit += 1
+            end
             refit = true
+        elseif pstate.gradients >= refit_gradients(adapt, last_refit)
+            pstate.next_refit = last_refit + 1
+            held_draws = length(pstate.store.records) * K
+            @warn "no refit of the inverse mass ran: when the last refit, at " *
+                "$(adapt.refits[last_refit]) of the warmup, was due ($(pstate.gradients) " *
+                "gradients per chain), the records held $held_draws draws, fewer than " *
+                "mass.min_draws = $(adapt.mass.min_draws), so the inverse mass is the " *
+                "initial one"
+        end
+    end
+    if burn_in && !all(stuck)
+        push!(pstate.burn_in_logp, logp)
+        if log_density_settled(pstate.burn_in_logp) || pstate.gradients >= burn_in_limit(adapt)
+            pstate.burn_in = false
+            pstate.since_record = zero(pstate.since_record)
+            refit || (pstate.step_size = block_adapter(
+                step_size_rule(adapt, alg), step_size(pstate.step_size)
+            ))
         end
     end
     push!(pstate.history.step_size, h)
@@ -596,10 +797,28 @@ function observe_block!(pstate::PooledState, adapt::PooledAdaptation, chains::Ch
     push!(pstate.history.energy_var, energy.energy_var)
     push!(pstate.history.divergent, energy.divergent)
     push!(pstate.history.mean_energy_error, energy.mean_energy_error)
+    push!(pstate.history.logp, logp)
     push!(pstate.history.gradients, pstate.gradients)
+    push!(pstate.history.burn_in, burn_in)
     push!(pstate.history.record, record)
     push!(pstate.history.refit, refit)
-    return refit
+    push!(pstate.history.restarted, restarting ? count(stuck) : 0)
+    restarting && (pstate.unmoved[stuck] .= 0)
+    return refit || restarting ? Θ[:, sources] : nothing
+end
+
+"""
+    warn_restarts(history)
+
+Warns if the [`PooledState`](@ref) `history` restarted a stuck chain after the burn-in.
+"""
+function warn_restarts(history)
+    after = findall(i -> !history.burn_in[i] && history.restarted[i] > 0, eachindex(history.restarted))
+    isempty(after) && return nothing
+    @warn "$(sum(history.restarted[after])) restarts of stuck chains after the burn-in, in " *
+        "blocks $after: a chain that stops moving inside the typical set points at a problem " *
+        "with the target or the step size"
+    return nothing
 end
 
 # The time the dynamics advance in a block of `n` steps or transitions at step size `h`; a
@@ -616,21 +835,113 @@ The rows `rows` of the `d × n × K` array `positions`, on the host.
 host_rows(positions, rows) = Array(positions[rows, :, :])
 
 """
-    window_trajectory_length(adapt::PooledAdaptation, positions, h)
+    projections(positions, stds, vecs)
 
-The MCLMC trajectory length from the window's `positions` (coordinates × steps × chains) at
-step size `h` (see [`PooledAdaptation`](@ref)).
+The `r × n × K` coordinates of the `d × n × K` array `positions`, scaled by `stds`, along the
+`r` orthonormal columns of `vecs`.
 """
-function window_trajectory_length(adapt::PooledAdaptation, positions, h)
-    τ = map(axes(positions, 3)) do k
-        times = filter(isfinite, autocorrelation_times(view(positions, :, :, k)))
-        isempty(times) && throw(
-            ArgumentError("no recorded coordinate of chain $k varies over the window")
-        )
-        median_of(times)
-    end
-    return adapt.trajectory_factor * h * median_of(τ)
+function projections(positions, stds, vecs)
+    d, n, K = size(positions)
+    return reshape(vecs' * (reshape(positions, d, n * K) ./ stds), size(vecs, 2), n, K)
 end
+
+"""
+    host_projections(positions, stds, vecs)
+
+The [`projections`](@ref) of `positions`, on the host.
+"""
+host_projections(positions, stds, vecs) = Array(projections(positions, stds, vecs))
+
+# The scale and the directions of the inverse mass whose eigenvalue is not 1, which the
+# window records the positions along.
+function projected_directions(inverse_mass::LowRankInverseMass)
+    (; stds, vecs, vals) = inverse_mass
+    columns = findall(!isone, Array(vals))
+    return Array(stds), Array(vecs)[:, columns]
+end
+
+"""
+    multichain_times(x)
+
+For each row of the `rows × n × K` array `x`, the integrated autocorrelation time of its `K`
+chains together, by the multi-chain estimate of Stan (Vehtari et al. 2021, without rank
+normalization or splitting), or `NaN` if the row does not vary. With `γ_t` the mean over chains
+of the autocovariance at lag `t` of each chain about its own mean (divided by `n`), `W` the mean
+of the chains' variances, `n γ_0 / (n - 1)`, and `B / n` the variance of the chain means, the
+autocorrelation at lag `t ≥ 1` is `ρ_t = 1 - (W - γ_t) / var⁺` with
+`var⁺ = (n - 1) W / n + B / n`, and `ρ_0 = 1`; the time follows by
+[`initial_monotone_time`](@ref). A component that changes little over the window differs
+between the chains, so the between-chain variance keeps it in `var⁺` and in `ρ_t`, where
+centering each chain on its own mean would remove it.
+"""
+function multichain_times(x)
+    n, K = size(x, 2), size(x, 3)
+    n >= 2 || throw(ArgumentError("the autocorrelation times need at least 2 steps, got $n"))
+    return map(axes(x, 1)) do j
+        chains = [view(x, j, :, k) for k in axes(x, 3)]
+        means = map(mean_of, chains)
+        centered = map((c, m) -> c .- m, chains, means)
+        γ(t) = sum(c -> lagged_dot(c, t), centered) / (K * n)
+        γ0 = γ(0)
+        within = γ0 * n / (n - 1)
+        between = K > 1 ? sum(abs2, means .- mean_of(means)) / (K - 1) : zero(γ0)
+        var_plus = γ0 + between
+        var_plus > 0 || return oftype(var_plus, NaN)
+        ρ(t) = t == 0 ? one(var_plus) : 1 - (within - γ(t)) / var_plus
+        initial_monotone_time(ρ, n)
+    end
+end
+
+# The sum of the products of the vector `c` with itself shifted by `t`.
+lagged_dot(c, t) =
+    dot(view(c, firstindex(c):(lastindex(c) - t)), view(c, (firstindex(c) + t):lastindex(c)))
+
+"""
+    window_times(positions, projected, logp)
+
+The integrated autocorrelation times over a window, of all chains together (see
+[`multichain_times`](@ref)), of the recorded coordinates `positions` and projections
+`projected` (rows × steps × chains), and of the log density `logp` (steps × chains), as
+`(; coordinates, projections, logp)`.
+"""
+function window_times(positions, projected, logp)
+    logp_rows = reshape(permutedims(logp), 1, size(logp, 1), size(logp, 2))
+    return (;
+        coordinates = multichain_times(positions), projections = multichain_times(projected),
+        logp = only(multichain_times(logp_rows)),
+    )
+end
+
+window_factor(adapt::PooledAdaptation, ::MCLMC) = something(adapt.trajectory_factor, 0.4)
+window_factor(adapt::PooledAdaptation, alg::MAMS) =
+    something(adapt.trajectory_factor, mams_trajectory_factor(alg))
+
+"""
+    window_trajectory_length(adapt::PooledAdaptation, alg, times, h, L)
+
+The trajectory length from the [`window_times`](@ref) `times` of a window at step size `h` and
+trajectory length `L`, from the times `τ` of the recorded coordinates and projections together:
+for MCLMC, `trajectory_factor h` times their arithmetic mean in steps (as in BlackJAX); for
+MAMS, `trajectory_factor L` times their harmonic mean in transitions (as in Robnik,
+Cohn-Gordon and Seljak 2025).
+"""
+function window_trajectory_length(adapt::PooledAdaptation, alg, times, h, L)
+    τ = filter(isfinite, [times.coordinates; times.projections])
+    isempty(τ) && throw(ArgumentError("no recorded coordinate varies over the window"))
+    return window_trajectory_length(adapt, alg, τ, h, L, window_factor(adapt, alg))
+end
+
+window_trajectory_length(adapt, ::MCLMC, τ, h, L, factor) = factor * h * mean_of(τ)
+window_trajectory_length(adapt, ::MAMS, τ, h, L, factor) = factor * L * length(τ) / sum(inv, τ)
+
+"""
+    final_length(adapt::PooledAdaptation, alg)
+
+The gradients per chain of the final phase: `adapt.final`, or by default 10% of `num_warmup`
+for MAMS, whose acceptance depends on the trajectory length, and none for MCLMC.
+"""
+final_length(adapt::PooledAdaptation, alg) =
+    something(adapt.final, alg isa MAMS ? round(Int, 0.1 * adapt.num_warmup) : 0)
 
 """
     Walnuts.warmup(rngs, adapt::PooledAdaptation, alg, ℓ, Θ; step_size=nothing,
@@ -643,15 +954,18 @@ drawing from `rngs[k]`. Each block is `run(rngs, alg, ℓ, params, chains, n)` w
 length, chains (re)start as `start(rngs, device(Θ))`, and the parameters are passed as
 `device(params)`; for a compiled run, `run` and `start` are compiled functions and `device`
 moves arrays to the device. After each block, `between_blocks(chains, (; phase, block,
-gradients))`, if given, returns the chains to continue with; `phase` is `:adaptation` or
-`:window`.
+gradients))`, if given, returns the chains to continue with; `phase` is `:adaptation`,
+`:window` or `:final`.
 
-With `check`, the MCLMC warmup ends with [`check_energy`](@ref) at the adaptation's target
-on the blocks of the window, which run at the adapted step size, or without a window on the
-adaptation blocks after the last refit, and throws if they fail it.
+With `check`, the MCLMC warmup ends with [`check_energy`](@ref) at the adaptation's target on
+the blocks of its last phase: the final phase, or the last window, which run at the adapted
+step size, or without a window the adaptation blocks after the last refit. It throws if they
+fail it.
 
 Returns `(chains, params, history)`: the chains reached, the parameters to sample with, and the
-block history of the [`PooledState`](@ref) with the window's trajectory length.
+block history of the [`PooledState`](@ref) and, after a window, the trajectory length and the
+windows, each with the autocorrelation times of its recorded coordinates, projections and
+log density (see [`window_times`](@ref)) and the trajectory length it gave.
 """
 function warmup(
         rngs, adapt::PooledAdaptation, alg::Sampler, ℓ, Θ::AbstractMatrix;
@@ -660,49 +974,81 @@ function warmup(
         between_blocks = nothing, check = true
     )
     pstate = init(adapt, alg, Θ; step_size, inverse_mass)
-    d = size(Θ, 1)
+    d, K = size(Θ)
     n = block_length(adapt, alg)
     hook(chains, phase, block, gradients) = isnothing(between_blocks) ? chains :
         between_blocks(chains, (; phase, block, gradients))
+    block_gradients(trace) = round(Int, sum(Array(trace.num_grads)) / K)
     chains = start(rngs, device(Θ))
     block = 0
-    # The energy errors of the blocks since the last refit.
+    # The energy errors of the blocks of the current phase.
     energies = []
     while pstate.gradients < adapt.num_warmup
         block += 1
+        from = Array(chains.state.θ)
         chains, trace = run(rngs, alg, ℓ, device(current_parameters(adapt, pstate)), chains, n)
-        if observe_block!(pstate, adapt, chains, trace)
-            chains = start(rngs, device(Array(chains.state.θ)))
+        restart = observe_block!(pstate, adapt, from, chains, trace)
+        isnothing(restart) || (chains = start(rngs, device(restart)))
+        if last(pstate.history.refit)
             empty!(energies)
         else
             alg isa MCLMC && push!(energies, host_energy(trace))
         end
         chains = hook(chains, :adaptation, block, pstate.gradients)
     end
-    params = parameters(adapt, pstate)
-    if !(alg isa MCLMC && adapt.window > 0)
-        alg isa MCLMC && check && check_energy(energies, d; target = block_target(adapt, alg))
-        return chains, params, pstate.history
+    history = pstate.history
+    target = block_target(adapt, alg)
+    if alg isa WALNUTS || adapt.window == 0
+        warn_restarts(pstate.history)
+        alg isa MCLMC && check && check_energy(energies, d; target)
+        return chains, parameters(adapt, pstate), history
     end
+    h = adapted_step_size(pstate.step_size)
+    L = sqrt(oftype(h, d))
     rows = unique(round.(Int, range(1, d; length = min(adapt.window_coordinates, d))))
-    window_params = IsokineticParameters(
-        params.step_size, sqrt(oftype(params.step_size, d)), params.inverse_mass
-    )
-    recorded = Array{eltype(Θ), 3}[]
-    empty!(energies)
-    gradients = 0
-    while gradients < adapt.window
-        block += 1
-        chains, trace = run(rngs, alg, ℓ, device(window_params), chains, n)
-        push!(recorded, host_rows(trace.positions, rows))
-        push!(energies, host_energy(trace))
-        gradients += round(Int, sum(Array(trace.num_grads)) / size(Θ, 2))
-        chains = hook(chains, :window, block, gradients)
+    stds, directions = projected_directions(pstate.inverse_mass)
+    windows = []
+    for _ in 1:adapt.window_iterations
+        params = IsokineticParameters(h, L, pstate.inverse_mass)
+        positions, projected, logps = Array{eltype(Θ), 3}[], Array{eltype(Θ), 3}[], Matrix{eltype(Θ)}[]
+        empty!(energies)
+        gradients = 0
+        while gradients < adapt.window
+            block += 1
+            chains, trace = run(rngs, alg, ℓ, device(params), chains, n)
+            push!(positions, host_rows(trace.positions, rows))
+            push!(projected, host_projections(trace.positions, stds, directions))
+            push!(logps, Array(trace.logp))
+            push!(energies, host_energy(trace))
+            gradients += block_gradients(trace)
+            chains = hook(chains, :window, block, gradients)
+        end
+        times = window_times(cat(positions...; dims = 2), cat(projected...; dims = 2), reduce(vcat, logps))
+        L = window_trajectory_length(adapt, alg, times, h, L)
+        push!(windows, (; times..., trajectory_length = L))
     end
-    check && check_energy(energies, d; target = block_target(adapt, alg))
-    L = window_trajectory_length(adapt, cat(recorded...; dims = 2), params.step_size)
-    params = IsokineticParameters(params.step_size, L, params.inverse_mass)
-    return chains, params, merge(pstate.history, (; trajectory_length = L))
+    pstate.trajectory_length = L
+    pstate.tied = false
+    if final_length(adapt, alg) > 0
+        pstate.step_size = block_adapter(step_size_rule(adapt, alg), h)
+        empty!(energies)
+        gradients = 0
+        while gradients < final_length(adapt, alg)
+            block += 1
+            chains, trace = run(rngs, alg, ℓ, device(current_parameters(adapt, pstate)), chains, n)
+            pstate.step_size, _ = update_block(pstate.step_size, adapt, alg, trace, d)
+            push!(energies, host_energy(trace))
+            gradients += block_gradients(trace)
+            chains = hook(chains, :final, block, gradients)
+        end
+    end
+    warn_restarts(pstate.history)
+    alg isa MCLMC && check && check_energy(energies, d; target)
+    return chains, parameters(adapt, pstate),
+        merge(history, (; trajectory_length = L, windows = Tuple(windows)))
 end
 
-host_energy(trace) = (; energy_error = Array(trace.energy_error), diverged = Array(trace.diverged))
+host_energy(trace) = (;
+    energy_error = Array(trace.energy_error),
+    diverged = haskey(trace, :diverged) ? Array(trace.diverged) : falses(size(trace.energy_error)),
+)

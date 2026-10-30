@@ -5,7 +5,8 @@ CurrentModule = Walnuts
 # Pooled adaptation
 
 [`PooledAdaptation`](@ref) adapts one set of parameters (step size, inverse mass and, for
-[`MCLMC`](@ref), trajectory length) for `K` chains that sample together as [`Chains`](@ref).
+[`MCLMC`](@ref) and [`MAMS`](@ref), trajectory length) for `K` chains that sample together as
+[`Chains`](@ref).
 The adaptation runs on the host. Between its updates, all chains take a block of steps in one
 compiled run, so the gradients of all chains are evaluated together.
 
@@ -22,19 +23,57 @@ as `run`, a compiled chain constructor as `start`, and a function that moves arr
 device as `device`. The parameters keep the same array shapes at every refit, so one compiled
 block run serves the whole warmup. `between_blocks(chains, (; phase, block, gradients))` is
 called after every block and returns the chains to continue with. It is where moves specific to
-a problem go.
+a problem go. `phase` is `:adaptation`, `:window` or `:final`.
+
+## The burn-in
+
+The warmup starts with a burn-in, which stores no records. In it the step-size rule can aim at a
+looser target: `burn_in_factor` times `target` for MCLMC, and `burn_in_accept` (if given and
+lower than `target`) for MAMS and WALNUTS. By default the burn-in target is the target. Chains
+started far from the typical set take energy errors that exceed any of these targets by orders
+of magnitude, so the largest step the rule takes per block, and the divergences, set the step
+size there; on Gaussian and banana-shaped targets with chains started 10 standard deviations
+out, targets up to ``10^8`` times looser did not reach the typical set in fewer gradients. It
+ends once the mean log density of the blocks stops rising (see [`log_density_settled`](@ref)),
+and at the latest half way to the first refit, so the first fit, which uses the newer half of
+the records, has its records. It does not end after a block in which every chain is stuck, and
+such a block does not count toward the mean log densities. The step-size rule then restarts from
+the current step size.
 
 ## What happens after each block
 
-1. The step size is updated from the block's steps of all chains (see below), and the block's
-   energy statistics are recorded in the history (see [`energy_statistics`](@ref)).
-2. Once the dynamics have advanced a time of at least `record_length` since the last record,
-   the chains' final positions and gradients are stored as one record. This continues until
-   the last refit.
-3. When the gradients per chain pass a fraction in `refits` of the budget, the inverse mass is
+1. Stuck chains are found. A chain is stuck once its position, compared at the start and end
+   of each block, has stayed the same over consecutive blocks of at least 10 steps,
+   transitions or draws in all; for MCLMC, whose default blocks are at least 10 steps long,
+   that is one block in which every step diverged. For MAMS every transition was rejected, and for
+   WALNUTS every draw returned its start.
+2. The step size is updated from the block's steps of the chains that are not stuck (see
+   below), or of all chains if every chain is stuck. A stuck chain's divergences or
+   rejections would otherwise keep shrinking the step size for the chains that move, without
+   freeing the stuck one. The block's energy statistics over all chains and its mean log
+   density are recorded in the history (see [`energy_statistics`](@ref)).
+3. Unless every chain is stuck, each stuck chain restarts at the position, log density and
+   gradient of a chain that is not stuck: the stuck chains, in chain order, take the chains
+   that are not stuck in turn. All chains then restart at their positions with fresh
+   velocities, as after a refit. The `restarted` column of the history counts the restarted
+   chains of each block. Far from the typical set, where a chain can diverge on every step,
+   restarts are expected; a restart after the burn-in points at a problem with the target or
+   the step size, and the warmup ends with a warning that gives their number and blocks.
+4. After the burn-in, once the dynamics have advanced a time of at least `record_length` since
+   the last record, the chains' final positions and gradients are stored as one record. A block
+   after which stuck chains restart stores no record, so that no position is in a record twice;
+   the next block does. This continues until the last refit.
+5. When the gradients per chain pass a fraction in `refits` of the budget, the inverse mass is
    refit from the stored records. The step-size rule then restarts from the current step size,
-   and the chains restart at their positions with fresh velocities. A refit whose records hold
-   fewer than `mass.min_draws` draws is skipped with a warning that names it.
+   and the chains restart at their positions with fresh velocities. A due refit waits until
+   the records hold at least `mass.min_draws` draws and at least `min_refit_blocks` blocks of
+   gradients per chain have passed since the last fit; the refits due by then run as one fit.
+   Far from the typical set records can come slowly: a record comes at most once per block,
+   and there the step size can be small or, with step halving, a block can take many times its
+   usual gradients, so the first fit can come after several refits are due. The `refit` column of
+   the history shows the blocks after which a fit ran. If the records hold too few draws when
+   the last refit falls due, no refit runs, a warning says so, and the inverse mass stays the
+   initial one.
 
 The default refits are at 5, 10, 15, 20, 30, 40, 50, 60 and 70% of the budget. After the last
 refit the inverse mass is fixed and only the step size adapts.
@@ -62,16 +101,16 @@ Records are spaced by the time the dynamics advance, not by blocks. With ``r`` t
 ``\lceil r/(s h) \rceil`` transitions for MAMS, and every draw for WALNUTS. Records are taken
 at the end of a block, so with blocks shorter than the spacing a record comes every few blocks,
 and with longer blocks one comes every block. A record holds all `K` chains, and the store
-keeps or drops a record as a whole. When the store is full, it drops every other record, so every chain stays
-equally represented at every stride. A fit uses at most `max_fit_draws ÷ K` evenly spaced
-records from the newer half of the records. The fitted inverse mass has the same number of
-columns at every refit, with unit eigenvalues in the unused ones.
+keeps or drops a record as a whole. When the store is full, it drops every other record, so
+every chain stays equally represented at every stride. A fit uses at most `max_fit_draws ÷ K`
+evenly spaced records from the newer half of the records. The fitted inverse mass has the same
+number of columns at every refit, with unit eigenvalues in the unused ones.
 
 ## The step size
 
 For MCLMC the default rule is [`EnergyNewton`](@ref). With ``\xi`` the mean of
-``\min(\Delta E^2/d,\ 100\,\mathrm{target})`` over the block's steps that did not diverge, it
-moves the log step size by
+``\min(\Delta E^2/d,\ 100\,\mathrm{target})`` over the steps that did not diverge of the
+block's chains that are not stuck, it moves the log step size by
 
 ```math
 \log h \leftarrow \log h - \mathrm{clamp}\!\left(\frac{\log \xi - \log \mathrm{target}}{6},
@@ -81,7 +120,9 @@ moves the log step size by
 The energy error variance of a second-order integrator grows as ``h^6`` where the integration
 error is small, so this is the step that reaches the target, and it does so in a few blocks from
 any start. A block with a divergence also shrinks the step size by 1.25 for the next block, but
-does not cap it afterwards. The limit on each step's ``\Delta E^2/d`` keeps one large error
+does not cap it afterwards, and a block in which every step diverged, so that no chain moved,
+shrinks it by 4: a chain started far out whose every step diverges reaches a step size at which
+it moves in a few blocks. The limit on each step's ``\Delta E^2/d`` keeps one large error
 from setting the step size of a block. The adapted step size is the geometric mean of the step
 sizes over the newer half of the blocks since the last refit, which removes the scatter of
 single blocks. The default `target` is ``2.6 \times 10^{-4}``. Scaling a step size by ``s``
@@ -103,24 +144,63 @@ all chains. The warmup history holds them for every block. Between blocks of sam
 [`check_energy`](@ref) throws when the variance exceeds 4 times the target or more than 1% of
 the steps diverge, so a run whose step size has become too large where the chains are stops
 instead of producing biased draws. An MCLMC [`Walnuts.warmup`](@ref) ends with this check at the
-adaptation's target, on the window's blocks, which run at the adapted step size, or without a
-window on the adaptation blocks after the last refit; `check = false` turns it off.
+adaptation's target, on the blocks of its last phase, which run at the adapted step size: the
+final phase if there is one, else the last window, or without a window the adaptation blocks
+after the last refit; `check = false` turns it off.
 
 The energy error variance cannot see a few stiff directions (see
 [Stiff modes in MCLMC](@ref)), so a run that passes the check can still be biased along them.
+
 The mean energy error is not negative at stationarity and measures the divergence the velocity
 refresh removes per step, but only with `max_step_halvings = 0`.
 
 ## The trajectory length
 
-For MAMS the trajectory length is `trajectory_steps` times the step size. For MCLMC it is
-``\sqrt d`` during adaptation. Then a window of `window` gradients per chain runs at the adapted
-step size ``h`` with trajectory length ``\sqrt d``, recording `window_coordinates` evenly spaced
-coordinates at every step. The trajectory length is `trajectory_factor` ``h \tau``, where
-``\tau`` is the median over chains of the median over the recorded coordinates of the
-integrated autocorrelation time in steps (see [`autocorrelation_times`](@ref)). The positions
-are recorded at every step because thinning puts a floor under the estimated ``\tau``. At a
-thinning of 50 steps, a ``\tau`` of a few thinned draws cannot be told apart from a shorter one.
+During adaptation the trajectory length is `trajectory_steps` times the step size for MAMS and
+``\sqrt d`` for MCLMC. Then `window_iterations` windows (one by default) of `window` gradients
+per chain each run at the adapted step size ``h``, the first at trajectory length ``\sqrt d``
+and each later one at the length the one before gave. A window records at every MCLMC step or
+MAMS transition:
+
+- `window_coordinates` evenly spaced coordinates;
+- the coordinates of the position, scaled by the diagonal of the inverse mass, along its
+  directions whose eigenvalue is not 1 (see [`projections`](@ref)). These are the directions
+  the fit found to be wide or narrow, and among many coordinates, evenly spaced ones can miss
+  them;
+- the log density.
+
+The integrated autocorrelation time ``\tau`` of each recorded row is estimated from all chains
+together, as in Stan (Vehtari et al. 2021), without rank normalization or splitting (see
+[`multichain_times`](@ref) and [`window_times`](@ref); the history holds the times of each
+window). With ``\gamma_t`` the mean over chains of the autocovariance at lag ``t`` of each chain
+about its own mean, ``W`` the mean of the chains' variances and ``B/n`` the variance of the
+chain means over ``n`` steps, the autocorrelation at lag ``t \ge 1`` is
+
+```math
+\rho_t = 1 - \frac{W - \gamma_t}{\widehat{\mathrm{var}}^+}, \qquad
+\widehat{\mathrm{var}}^+ = \frac{n - 1}{n} W + \frac{B}{n},
+```
+
+and ``\tau = -1 + 2 \sum_k (\rho_{2k} + \rho_{2k+1})`` with ``\rho_0 = 1``, summed over
+Geyer's initial positive and monotone sequence of pairs. A window spans only a few times ``\tau``
+of the slowest directions, over which each chain's mean along them stays far from the target's.
+Centering each chain on its own mean would remove that variation and give a ``\tau`` several
+times too small; the variance of the chain means keeps it. The coordinates and the projections
+enter the trajectory length together; the log density's time is reported but not used. For MCLMC
+the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of ``\tau`` in
+steps, with factor 0.4 as in BlackJAX. For MAMS it is `trajectory_factor` times the window's
+trajectory length times the harmonic mean of ``\tau`` in transitions, with factor 0.3, or 0.23
+for `refresh = :langevin`, as in Robnik, Cohn-Gordon and Seljak (2025). The positions are
+recorded at every step or transition because thinning puts a floor under the estimated ``\tau``.
+
+On an ill-conditioned Gaussian with ``d = 500`` and an inverse mass fit by the warmup, the
+trajectory length of one window gave 99–100% (MCLMC) and 85–104% (MAMS) of the smallest
+effective sample size per gradient of the best length on a grid from ``0.1\sqrt d`` to
+``12.8\sqrt d``. One window is the default.
+
+For MAMS, whose acceptance depends on the trajectory length, a final phase of `final` gradients
+per chain (10% of `num_warmup` by default; none for MCLMC) then adapts the step size again at
+that trajectory length. The windows and the final phase come after the `num_warmup` gradients.
 
 ## MAMS chains
 

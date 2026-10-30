@@ -402,7 +402,8 @@ end
     autocorrelation_times(positions)
 
 The integrated autocorrelation time of each row of `positions` (one column per draw), by
-Geyer's initial monotone sequence estimator; `NaN` for a row that does not vary.
+Geyer's initial monotone sequence estimator (see [`initial_monotone_time`](@ref)); `NaN` for a
+row that does not vary.
 """
 function autocorrelation_times(positions)
     x = Array(positions)
@@ -412,16 +413,28 @@ function autocorrelation_times(positions)
         variance = sum(abs2, c) / n
         variance > 0 || return oftype(variance, NaN)
         ρ(k) = dot(view(c, 1:(n - k)), view(c, (1 + k):n)) / (n * variance)
-        total = zero(variance)
-        previous = oftype(variance, Inf)
-        k = 0
-        while 2k + 1 < n
-            pair = min(ρ(2k) + ρ(2k + 1), previous)
-            pair > 0 || break
-            total += pair
-            previous = pair
-            k += 1
-        end
-        2 * total - 1
+        initial_monotone_time(ρ, n)
     end
+end
+
+"""
+    initial_monotone_time(ρ, n)
+
+The integrated autocorrelation time `2 Σ_k P_k - 1` from the autocorrelations `ρ(t)` at lags
+`t = 0, …, n - 1`, by Geyer's initial monotone sequence: the pair sums
+`P_k = ρ(2k) + ρ(2k + 1)`, each lowered to at most the one before, up to the first that is not
+positive.
+"""
+function initial_monotone_time(ρ, n)
+    total = zero(float(ρ(0)))
+    previous = oftype(total, Inf)
+    k = 0
+    while 2k + 1 < n
+        pair = min(ρ(2k) + ρ(2k + 1), previous)
+        pair > 0 || break
+        total += pair
+        previous = pair
+        k += 1
+    end
+    return 2 * total - 1
 end
