@@ -38,8 +38,14 @@ end
         @test KineticSamplers.step_size(initial) == 0.7
         @test first(first(initial.state)) == [0.0]
 
-        @test KineticSamplers.step_size(KineticSamplers.update(StepSizeAdapter(0.5f0,
-                    walnutpie_rule), 0.3f0)) isa
+        @test KineticSamplers.step_size(
+            KineticSamplers.update(
+                StepSizeAdapter(
+                    0.5f0,
+                    walnutpie_rule
+                ), 0.3f0
+            )
+        ) isa
             Float32
     end
 

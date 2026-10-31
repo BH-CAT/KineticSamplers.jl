@@ -584,8 +584,10 @@ The [`LowRankInverseMass`](@ref) and summary of the `stiff` directions fit from 
 spaced records of `store` (see [`PooledAdaptation`](@ref)) at `gradients` gradients per chain,
 or `nothing` while it holds fewer than `ha.min_draws` draws.
 """
-function fit_pooled(store::PooledMassStore, ha::HistoryMassAdaptation, previous, gradients,
-        previous_stiff; stiff = ha.stiff)
+function fit_pooled(
+        store::PooledMassStore, ha::HistoryMassAdaptation, previous, gradients,
+        previous_stiff; stiff = ha.stiff
+    )
     held = length(store.records)
     held == 0 && return nothing
     K = size(first(store.positions), 2)
@@ -769,8 +771,10 @@ at the start.
 """
 function unmoved_chains(from, Θ)
     axes(from) == axes(Θ) || throw(
-        DimensionMismatch("the positions at the start and end of a block must match: " *
-            "$(axes(from)) vs $(axes(Θ))")
+        DimensionMismatch(
+            "the positions at the start and end of a block must match: " *
+                "$(axes(from)) vs $(axes(Θ))"
+        )
     )
     return map(k -> view(Θ, :, k) == view(from, :, k), axes(Θ, 2))
 end
@@ -873,9 +877,11 @@ function observe_block!(
         if log_density_settled(pstate.burn_in_logp) || pstate.gradients >= burn_in_limit(adapt)
             pstate.burn_in = false
             pstate.since_record = zero(pstate.since_record)
-            refit || (pstate.step_size = block_adapter(
-                step_size_rule(adapt, alg), step_size(pstate.step_size)
-            ))
+            refit || (
+                pstate.step_size = block_adapter(
+                    step_size_rule(adapt, alg), step_size(pstate.step_size)
+                )
+            )
         end
     end
     push!(pstate.history.step_size, h)

@@ -328,8 +328,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         U = Matrix(qr(randn(rng, d, 3)).Q)
         precision(v) = v .+ U * (9 .* (U' * v))
         stiff =
-            KineticSamplers.StiffDirections((x, v) -> precision(v); draws = 4, iterations = 4,
-                from = 0.5)
+            KineticSamplers.StiffDirections(
+            (x, v) -> precision(v); draws = 4, iterations = 4,
+            from = 0.5
+        )
         la = KineticSamplers.LowRankMassAdaptation(100; max_window = n, max_rank = 4, stiff)
         draws = zeros(d, la.capacity)
         grads = zeros(d, la.capacity)
@@ -418,8 +420,12 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         concrete = LowRankInverseMass(Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals))
         @test eltype(concrete.vecs) == something(E, Float64)
         @test dense_inverse_mass(concrete) ≈
-            dense_inverse_mass(KineticSamplers.parameters(adapt,
-                    expected_astate).inverse_mass) rtol = 1.0e-4
+            dense_inverse_mass(
+            KineticSamplers.parameters(
+                adapt,
+                expected_astate
+            ).inverse_mass
+        ) rtol = 1.0e-4
     end
 
     @testset "compiled runs with the store on the host match the CPU" begin
@@ -448,8 +454,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
                 KineticSamplers.refit!(expected_store, adapt, expected_astate, expected)
             args = (Reactant.to_rarray(chunk_draws(d, len)), astate)
             tune = get!(compiled, len) do
-                @compile ((draws, astate) ->
-                    KineticSamplers.run(draws, adapt, alg, ℓ, astate, len))(args...)
+                @compile (
+                    (draws, astate) ->
+                    KineticSamplers.run(draws, adapt, alg, ℓ, astate, len)
+                )(args...)
             end
             astate, trace = tune(args...)
             @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-4 atol = 1.0e-4
@@ -461,13 +469,19 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test inv_mass.vecs isa Reactant.ConcreteRArray{Float32}
         concrete = LowRankInverseMass(Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals))
         @test dense_inverse_mass(concrete) ≈
-            dense_inverse_mass(KineticSamplers.parameters(adapt,
-                    expected_astate).inverse_mass) rtol = 1.0e-4
+            dense_inverse_mass(
+            KineticSamplers.parameters(
+                adapt,
+                expected_astate
+            ).inverse_mass
+        ) rtol = 1.0e-4
     end
 
     @testset "compiled adaptation with an opening matches the CPU: $mname" for (mname, mass) in
-        [("diagonal", KineticSamplers.DiagonalMassAdaptation()),
-            ("low-rank", KineticSamplers.LowRankMassAdaptation(20))]
+        [
+            ("diagonal", KineticSamplers.DiagonalMassAdaptation()),
+            ("low-rank", KineticSamplers.LowRankMassAdaptation(20)),
+        ]
         (_, ℓ, θ0, h) = first(targets)
         n, d = 30, length(θ0)
         alg = WALNUTS()
@@ -581,8 +595,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             ),
             ("MAMS, low rank", KineticSamplers.MAMS(), :low_rank),
             ("MAMS, thin = 2", KineticSamplers.MAMS(; thin = 2), :diagonal),
-            ("MAMS, separate steps", KineticSamplers.MAMS(; thin = 2, shared_steps = false),
-                :diagonal),
+            (
+                "MAMS, separate steps", KineticSamplers.MAMS(; thin = 2, shared_steps = false),
+                :diagonal,
+            ),
             ("MAMS, Langevin, low rank", KineticSamplers.MAMS(; refresh = :langevin), :low_rank),
             ("WALNUTS", WALNUTS(; max_depth = 5), :walnuts),
         ]
@@ -761,8 +777,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         ℓ = EnzymeTarget(TestLogp(:quartic; A), d)
         X = randn(Xoshiro(4), d, 3)
         λ, _ =
-            KineticSamplers.largest_curvatures(KineticSamplers.Target(ℓ; backend), ones(d), X;
-                iterations = d)
+            KineticSamplers.largest_curvatures(
+            KineticSamplers.Target(ℓ; backend), ones(d), X;
+            iterations = d
+        )
         exact = [eigmax(Symmetric(quartic_hessian(Quartic(A), x))) for x in eachcol(X)]
         @test λ ≈ exact rtol = 1.0e-10
         reverse = AutoReactant(; mode = AutoEnzyme(; mode = Enzyme.Reverse))
@@ -779,16 +797,20 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         given = KineticSamplers.StiffDirections(explicit; settings...)
         @test KineticSamplers.stiff_with_products(given, target) === given
         stiff =
-            KineticSamplers.stiff_with_products(KineticSamplers.StiffDirections(; settings...),
-                target)
+            KineticSamplers.stiff_with_products(
+            KineticSamplers.StiffDirections(; settings...),
+            target
+        )
         θ, V = randn(Xoshiro(1), d), randn(Xoshiro(2), d, 4)
         @test stiff.hvp(θ, V) ≈ explicit(θ, V) rtol = 1.0e-12
         @test first(only(keys(target.programs))) === :hvp
         inverse_mass = LowRankInverseMass(ones(d), zeros(d, 1), ones(1))
         draws, grads = randn(Xoshiro(3), d, 2), randn(Xoshiro(4), d, 4)
         correct(stiff) =
-            KineticSamplers.stiff_correction(stiff, inverse_mass, draws, grads, zeros(d, 4),
-                Float64)
+            KineticSamplers.stiff_correction(
+            stiff, inverse_mass, draws, grads, zeros(d, 4),
+            Float64
+        )
         vecs, vals, summary = correct(stiff)
         expected_vecs, expected_vals, expected = correct(given)
         @test summary.curvatures ≈ expected.curvatures rtol = 1.0e-10
@@ -804,8 +826,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         ℓ = EnzymeTarget(gaussian_logp(scales), d)
         alg = KineticSamplers.MCLMC()
         mass =
-            KineticSamplers.HistoryMassAdaptation(8000; max_rank = 100, max_wide = 80,
-                min_draws = 4)
+            KineticSamplers.HistoryMassAdaptation(
+            8000; max_rank = 100, max_wide = 80,
+            min_draws = 4
+        )
         adapt = KineticSamplers.PooledAdaptation(
             8000; block = n, mass, window = 400, window_coordinates = 3
         )
@@ -868,12 +892,16 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             KineticSamplers.Target(ℓ; backend = AutoReactant()); frozen = typemax(Int)
         )
         frozen =
-            KineticSamplers.PooledAdaptation(8000; block = n, mass, window = 0,
-                curvature_cap = false)
+            KineticSamplers.PooledAdaptation(
+            8000; block = n, mass, window = 0,
+            curvature_cap = false
+        )
         _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
             :warn, r"restarts of stuck chains after the burn-in",
-        ) KineticSamplers.warmup(rngs, frozen, alg, KineticSamplers.Target(freezing), Θ;
-            check = false)
+        ) KineticSamplers.warmup(
+            rngs, frozen, alg, KineticSamplers.Target(freezing), Θ;
+            check = false
+        )
         @test all(==(1), history.restarted)
         @test length(freezing.starts) == 1 + length(history.restarted)
         @test sort(collect(first.(keys(freezing.target.programs)))) == [:block, :start]

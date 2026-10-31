@@ -138,8 +138,10 @@ end
 # A chain's source of draws from its fields of the stacked draws.
 function chain_source(fields)
     source =
-        KineticSamplers.ScriptedDraws(fields.normals, fields.directions, fields.uniforms,
-            fields.used)
+        KineticSamplers.ScriptedDraws(
+        fields.normals, fields.directions, fields.uniforms,
+        fields.used
+    )
     haskey(fields, :steps) && return KineticSamplers.SharedSteps(source, fields.steps)
     haskey(fields, :noise) && return NoiseSource(source, fields.noise)
     return source
@@ -187,12 +189,16 @@ end
 # A sampler stepped by the loop of `KineticSamplers.carried_step`: its start, each advance and
 # its finish are batched over the chains, and the advances are one loop over all chains that
 # runs until none is advancing, in which a chain that has stopped keeps its step in progress.
-function step_scripted(draws, alg::KineticSamplers.StepMachine, ℓ, params, state, carry;
-        noise = nothing)
+function step_scripted(
+        draws, alg::KineticSamplers.StepMachine, ℓ, params, state, carry;
+        noise = nothing
+    )
     K = size(state.θ, 2)
     start_chain(shared, fields, from, from_carry) = let source = chain_source(fields)
-        (KineticSamplers.start_step(source, alg, ℓ, shared, from, from_carry),
-            draws_used(source))
+        (
+            KineticSamplers.start_step(source, alg, ℓ, shared, from, from_carry),
+            draws_used(source),
+        )
     end
     m, used = batch_chains(start_chain, K, params, draws, state, carry)
     if KineticSamplers.may_advance(alg)
@@ -209,12 +215,12 @@ function step_scripted(draws, alg::KineticSamplers.StepMachine, ℓ, params, sta
         end
     end
     finish_chain(shared, fields, from, from_carry, step) =
-        let source = chain_source(fields)
-            next, chain_info, next_carry = KineticSamplers.finish_step(
-                source, alg, shared, from, from_carry, step
-            )
-            (next, map(to_traced, chain_info), next_carry, draws_used(source))
-        end
+    let source = chain_source(fields)
+        next, chain_info, next_carry = KineticSamplers.finish_step(
+            source, alg, shared, from, from_carry, step
+        )
+        (next, map(to_traced, chain_info), next_carry, draws_used(source))
+    end
     draws = merge(draws, (; used))
     return batch_chains(finish_chain, K, params, draws, state, carry, m)
 end
@@ -236,8 +242,10 @@ KineticSamplers.masked_uniform(rng::ReactantRNG, ::Type{T}, take) where {T} =
 # the same for every chain.
 select_chains(mask, a, b) = KineticSamplers.rebuild_from(
     b,
-    map((x, y) -> ifelse.(chain_mask(mask, y), x, y), KineticSamplers.leaves(a),
-        KineticSamplers.leaves(b))
+    map(
+        (x, y) -> ifelse.(chain_mask(mask, y), x, y), KineticSamplers.leaves(a),
+        KineticSamplers.leaves(b)
+    )
 )
 
 chain_mask(mask, y) = reshape(mask, ntuple(_ -> 1, ndims(y) - 1)..., length(mask))

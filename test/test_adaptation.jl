@@ -156,8 +156,10 @@
             KineticSamplers.init(fixed, target, zeros(3); step_size = 0.5), 50
         )
         @test KineticSamplers.parameters(fixed, astate).inverse_mass == inverse_mass
-        @test KineticSamplers.parameters(fixed,
-            KineticSamplers.restart(fixed, astate)).inverse_mass == inverse_mass
+        @test KineticSamplers.parameters(
+            fixed,
+            KineticSamplers.restart(fixed, astate)
+        ).inverse_mass == inverse_mass
         @test_throws DimensionMismatch KineticSamplers.init(fixed, target, zeros(2))
         @test_throws "adapt.mass is a fixed inverse mass, so init takes no inverse_mass" KineticSamplers.init(
             fixed, target, zeros(3); inverse_mass = ones(3)
@@ -300,8 +302,10 @@
             # cutoff.
             d, n = 2 * KineticSamplers.FIT_BLOCK_ROWS + 100, 12
             la =
-                KineticSamplers.LowRankMassAdaptation(100; max_window = 8, max_rank = 6,
-                    gamma = 1.0)
+                KineticSamplers.LowRankMassAdaptation(
+                100; max_window = 8, max_rank = 6,
+                gamma = 1.0
+            )
             @test !KineticSamplers.full_space(la, d)
             rng = Xoshiro(16)
             scale = exp.(0.5 .* randn(rng, d))
@@ -396,11 +400,13 @@
             draws = z .+ U * (9 .* (U' * z))
             grads = -(draws .+ U * ((1 / 100 - 1) .* (U' * draws)))
             la = KineticSamplers.LowRankMassAdaptation(200; max_window = 60)
-            estimate(T) = first(KineticSamplers.estimate_low_rank(
-                la, T.(hcat(draws, zeros(d, la.capacity - n))),
-                T.(hcat(grads, zeros(d, la.capacity - n))), collect(1:la.capacity), 0, n,
-                KineticSamplers.initial_low_rank(la, ones(T, d), zeros(T, d))
-            ))
+            estimate(T) = first(
+                KineticSamplers.estimate_low_rank(
+                    la, T.(hcat(draws, zeros(d, la.capacity - n))),
+                    T.(hcat(grads, zeros(d, la.capacity - n))), collect(1:la.capacity), 0, n,
+                    KineticSamplers.initial_low_rank(la, ones(T, d), zeros(T, d))
+                )
+            )
             single, double = estimate(Float32), estimate(Float64)
             @test eltype(single.vecs) === Float32
             @test count(!=(1), double.vals) >= 3
@@ -415,8 +421,10 @@
             @test_throws "block must be greater than directions = 8, got 8" KineticSamplers.StiffDirections(
                 hvp; block = 8
             )
-            @test_throws "iterations must be at least 1" KineticSamplers.StiffDirections(hvp;
-                iterations = 0)
+            @test_throws "iterations must be at least 1" KineticSamplers.StiffDirections(
+                hvp;
+                iterations = 0
+            )
             @test_throws "from must be in [0, 1)" KineticSamplers.StiffDirections(hvp; from = 1)
             @test_throws "stiff must be nothing or a StiffDirections" KineticSamplers.LowRankMassAdaptation(
                 100; stiff = hvp
@@ -424,8 +432,10 @@
             la = KineticSamplers.LowRankMassAdaptation(100; max_rank = 5, stiff)
             @test KineticSamplers.low_rank_dimension(la, 1000) == 5 + 8
             @test isnothing(KineticSamplers.StiffDirections().hvp)
-            for mass in (KineticSamplers.LowRankMassAdaptation,
-                KineticSamplers.HistoryMassAdaptation)
+            for mass in (
+                    KineticSamplers.LowRankMassAdaptation,
+                    KineticSamplers.HistoryMassAdaptation,
+                )
                 @test_throws "the KineticSamplers.Target of a pooled warmup only" KineticSamplers.fresh_mass(
                     mass(100; stiff = KineticSamplers.StiffDirections()), zeros(3), ones(3)
                 )
@@ -537,8 +547,10 @@
             adapted = map((nothing, stiff)) do stiff
                 n = 200
                 mass =
-                    KineticSamplers.LowRankMassAdaptation(n; update_every = 10, max_window = 20,
-                        stiff)
+                    KineticSamplers.LowRankMassAdaptation(
+                    n; update_every = 10, max_window = 20,
+                    stiff
+                )
                 adapt = WalnutsAdaptation(; num_warmup = n, opening = 0, mass)
                 astate, _ = KineticSamplers.run(
                     Xoshiro(12), adapt, WALNUTS(), target,
@@ -672,8 +684,10 @@
             keeping = simple(; step_size = KineticSamplers.DualAveraging(), mass = la)
             @test !keeping.restart_step_size
             run_for(adapt, n) = first(
-                KineticSamplers.run(Xoshiro(15), adapt, alg, target,
-                    KineticSamplers.init(adapt, target, ones(3)), n)
+                KineticSamplers.run(
+                    Xoshiro(15), adapt, alg, target,
+                    KineticSamplers.init(adapt, target, ones(3)), n
+                )
             )
             restarted, kept = run_for(restarting, freeze), run_for(keeping, freeze)
             @test restarted.step_size.state.t == 0 && kept.step_size.state.t == freeze
@@ -698,11 +712,15 @@
             @test isnothing(KineticSamplers.mass_freeze_iteration(KineticSamplers.HistoryMassAdaptation(1)))
             @test KineticSamplers.low_rank_dimension(ha, 10_000) == 384
             @test KineticSamplers.low_rank_dimension(
-                KineticSamplers.HistoryMassAdaptation(3000; max_rank = 100,
-                    stiff = KineticSamplers.StiffDirections((x, v) -> v)), 10_000
+                KineticSamplers.HistoryMassAdaptation(
+                    3000; max_rank = 100,
+                    stiff = KineticSamplers.StiffDirections((x, v) -> v)
+                ), 10_000
             ) == 108
-            @test_throws "discard must be in [0, 1)" KineticSamplers.HistoryMassAdaptation(100;
-                discard = 1)
+            @test_throws "discard must be in [0, 1)" KineticSamplers.HistoryMassAdaptation(
+                100;
+                discard = 1
+            )
             @test_throws "min_draws must be at least 4" KineticSamplers.HistoryMassAdaptation(
                 100; min_draws = 3
             )
@@ -749,8 +767,10 @@
                 # The first coordinate records the iteration.
                 θ = [Float64(done), randn(Xoshiro(done))]
                 ms =
-                    KineticSamplers.observe_mass(ha, ms, done - 1, θ, randn(Xoshiro(-done), d),
-                        moved[done])
+                    KineticSamplers.observe_mass(
+                    ha, ms, done - 1, θ, randn(Xoshiro(-done), d),
+                    moved[done]
+                )
                 stored = ms.records .> 0
                 order = sortperm(ms.records[stored])
                 records, stride = expected[done]
@@ -772,8 +792,10 @@
             )
             on_device = simple(; opening, mass = history, restart_step_size = true)
             hosted =
-                simple(; opening, mass = KineticSamplers.HostMassAdaptation(history),
-                    restart_step_size = true)
+                simple(;
+                opening, mass = KineticSamplers.HostMassAdaptation(history),
+                restart_step_size = true
+            )
             expected, expected_trace = KineticSamplers.run(
                 Xoshiro(3), on_device, alg, target,
                 KineticSamplers.init(on_device, target, ones(d)), n
@@ -965,7 +987,9 @@
             KineticSamplers.init(adapt, target, zeros(2); step_size = h, inverse_mass)
         @test KineticSamplers.converged(adapt, [at_step(0.5), at_step(0.52), at_step(0.49)])
         @test !KineticSamplers.converged(adapt, [at_step(0.5), at_step(0.8)])
-        @test !KineticSamplers.converged(adapt,
-            [at_step(0.5), at_step(0.5; inverse_mass = [0.1, 1.0])])
+        @test !KineticSamplers.converged(
+            adapt,
+            [at_step(0.5), at_step(0.5; inverse_mass = [0.1, 1.0])]
+        )
     end
 end

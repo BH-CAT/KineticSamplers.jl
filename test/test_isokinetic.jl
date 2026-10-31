@@ -87,8 +87,10 @@ end
         Σ = Diagonal(inv_mass.stds) * (I + vecs * Diagonal(inv_mass.vals .- 1) * vecs') *
             Diagonal(inv_mass.stds)
         L =
-            reduce(hcat,
-                KineticSamplers.unwhitened(inv_mass, e) for e in eachcol(Matrix(1.0I, d, d)))
+            reduce(
+            hcat,
+            KineticSamplers.unwhitened(inv_mass, e) for e in eachcol(Matrix(1.0I, d, d))
+        )
         Lt =
             reduce(hcat, KineticSamplers.whitened(inv_mass, e) for e in eachcol(Matrix(1.0I, d, d)))
         @test L * L' ≈ Σ
@@ -148,8 +150,10 @@ end
         ℓ = correlated_target(d)
         state = KineticSamplers.init(alg, ℓ, randn(Xoshiro(3), d); rng = Xoshiro(4))
         _, info =
-            KineticSamplers.step(Xoshiro(5), alg, ℓ, IsokineticParameters(0.3, 2.0, inv_mass),
-                state)
+            KineticSamplers.step(
+            Xoshiro(5), alg, ℓ, IsokineticParameters(0.3, 2.0, inv_mass),
+            state
+        )
         # Each product with the inverse mass is one product with vecs' and one with vecs.
         @test vecs.count[] == 2 * (1 + 2 * info.num_grads)
         vecs.count[] = 0
@@ -174,8 +178,10 @@ end
         alg = MAMS(; integrator)
         params = IsokineticParameters(0.5, 3.0, ones(8))
         _, trace =
-            KineticSamplers.run(Xoshiro(7), alg, ℓ, params, KineticSamplers.init(alg, ℓ, zeros(8)),
-                20_000)
+            KineticSamplers.run(
+            Xoshiro(7), alg, ℓ, params, KineticSamplers.init(alg, ℓ, zeros(8)),
+            20_000
+        )
         @test 0.5 < mean(trace.accept_prob) < 1
         @test mean(trace.num_steps) ≈ 6 rtol = 0.05
         @test all(trace.num_grads .== KineticSamplers.gradients_per_step(alg) .* trace.num_steps)
@@ -193,8 +199,10 @@ end
         alg = MAMS(; integrator, refresh = :langevin)
         params = IsokineticParameters(0.5, 3.0, ones(8))
         _, trace =
-            KineticSamplers.run(Xoshiro(7), alg, ℓ, params, KineticSamplers.init(alg, ℓ, zeros(8)),
-                20_000)
+            KineticSamplers.run(
+            Xoshiro(7), alg, ℓ, params, KineticSamplers.init(alg, ℓ, zeros(8)),
+            20_000
+        )
         @test 0.5 < mean(trace.accept_prob) < 1
         @test all(==(6), trace.num_steps)
         for j in 1:8
@@ -320,8 +328,10 @@ end
         alg = MCLMC(; max_step_halvings = 1)
         state = KineticSamplers.init(alg, ℓ, [0.1, 0.2, 0.3]; rng = Xoshiro(8))
         new_state, info =
-            KineticSamplers.step(Xoshiro(8), alg, ℓ, IsokineticParameters(100.0, 1.0, ones(3)),
-                state)
+            KineticSamplers.step(
+            Xoshiro(8), alg, ℓ, IsokineticParameters(100.0, 1.0, ones(3)),
+            state
+        )
         @test info.diverged && info.step_halvings == 1
         @test info.num_grads == 3 * KineticSamplers.gradients_per_step(alg)
         @test new_state.θ == state.θ

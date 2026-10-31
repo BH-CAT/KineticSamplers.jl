@@ -141,6 +141,6 @@ with_store_mass(os::OpeningState, store::HostMassStore; device = identity) =
 
 with_store_mass(astate::WalnutsAdaptationState, store::HostMassStore; device = identity) =
     WalnutsAdaptationState(
-        astate.state, astate.step_size, HostMassState(device(store.mass.inverse_mass)),
-        astate.trajectory_size_total, astate.trajectory_count, astate.iteration
-    )
+    astate.state, astate.step_size, HostMassState(device(store.mass.inverse_mass)),
+    astate.trajectory_size_total, astate.trajectory_count, astate.iteration
+)

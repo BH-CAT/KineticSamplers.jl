@@ -205,8 +205,10 @@ LogDensityProblems.dimension(f::FreezingTarget) = LogDensityProblems.dimension(f
 LogDensityProblems.logdensity_and_gradient(f::FreezingTarget, θ) =
     LogDensityProblems.logdensity_and_gradient(f.target.ℓ, θ)
 
-function KineticSamplers.init_chains(alg, target::KineticSamplers.Target{<:FreezingTarget}, Θ;
-        rngs = nothing)
+function KineticSamplers.init_chains(
+        alg, target::KineticSamplers.Target{<:FreezingTarget}, Θ;
+        rngs = nothing
+    )
     f = target.ℓ
     push!(f.starts, Array(Θ))
     return KineticSamplers.init_chains(alg, f.target, Θ; rngs)

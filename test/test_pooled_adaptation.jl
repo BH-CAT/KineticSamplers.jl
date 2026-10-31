@@ -21,8 +21,10 @@ using OffsetArrays: OffsetArray
             KineticSamplers.observe!(store, ha, Θ, -Θ)
             records, stride = expected[r]
             store.records == records && store.stride == stride &&
-                all(store.positions[i] == [fill(records[i], 1, K); reshape(1:K, 1, K)]
-                    for i in eachindex(records))
+                all(
+                store.positions[i] == [fill(records[i], 1, K); reshape(1:K, 1, K)]
+                    for i in eachindex(records)
+            )
         end
         @test all(agree)
         selected =
@@ -137,8 +139,12 @@ using OffsetArrays: OffsetArray
         rare = falses(100, 2)
         rare[1] = true
         long_block = (; energy_error = fill(sqrt(target * 1.0e-6 * dim), 100, 2), diverged = rare)
-        @test last(KineticSamplers.update_block(start, adapt, alg, long_block,
-                dim)[1].log_step_sizes) ≈
+        @test last(
+            KineticSamplers.update_block(
+                start, adapt, alg, long_block,
+                dim
+            )[1].log_step_sizes
+        ) ≈
             -log(1.25)
         half_diverged = [trues(5, 2); falses(5, 2)]
         @test last(update(target, half_diverged)[1].log_step_sizes) ≈ -log((10 + 1000) / 20) / 6
@@ -147,9 +153,13 @@ using OffsetArrays: OffsetArray
         @test last(next.log_step_sizes) ≈ -log(4)
         @test statistic ≈ log(100)
         # Steps that did not diverge but have no finite energy error are left out.
-        @test isnan(last(KineticSamplers.update_block(
-            start, adapt, alg, (; energy_error = fill(NaN, 10, 2), diverged = falses(10, 2)), dim
-        )))
+        @test isnan(
+            last(
+                KineticSamplers.update_block(
+                    start, adapt, alg, (; energy_error = fill(NaN, 10, 2), diverged = falses(10, 2)), dim
+                )
+            )
+        )
         # A halved step counts as `min(winsor target, max_error²)` whatever its error after
         # halving, and a step that was halved and diverged counts as diverged.
         halvings = zeros(Int, 10, 2)
@@ -177,17 +187,22 @@ using OffsetArrays: OffsetArray
         )
         @test statistic ≈ log(100 / 20)
         averaged =
-            KineticSamplers.EnergyNewtonAdapter(KineticSamplers.EnergyNewton(),
-                log.([8.0, 1.0, 2.0, 4.0]))
+            KineticSamplers.EnergyNewtonAdapter(
+            KineticSamplers.EnergyNewton(),
+            log.([8.0, 1.0, 2.0, 4.0])
+        )
         @test KineticSamplers.adapted_step_size(averaged) ≈ sqrt(8.0)
         @test KineticSamplers.step_size(averaged) ≈ 4.0
         @test_throws "EnergyNewton adapts the step size of MCLMC only" KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(1000; refits = (),
-                step_size = KineticSamplers.EnergyNewton()),
+            KineticSamplers.PooledAdaptation(
+                1000; refits = (),
+                step_size = KineticSamplers.EnergyNewton()
+            ),
             MAMS(), Θ
         )
         @test_throws "max_factor must be greater than 1" KineticSamplers.EnergyNewton(;
-            max_factor = 1)
+            max_factor = 1
+        )
         @test_throws "stuck_shrink must be at least divergence_shrink" KineticSamplers.EnergyNewton(;
             stuck_shrink = 1.1
         )
@@ -198,8 +213,10 @@ using OffsetArrays: OffsetArray
         ]
         for record_length in (nothing, length)
             mass =
-                KineticSamplers.HistoryMassAdaptation(4000; max_rank = 100, max_wide = 80,
-                    min_draws = 4)
+                KineticSamplers.HistoryMassAdaptation(
+                4000; max_rank = 100, max_wide = 80,
+                min_draws = 4
+            )
             adapt = KineticSamplers.PooledAdaptation(
                 4000; block, record_length, mass, window = 0, curvature_cap = false
             )
@@ -238,8 +255,10 @@ using OffsetArrays: OffsetArray
         chains = KineticSamplers.init_chains(alg, ℓ, Θ; rngs = r)
         pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
         chains, trace =
-            KineticSamplers.run(r, alg, ℓ, KineticSamplers.current_parameters(adapt, pstate),
-                chains, 10)
+            KineticSamplers.run(
+            r, alg, ℓ, KineticSamplers.current_parameters(adapt, pstate),
+            chains, 10
+        )
         @test !any(trace.diverged)
         # Chain 2 ends where it started, having diverged on every step.
         from = copy(chains.state.θ)
@@ -287,8 +306,10 @@ using OffsetArrays: OffsetArray
         # Over blocks of 4 steps, a chain is stuck once it has not moved for 12.
         pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
         chains, trace =
-            KineticSamplers.run(r, alg, ℓ, KineticSamplers.current_parameters(adapt, pstate),
-                chains, 4)
+            KineticSamplers.run(
+            r, alg, ℓ, KineticSamplers.current_parameters(adapt, pstate),
+            chains, 4
+        )
         from = copy(chains.state.θ)
         from[:, [1, 3, 4]] .+= 1
         @test isnothing(KineticSamplers.observe_block!(pstate, adapt, from, chains, trace))
@@ -321,8 +342,12 @@ using OffsetArrays: OffsetArray
             :warn, r"restarts of stuck chains after the burn-in",
         ) KineticSamplers.warmup(
             rngs(), uncapped, alg,
-            KineticSamplers.Target(FreezingTarget(KineticSamplers.Target(ℓ);
-                    frozen = typemax(Int))), Θ;
+            KineticSamplers.Target(
+                FreezingTarget(
+                    KineticSamplers.Target(ℓ);
+                    frozen = typemax(Int)
+                )
+            ), Θ;
             check = false
         )
         @test all(==(1), history.restarted)
@@ -386,15 +411,21 @@ using OffsetArrays: OffsetArray
     @testset "block lengths follow the budget" begin
         @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(150_000), MCLMC()) ==
             250
-        @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(150_000),
-            MCLMC(; integrator = :leapfrog)) == 500
+        @test KineticSamplers.block_length(
+            KineticSamplers.PooledAdaptation(150_000),
+            MCLMC(; integrator = :leapfrog)
+        ) == 500
         @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(150_000), MAMS()) == 25
-        @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(150_000),
-            KineticSamplers.WALNUTS()) == 16
+        @test KineticSamplers.block_length(
+            KineticSamplers.PooledAdaptation(150_000),
+            KineticSamplers.WALNUTS()
+        ) == 16
         @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(100), MCLMC()) == 10
         @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(10^7), MAMS()) == 100
-        @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(100; block = 7),
-            MCLMC()) == 7
+        @test KineticSamplers.block_length(
+            KineticSamplers.PooledAdaptation(100; block = 7),
+            MCLMC()
+        ) == 7
         @test_throws "fewer than min_refit_blocks = 10, so the step size cannot settle" KineticSamplers.init(
             KineticSamplers.PooledAdaptation(6000; block = 20), MCLMC(), Θ
         )
@@ -569,8 +600,10 @@ using OffsetArrays: OffsetArray
             reshape(vecs' * (reshape(plain.positions, d, :) ./ stds), :, n, K)
         @test window.logp == plain.logp && window.energy_error == plain.energy_error
         _, bare =
-            KineticSamplers.run_recorded(rngs(), MCLMC(), ℓ, params, start, n,
-                KineticSamplers.NoPositions())
+            KineticSamplers.run_recorded(
+            rngs(), MCLMC(), ℓ, params, start, n,
+            KineticSamplers.NoPositions()
+        )
         @test keys(bare) == filter(!=(:positions), keys(plain))
         @test bare.logp == plain.logp
     end
@@ -592,15 +625,19 @@ using OffsetArrays: OffsetArray
         logp, Hv = KineticSamplers.logdensity_and_hessian_vector_product(dense, x, V[:, 1])
         @test logp == LogDensityProblems.logdensity(dense, x)
         @test Hv ≈ -(quartic_hessian(dense, x) * V[:, 1]) rtol = 1.0e-12
-        @test KineticSamplers.negative_hessian_products(nothing, KineticSamplers.Target(dense))(x,
-            V) ≈
+        @test KineticSamplers.negative_hessian_products(nothing, KineticSamplers.Target(dense))(
+            x,
+            V
+        ) ≈
             quartic_hessian(dense, x) * V rtol = 1.0e-12
         # A log density's own product.
         own = QuarticProducts(Quartic(A))
         @test KineticSamplers.has_hessian_vector_product(own)
         calls = QUARTIC_PRODUCTS[]
-        @test KineticSamplers.negative_hessian_products(nothing, KineticSamplers.Target(own))(x,
-            V) ≈
+        @test KineticSamplers.negative_hessian_products(nothing, KineticSamplers.Target(own))(
+            x,
+            V
+        ) ≈
             quartic_hessian(dense, x) * V rtol = 1.0e-12
         @test QUARTIC_PRODUCTS[] == calls + 3
     end
@@ -616,16 +653,20 @@ using OffsetArrays: OffsetArray
         θ, V = randn(Xoshiro(20), dim), randn(Xoshiro(21), dim, 3)
         target = KineticSamplers.Target(gaussian)
         default =
-            KineticSamplers.stiff_with_products(KineticSamplers.StiffDirections(; settings...),
-                target)
+            KineticSamplers.stiff_with_products(
+            KineticSamplers.StiffDirections(; settings...),
+            target
+        )
         @test default.hvp(θ, V) == explicit(θ, V)
         given = KineticSamplers.StiffDirections(explicit; settings...)
         @test KineticSamplers.stiff_with_products(given, target) === given
         function stiff_warmup(stiff, ℓ)
             mass = KineticSamplers.HistoryMassAdaptation(6000; max_rank = 100, max_wide = 80, stiff)
             adapt = KineticSamplers.PooledAdaptation(6000; block = 10, mass, window = 0)
-            return KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, start;
-                inverse_mass = ones(dim))
+            return KineticSamplers.warmup(
+                rngs(), adapt, MCLMC(), ℓ, start;
+                inverse_mass = ones(dim)
+            )
         end
         calls[] = 0
         chains, params, history =
@@ -664,8 +705,10 @@ using OffsetArrays: OffsetArray
         dense = Quartic(A; order = 2)
         @test KineticSamplers.whitened_hessian_products(dense, M, X)(V) ≈ exact rtol = 1.0e-12
         λ, _ =
-            KineticSamplers.largest_curvatures(KineticSamplers.Target(dense), M, X; iterations = d,
-                width = 2)
+            KineticSamplers.largest_curvatures(
+            KineticSamplers.Target(dense), M, X; iterations = d,
+            width = 2
+        )
         @test λ ≈ dense_λ rtol = 1.0e-10
         # A log density's own product.
         own = QuarticProducts(Quartic(A))
@@ -679,8 +722,10 @@ using OffsetArrays: OffsetArray
         @test KineticSamplers.largest_eigenvalues(V -> 2 .* V, ones(d, 2), 12) ≈ [2.0, 2.0]
 
         values = randn(Xoshiro(15), 37)
-        @test all(p -> KineticSamplers.quantile_of(values, p) ≈ quantile(values, p),
-            (0, 0.3, 0.99, 1))
+        @test all(
+            p -> KineticSamplers.quantile_of(values, p) ≈ quantile(values, p),
+            (0, 0.3, 0.99, 1)
+        )
         @test KineticSamplers.mode_step_size(400.0, 50, 1.2) ≈ 1.2 * sqrt(50) / 20
         @test KineticSamplers.mode_step_size(-1.0, 50, 1.2) == Inf
         @test KineticSamplers.default_mode_phase(MCLMC()) == 1.2
@@ -722,8 +767,10 @@ using OffsetArrays: OffsetArray
                 ℓ; backend = AutoReactant()
             )
         end
-        @test_throws "pass the log density `target.ℓ` here" KineticSamplers.init(MCLMC(), target,
-            Θ[:, 1])
+        @test_throws "pass the log density `target.ℓ` here" KineticSamplers.init(
+            MCLMC(), target,
+            Θ[:, 1]
+        )
         r, r_expected = rngs(), rngs()
         chains = KineticSamplers.init_chains(MCLMC(), target, Θ; rngs = r)
         expected = KineticSamplers.init_chains(MCLMC(), ℓ, Θ; rngs = r_expected)

@@ -20,8 +20,10 @@
         @test size(trace.positions) == (d, n, K) && size(trace.logp) == (n, K)
         for k in 1:K
             state, expected =
-                KineticSamplers.run(Xoshiro(10 + k), alg, ℓ, params,
-                    KineticSamplers.chain(chains, k), n)
+                KineticSamplers.run(
+                Xoshiro(10 + k), alg, ℓ, params,
+                KineticSamplers.chain(chains, k), n
+            )
             @test trace.positions[:, :, k] == expected.positions
             @test trace.logp[:, k] == expected.logp
             for name in keys(expected)
