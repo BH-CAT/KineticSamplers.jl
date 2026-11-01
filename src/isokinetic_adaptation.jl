@@ -1,9 +1,67 @@
 """
+    KineticSamplers.TrajectoryRule
+
+The supertype of the rules that set the trajectory length an [`IsokineticAdaptation`](@ref)
+ends with: [`FixedTrajectory`](@ref) and [`AutocorrelationTrajectory`](@ref). The main phase
+runs at the trajectory length tied to the step size (see [`IsokineticAdaptation`](@ref)); a rule
+`rule` defines `main_length(rule, n)`, the main phase's share of the `n` iterations after the
+opening, and `after_main(rng, ℓ, adapt, rule, alg, astate, n)`, which runs the rest from the
+main phase's adaptation state and returns the sampler state, the parameters to sample with
+and a named tuple of the traces of the phases it ran. It may define
+`check_trajectory(rule, alg, n)`, which [`KineticSamplers.warmup`](@ref) calls before any
+phase runs.
+"""
+abstract type TrajectoryRule end
+
+"""
+    FixedTrajectory()
+
+The [`TrajectoryRule`](@ref KineticSamplers.TrajectoryRule) that keeps the main phase's
+trajectory length.
+"""
+struct FixedTrajectory <: TrajectoryRule end
+
+"""
+    AutocorrelationTrajectory(; window_fraction=0.15, final_fraction=0.15, factor=nothing)
+
+The [`TrajectoryRule`](@ref KineticSamplers.TrajectoryRule) that sets the trajectory length from
+the draws' integrated autocorrelation time `τ`. Of the `n` iterations after the opening, a
+window of `window_fraction * n` iterations follows the main phase, at the step size and inverse
+mass reached and trajectory length `√d` (the initial value of Robnik, Cohn-Gordon and Seljak
+2025). The trajectory length is then `factor` times `√d` times `τ` in transitions, harmonically
+averaged over coordinates, for MAMS (factor 0.3, and 0.23 with `refresh = :langevin`, as in
+Robnik, Cohn-Gordon and Seljak 2025), and `factor` times the step size times `τ` in steps,
+arithmetically averaged, for MCLMC (factor 0.4, as in BlackJAX); `factor = nothing` takes these
+values. A final phase of `final_fraction * n` iterations adapts the step size again at that
+trajectory length and the inverse mass reached.
+"""
+struct AutocorrelationTrajectory{T, F} <: TrajectoryRule
+    window_fraction::T
+    final_fraction::T
+    factor::F
+    function AutocorrelationTrajectory{T, F}(window_fraction, final_fraction, factor) where {T, F}
+        0 <= window_fraction && 0 <= final_fraction && window_fraction + final_fraction < 1 ||
+            throw(
+            ArgumentError(
+                "window_fraction and final_fraction must be nonnegative with a sum below 1, " *
+                    "got $window_fraction and $final_fraction"
+            )
+        )
+        isnothing(factor) || factor > 0 ||
+            throw(ArgumentError("factor must be positive or nothing, got $factor"))
+        return new{T, F}(window_fraction, final_fraction, factor)
+    end
+end
+
+function AutocorrelationTrajectory(; window_fraction = 0.15, final_fraction = 0.15, factor = nothing)
+    T = float(promote_type(typeof(window_fraction), typeof(final_fraction)))
+    return AutocorrelationTrajectory{T, typeof(factor)}(window_fraction, final_fraction, factor)
+end
+
+"""
     IsokineticAdaptation(num_warmup; opening=75, trajectory=nothing,
                          target_accept=0.9,
                          desired_energy_var=5e-4, warmup_steps=2.0,
-                         trajectory_factor=nothing,
-                         window_fraction=0.15, final_fraction=0.15,
                          mass=LowRankMassAdaptation(), step_size_rule=DualAveraging(),
                          restart_step_size=false)
 
@@ -16,7 +74,7 @@ size adapts by
   `desired_energy_var` per dimension.
 The inverse mass adapts by `mass` as for [`WalnutsAdaptation`](@ref), or stays fixed if `mass`
 is an inverse mass. A [`LowRankMassAdaptation`](@ref) or [`HistoryMassAdaptation`](@ref) `mass`
-is scheduled for the main phase, whose length depends on the sampler (see below).
+is scheduled for the main phase, whose length depends on the trajectory rule.
 With `restart_step_size`, the MAMS step-size adapter restarts from the current step size once
 the mass estimate stops changing, as for [`WalnutsAdaptation`](@ref).
 
@@ -26,40 +84,27 @@ isokinetic adaptation starts afresh from there and runs the other `num_warmup - 
 iterations.
 
 The trajectory length is, during the main phase, `warmup_steps` times the step size for MAMS
-(as in BlackJAX) and `√d` for MCLMC. With `trajectory = :fixed` that is the result. With
-`trajectory = :autocorrelation` the main phase is followed by a window of
-`window_fraction * (num_warmup - opening)` iterations at the step size and inverse mass reached
-and trajectory length `√d` (the initial value of Robnik, Cohn-Gordon and Seljak 2025), which sets
-the trajectory length from the draws' integrated autocorrelation time `τ`: `trajectory_factor`
-times `√d` times `τ` in transitions, harmonically averaged over coordinates, for MAMS (factor
-0.3, and 0.23 with `refresh = :langevin`, as in Robnik, Cohn-Gordon and Seljak 2025), and
-`trajectory_factor` times the step size times `τ` in steps, arithmetically averaged, for MCLMC
-(factor 0.4, as in BlackJAX). A final phase of `final_fraction * (num_warmup - opening)`
-iterations adapts the step size again at that trajectory length and the inverse mass reached.
-`trajectory = nothing` is `:fixed` for MAMS and `:autocorrelation` for MCLMC.
+(as in BlackJAX) and `√d` for MCLMC. The [`TrajectoryRule`](@ref KineticSamplers.TrajectoryRule)
+`trajectory` then sets the trajectory length to sample with: [`FixedTrajectory`](@ref) keeps
+it and [`AutocorrelationTrajectory`](@ref) measures it from the draws. `trajectory = nothing` is
+`FixedTrajectory()` for MAMS and `AutocorrelationTrajectory()` for MCLMC.
 """
-struct IsokineticAdaptation{T, R, M, F}
+struct IsokineticAdaptation{T, R, M, J}
     num_warmup::Int
     opening::Int
-    trajectory::Union{Symbol, Nothing}
+    trajectory::J
     target_accept::T
     desired_energy_var::T
     warmup_steps::T
-    trajectory_factor::F
-    window_fraction::T
-    final_fraction::T
     mass::M
     step_size_rule::R
     restart_step_size::Bool
-    function IsokineticAdaptation{T, R, M, F}(
+    function IsokineticAdaptation{T, R, M, J}(
             num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-            trajectory_factor, window_fraction, final_fraction, mass, step_size_rule,
-            restart_step_size
-        ) where {T, R, M, F}
-        isnothing(trajectory) || trajectory in (:autocorrelation, :fixed) || throw(
-            ArgumentError(
-                "trajectory must be :autocorrelation, :fixed or nothing, got $(repr(trajectory))"
-            )
+            mass, step_size_rule, restart_step_size
+        ) where {T, R, M, J}
+        trajectory isa Union{TrajectoryRule, Nothing} || throw(
+            ArgumentError("trajectory must be a TrajectoryRule or nothing, got $(repr(trajectory))")
         )
         check_target_accept(target_accept)
         check_step_size_rule(step_size_rule)
@@ -72,79 +117,73 @@ struct IsokineticAdaptation{T, R, M, F}
         isfinite(warmup_steps) && warmup_steps >= 1 || throw(
             ArgumentError("warmup_steps must be finite and at least 1, got $warmup_steps")
         )
-        isnothing(trajectory_factor) || trajectory_factor > 0 || throw(
-            ArgumentError("trajectory_factor must be positive, got $trajectory_factor")
-        )
-        0 <= window_fraction && 0 <= final_fraction &&
-            window_fraction + final_fraction < 1 || throw(
-            ArgumentError(
-                "window_fraction and final_fraction must be nonnegative with a sum below 1, " *
-                    "got $window_fraction and $final_fraction"
-            )
-        )
         opening >= 0 || throw(ArgumentError("opening must be nonnegative, got $opening"))
-        rule = something(trajectory, :autocorrelation)
-        n_main = first(phase_lengths(num_warmup - opening, rule, window_fraction, final_fraction))
-        n_main >= 1 || throw(
-            ArgumentError(
-                "num_warmup = $num_warmup leaves no main-phase iterations after the opening " *
-                    "($opening iterations) and the $rule phases"
-            )
-        )
-        return new{T, R, M, F}(
+        isnothing(trajectory) || check_main_phase(num_warmup, opening, trajectory)
+        return new{T, R, M, J}(
             num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-            trajectory_factor, window_fraction, final_fraction, mass, step_size_rule,
-            restart_step_size
+            mass, step_size_rule, restart_step_size
         )
     end
 end
 
 function IsokineticAdaptation(
         num_warmup::Integer; opening = 75, trajectory = nothing, target_accept = 0.9,
-        desired_energy_var = 5.0e-4, warmup_steps = 2.0, trajectory_factor = nothing,
-        window_fraction = 0.15, final_fraction = 0.15, mass = LowRankMassAdaptation(),
+        desired_energy_var = 5.0e-4, warmup_steps = 2.0, mass = LowRankMassAdaptation(),
         step_size_rule = DualAveraging(), restart_step_size = false
     )
-    T = float(
-        promote_type(
-            typeof(target_accept), typeof(desired_energy_var), typeof(warmup_steps),
-            typeof(window_fraction), typeof(final_fraction)
+    T = float(promote_type(typeof(target_accept), typeof(desired_energy_var), typeof(warmup_steps)))
+    return IsokineticAdaptation{T, typeof(step_size_rule), typeof(mass), typeof(trajectory)}(
+        num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps, mass,
+        step_size_rule, restart_step_size
+    )
+end
+
+function check_main_phase(num_warmup, opening, rule)
+    main_length(rule, num_warmup - opening) >= 1 || throw(
+        ArgumentError(
+            "num_warmup = $num_warmup leaves no main-phase iterations after the opening " *
+                "($opening iterations) and the other phases of $(nameof(typeof(rule)))"
         )
     )
-    return IsokineticAdaptation{T, typeof(step_size_rule), typeof(mass), typeof(trajectory_factor)}(
-        num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-        trajectory_factor, window_fraction, final_fraction, mass, step_size_rule, restart_step_size
+    return nothing
+end
+
+trajectory_rule(adapt::IsokineticAdaptation, alg) =
+    something(adapt.trajectory, default_trajectory(alg))
+default_trajectory(::MAMS) = FixedTrajectory()
+default_trajectory(::MCLMC) = AutocorrelationTrajectory()
+
+# The number of main-phase iterations of `adapt` with `alg`.
+function main_length(adapt::IsokineticAdaptation, alg)
+    rule = trajectory_rule(adapt, alg)
+    check_main_phase(adapt.num_warmup, adapt.opening, rule)
+    return main_length(rule, adapt.num_warmup - adapt.opening)
+end
+
+main_length(::FixedTrajectory, n) = n
+main_length(rule::AutocorrelationTrajectory, n) = n - sum(window_final_lengths(rule, n))
+
+window_final_lengths(rule::AutocorrelationTrajectory, n) =
+    (round(Int, rule.window_fraction * n), round(Int, rule.final_fraction * n))
+
+check_trajectory(rule::TrajectoryRule, alg, n) = nothing
+
+function check_trajectory(rule::AutocorrelationTrajectory, alg, n)
+    check_window_thinning(alg)
+    n_window = first(window_final_lengths(rule, n))
+    n_window >= 2 || throw(
+        ArgumentError("the autocorrelation window needs at least 2 iterations, got $n_window")
     )
+    return nothing
 end
-
-trajectory_rule(adapt::IsokineticAdaptation, ::MAMS) = something(adapt.trajectory, :fixed)
-trajectory_rule(adapt::IsokineticAdaptation, ::MCLMC) =
-    something(adapt.trajectory, :autocorrelation)
-
-"""
-The numbers of main, window and final iterations in the `n` iterations after the opening with
-trajectory rule `trajectory`.
-"""
-function phase_lengths(n, trajectory, window_fraction, final_fraction)
-    trajectory === :fixed && return n, 0, 0
-    n_window = round(Int, window_fraction * n)
-    n_final = round(Int, final_fraction * n)
-    return n - n_window - n_final, n_window, n_final
-end
-
-phase_lengths(adapt::IsokineticAdaptation, alg) = phase_lengths(
-    adapt.num_warmup - adapt.opening, trajectory_rule(adapt, alg), adapt.window_fraction,
-    adapt.final_fraction
-)
 
 # `adapt.mass` scheduled for the main phase with `alg`.
 mass_adaptation(adapt::IsokineticAdaptation, alg) =
-    scheduled_mass(adapt.mass, first(phase_lengths(adapt, alg)))
+    scheduled_mass(adapt.mass, main_length(adapt, alg))
 
-trajectory_factor(adapt::IsokineticAdaptation, alg::MAMS) =
-    something(adapt.trajectory_factor, mams_trajectory_factor(alg))
-trajectory_factor(adapt::IsokineticAdaptation, ::MCLMC) =
-    something(adapt.trajectory_factor, 0.4)
+trajectory_factor(rule::AutocorrelationTrajectory, alg::MAMS) =
+    something(rule.factor, mams_trajectory_factor(alg))
+trajectory_factor(rule::AutocorrelationTrajectory, ::MCLMC) = something(rule.factor, 0.4)
 
 # The constant of Robnik, Cohn-Gordon and Seljak (2025) for the trajectory length from the
 # autocorrelation time, for MAMS with and without Langevin noise.
@@ -347,35 +386,41 @@ All phases of `adapt` from `θ` (see [`IsokineticAdaptation`](@ref)), each a
 [`KineticSamplers.run`](@ref); the trajectory length from the autocorrelation window is computed
 on the host. Returns `(state, params, traces)`: the [`IsokineticState`](@ref) reached, the
 [`IsokineticParameters`](@ref) to sample with, and the traces of the phases run (`opening` when
-`adapt.opening > 0`, `main`, and with `trajectory = :autocorrelation` also `window` and
+`adapt.opening > 0`, `main`, and with [`AutocorrelationTrajectory`](@ref) also `window` and
 `final`).
 """
 function warmup(
         rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, θ; step_size = nothing,
         inverse_mass = nothing
     )
-    n_main, n_window, n_final = phase_lengths(adapt, alg)
-    autocorrelation = trajectory_rule(adapt, alg) === :autocorrelation
-    autocorrelation && check_window_thinning(alg)
+    rule, n = trajectory_rule(adapt, alg), adapt.num_warmup - adapt.opening
+    n_main = main_length(adapt, alg)
+    check_trajectory(rule, alg, n)
     θ, inverse_mass, opening = isokinetic_opening(rng, ℓ, adapt, alg, θ, inverse_mass)
     astate = init(rng, ℓ, adapt, alg, θ; step_size, inverse_mass)
     astate, main = run(rng, ℓ, adapt, alg, astate, n_main)
+    state, params, rest = after_main(rng, ℓ, adapt, rule, alg, astate, n)
+    return state, params, (; opening..., main, rest...)
+end
+
+after_main(rng, ℓ, adapt, ::FixedTrajectory, alg, astate, n) =
+    (astate.state, parameters(adapt, astate), (;))
+
+function after_main(rng, ℓ, adapt, rule::AutocorrelationTrajectory, alg, astate, n)
+    n_window, n_final = window_final_lengths(rule, n)
     params = parameters(adapt, astate)
-    autocorrelation || return astate.state, params, (; opening..., main)
-    n_window >= 2 || throw(
-        ArgumentError("the autocorrelation window needs at least 2 iterations, got $n_window")
-    )
     window_params = IsokineticParameters(
-        params.step_size, sqrt(oftype(params.step_size, length(θ))), params.inverse_mass
+        params.step_size, sqrt(oftype(params.step_size, length(astate.state.θ))),
+        params.inverse_mass
     )
     state, window = run(rng, ℓ, alg, window_params, astate.state, n_window)
-    L = autocorrelation_trajectory_length(adapt, alg, window_params, window.positions)
+    L = autocorrelation_trajectory_length(rule, alg, window_params, window.positions)
     astate = IsokineticAdaptationState(
         state, fresh_step_size(adapt, alg, params.step_size), params.inverse_mass,
         traced(L), traced(zero(L)), traced(0)
     )
     astate, final = run(rng, ℓ, adapt, alg, astate, n_final)
-    return astate.state, parameters(adapt, astate), (; opening..., main, window, final)
+    return astate.state, parameters(adapt, astate), (; window, final)
 end
 
 """
@@ -399,16 +444,16 @@ check_window_thinning(::MCLMC) = nothing
 check_window_thinning(alg::MAMS) = alg.thin == 1 ||
     throw(ArgumentError("the autocorrelation window needs MAMS with thin = 1, got $(alg.thin)"))
 
-function autocorrelation_trajectory_length(adapt, alg::MAMS, params, positions)
+function autocorrelation_trajectory_length(rule, alg::MAMS, params, positions)
     τ = filter(isfinite, autocorrelation_times(positions))
     isempty(τ) && return params.trajectory_length
-    return trajectory_factor(adapt, alg) * params.trajectory_length * length(τ) / sum(inv, τ)
+    return trajectory_factor(rule, alg) * params.trajectory_length * length(τ) / sum(inv, τ)
 end
 
-function autocorrelation_trajectory_length(adapt, alg::MCLMC, params, positions)
+function autocorrelation_trajectory_length(rule, alg::MCLMC, params, positions)
     τ = filter(isfinite, autocorrelation_times(positions))
     isempty(τ) && return params.trajectory_length
-    return trajectory_factor(adapt, alg) * params.step_size * sum(τ) / length(τ)
+    return trajectory_factor(rule, alg) * params.step_size * sum(τ) / length(τ)
 end
 
 """

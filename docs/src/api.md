@@ -35,6 +35,9 @@ replay_failure
 ```@docs
 WalnutsAdaptation
 IsokineticAdaptation
+TrajectoryRule
+FixedTrajectory
+AutocorrelationTrajectory
 PooledAdaptation
 ```
 
