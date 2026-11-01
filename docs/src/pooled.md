@@ -63,17 +63,18 @@ chains it returns, so a hook that keeps them must keep a copy.
 ## The burn-in
 
 The warmup starts with a burn-in, which stores no records. In it the step-size rule can aim at a
-looser target: `burn_in_factor` times `target` for MCLMC, and `burn_in_accept` (if given and
-lower than `target`) for MAMS and WALNUTS. By default the burn-in target is the target. Chains
-started far from the typical set take energy errors that exceed any of these targets by orders
-of magnitude, so the largest step the rule takes per block, and the divergences, set the step
-size there; on Gaussian and banana-shaped targets with chains started 10 standard deviations
-out, targets up to ``10^8`` times looser did not reach the typical set in fewer gradients. It
-ends once the mean log density of the blocks stops rising (the mean over the last 5 blocks is
-at most 2 standard errors above the mean over the 5 before), and at the latest half way to the
-first refit, so the first fit, which uses the newer half of the records, has its records. It
-does not end after a block in which every chain is stuck, and such a block does not count toward
-the mean log densities. The step-size rule then restarts from the current step size.
+looser target: `burn_in_factor` times `desired_energy_var` for MCLMC, and `burn_in_accept` (if
+given and lower than `target_accept`) for MAMS and WALNUTS. By default the burn-in target is the
+target. Chains started far from the typical set take energy errors that exceed any of these
+targets by orders of magnitude, so the largest step the rule takes per block, and the
+divergences, set the step size there; on Gaussian and banana-shaped targets with chains started
+10 standard deviations out, targets up to ``10^8`` times looser did not reach the typical set in
+fewer gradients. It ends once the mean log density of the blocks stops rising (the mean over the
+last 5 blocks is at most 2 standard errors above the mean over the 5 before), and at the latest
+half way to the first refit, so the first fit, which uses the newer half of the records, has its
+records. It does not end after a block in which every chain is stuck, and such a block does not
+count toward the mean log densities. The step-size rule then restarts from the current step
+size.
 
 ## What happens after each block
 
@@ -172,17 +173,18 @@ step diverged, so that no chain moved, shrinks it by 4: a chain started far out 
 diverges reaches a step size at which it moves in a few blocks. The limit on each step's
 ``\Delta E^2/d`` keeps one large error from setting the step size of a block. The adapted step
 size is the geometric mean of the step sizes over the newer half of the blocks since the last
-refit, which removes the scatter of single blocks. The default `target` is
+refit, which removes the scatter of single blocks. The default `desired_energy_var` is
 ``2.6 \times 10^{-4}``. Scaling a step size by ``s`` scales the energy error variance by about
 ``s^6``, so this is close to a target of ``10^{-3}`` with a safety factor of 0.8 on the step
 size, where the variance follows ``h^6``.
 
 For MAMS and WALNUTS the statistic is the acceptance probability or acceptance statistic, which
 follows no power law of ``h``, and the rule is [`DualAveraging`](@ref) with `gamma = 0.5`,
-starting at the current step size, on the gradient `target` minus the block's mean (`target` is
-0.9 for MAMS and 0.8 for WALNUTS). The adapted step size is its averaged iterate. Stan's
-`gamma = 0.05`, which starts at ten times the step size, suits one update per draw; with one
-update per block it moves the log step size so far per update that the step size oscillates.
+starting at the current step size, on the gradient `target_accept` minus the block's mean
+(`target_accept` is 0.9 for MAMS and 0.8 for WALNUTS by default). The adapted step size is its
+averaged iterate. Stan's `gamma = 0.05`, which starts at ten times the step size, suits one
+update per draw; with one update per block it moves the log step size so far per update that the
+step size oscillates.
 
 ## Monitoring the energy error
 

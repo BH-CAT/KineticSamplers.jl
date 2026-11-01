@@ -2,8 +2,8 @@ const DEFAULT_REFITS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
 
 """
     PooledAdaptation(num_warmup; block=nothing, refits=(0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5,
-                     0.6, 0.7), mass=nothing, step_size_rule=nothing, target=nothing,
-                     burn_in_factor=1, burn_in_accept=nothing, trajectory_steps=10,
+                     0.6, 0.7), mass=nothing, step_size_rule=nothing, target_accept=nothing,
+                     desired_energy_var=nothing, burn_in_factor=1, burn_in_accept=nothing, trajectory_steps=10,
                      record_length=nothing, min_refit_blocks=10, window=nothing,
                      window_coordinates=1000, window_iterations=1, trajectory_factor=nothing,
                      final=nothing, curvature_cap=nothing, curvature_positions=200,
@@ -22,12 +22,14 @@ refits must be at least `min_refit_blocks` blocks apart. After each block, the a
   start;
 - updates the step size from the block's steps of the chains that are not stuck (of all
   chains if every chain is stuck) by `step_size_rule`: by default
-  [`EnergyNewton`](@ref) for MCLMC, with `target` the energy error variance per dimension
-  (`2.6e-4` by default), and for MAMS and WALNUTS [`DualAveraging`](@ref) with `gamma = 0.5`,
-  starting at the current step size, with gradient `target - mean(α)` (the acceptance
-  probability with `target = 0.9` for MAMS, the acceptance statistic with `target = 0.8` for
-  WALNUTS). An Optimisers.jl rule for MCLMC takes the gradient
-  `clamp(log(mean(ΔE²) / (d target)), -5, 5) / 6`, plus `1/2` if a step diverged;
+  [`EnergyNewton`](@ref) for MCLMC, aiming at an energy error variance per dimension of
+  `desired_energy_var` (`2.6e-4` by default), and for MAMS and WALNUTS
+  [`DualAveraging`](@ref) with `gamma = 0.5`, starting at the current step size, with gradient
+  `target_accept - mean(α)` (the acceptance probability with `target_accept = 0.9` for MAMS,
+  the acceptance statistic with `target_accept = 0.8` for WALNUTS). An Optimisers.jl rule for
+  MCLMC takes the gradient `clamp(log(mean(ΔE²) / (d desired_energy_var)), -5, 5) / 6`, plus
+  `1/2` if a step diverged. [`KineticSamplers.init`](@ref) throws if the keyword the sampler
+  does not use is set;
 - records the energy statistics of the block over all chains (see
   [`energy_statistics`](@ref)) and its mean log density;
 - unless every chain is stuck, restarts each stuck chain at the position, log density and
@@ -52,8 +54,8 @@ refits must be at least `min_refit_blocks` blocks apart. After each block, the a
   and the inverse mass stays the initial one.
 
 The warmup starts with a burn-in, whose draws are not stored. In it the step-size rule aims at
-`burn_in_factor` times `target` for MCLMC, and at `burn_in_accept` (if given and lower than
-`target`) for MAMS and WALNUTS. By default the burn-in target is the target: far from the
+`burn_in_factor` times `desired_energy_var` for MCLMC, and at `burn_in_accept` (if given and
+lower than `target_accept`) for MAMS and WALNUTS. By default the burn-in target is the target: far from the
 typical set the energy errors exceed any of these targets by orders of magnitude, so the largest
 step the rule takes per block, and the divergences, set the step size there, and a looser target
 does not bring chains started far out to the typical set in fewer gradients. It ends once the
@@ -114,7 +116,8 @@ struct PooledAdaptation{T, H, R}
     refits::Vector{T}
     mass::H
     step_size_rule::R
-    target::Union{T, Nothing}
+    target_accept::Union{T, Nothing}
+    desired_energy_var::Union{T, Nothing}
     burn_in_factor::T
     burn_in_accept::Union{T, Nothing}
     trajectory_steps::T
@@ -134,7 +137,8 @@ end
 
 function PooledAdaptation(
         num_warmup::Integer; block = nothing, refits = DEFAULT_REFITS, mass = nothing,
-        step_size_rule = nothing, target = nothing, burn_in_factor = BURN_IN_FACTOR,
+        step_size_rule = nothing, target_accept = nothing, desired_energy_var = nothing,
+        burn_in_factor = BURN_IN_FACTOR,
         burn_in_accept = nothing, trajectory_steps = 10, record_length = nothing,
         min_refit_blocks = 10, window = nothing, window_coordinates = 1000,
         window_iterations = 1, trajectory_factor = nothing, final = nothing,
@@ -155,8 +159,12 @@ function PooledAdaptation(
         )
     )
     isnothing(step_size_rule) || step_size_rule isa EnergyNewton || check_step_size_rule(step_size_rule)
-    isnothing(target) || target > 0 ||
-        throw(ArgumentError("target must be positive or nothing, got $target"))
+    isnothing(target_accept) || 0 < target_accept < 1 || throw(
+        ArgumentError("target_accept must be in (0, 1) or nothing, got $target_accept")
+    )
+    isnothing(desired_energy_var) || desired_energy_var > 0 || throw(
+        ArgumentError("desired_energy_var must be positive or nothing, got $desired_energy_var")
+    )
     trajectory_steps > 0 ||
         throw(ArgumentError("trajectory_steps must be positive, got $trajectory_steps"))
     isnothing(record_length) || record_length > 0 ||
@@ -198,7 +206,8 @@ function PooledAdaptation(
         )
     )
     return PooledAdaptation{T, typeof(mass), typeof(step_size_rule)}(
-        num_warmup, block, collect(T, refits), mass, step_size_rule, target, burn_in_factor,
+        num_warmup, block, collect(T, refits), mass, step_size_rule, target_accept,
+        desired_energy_var, burn_in_factor,
         burn_in_accept, trajectory_steps, record_length, min_refit_blocks, window,
         window_coordinates, window_iterations, trajectory_factor, final, curvature_cap,
         curvature_positions, curvature_iterations, curvature_quantile, max_mode_phase
@@ -250,9 +259,25 @@ function check_refit_spacing(adapt::PooledAdaptation, alg)
     return nothing
 end
 
-block_target(adapt::PooledAdaptation, ::MCLMC) = something(adapt.target, 2.6e-4)
-block_target(adapt::PooledAdaptation, ::MAMS) = something(adapt.target, 0.9)
-block_target(adapt::PooledAdaptation, ::WALNUTS) = something(adapt.target, 0.8)
+block_target(adapt::PooledAdaptation, ::MCLMC) = something(adapt.desired_energy_var, 2.6e-4)
+block_target(adapt::PooledAdaptation, ::MAMS) = something(adapt.target_accept, 0.9)
+block_target(adapt::PooledAdaptation, ::WALNUTS) = something(adapt.target_accept, 0.8)
+
+function check_targets(adapt::PooledAdaptation, alg)
+    alg isa MCLMC && !isnothing(adapt.target_accept) && throw(
+        ArgumentError(
+            "target_accept sets the acceptance target of MAMS and WALNUTS; MCLMC aims at " *
+                "desired_energy_var"
+        )
+    )
+    !(alg isa MCLMC) && !isnothing(adapt.desired_energy_var) && throw(
+        ArgumentError(
+            "desired_energy_var sets the energy error target of MCLMC; $(nameof(typeof(alg))) " *
+                "aims at target_accept"
+        )
+    )
+    return nothing
+end
 
 # The target of the step-size rule during the burn-in: looser than `block_target`.
 burn_in_target(adapt::PooledAdaptation, alg::MCLMC) =
@@ -460,12 +485,13 @@ function pooled_energy(errors, diverged, halved, d)
 end
 
 """
-    check_energy(trace, d; target=2.6e-4, factor=4, max_divergent=0.01, max_halved=0.01)
+    check_energy(trace, d; desired_energy_var=2.6e-4, factor=4, max_divergent=0.01,
+                 max_halved=0.01)
 
 The [`energy_statistics`](@ref) of `trace` (or a vector of traces), after checking them:
 throws if more than a fraction `max_divergent` of the steps diverged, if more than a fraction
 `max_halved` were halved, or if the energy error variance per dimension exceeds `factor` times
-`target`. Between blocks of sampling, it stops a run whose step size has become too large for
+`desired_energy_var`. Between blocks of sampling, it stops a run whose step size has become too large for
 where the chains are, instead of letting it continue with biased draws;
 [`KineticSamplers.warmup`](@ref) applies it at the end of an MCLMC warmup.
 
@@ -476,7 +502,8 @@ step had an energy error above `max_error √d` at the full step size, far above
 halving that is more than occasional says the step size is too large.
 """
 function check_energy(
-        trace, d; target = 2.6e-4, factor = 4, max_divergent = 0.01, max_halved = 0.01
+        trace, d; desired_energy_var = 2.6e-4, factor = 4, max_divergent = 0.01,
+        max_halved = 0.01
     )
     statistics = energy_statistics(trace, d)
     (; energy_var, divergent, halved) = statistics
@@ -487,9 +514,10 @@ function check_energy(
         "a fraction $halved of the steps were halved, above max_halved = $max_halved: the " *
             "step size is too large where the chains are"
     )
-    energy_var <= factor * target || error(
-        "the energy error variance per dimension is $energy_var, above factor × target = " *
-            "$(factor * target): the step size is too large where the chains are"
+    energy_var <= factor * desired_energy_var || error(
+        "the energy error variance per dimension is $energy_var, above factor × " *
+            "desired_energy_var = $(factor * desired_energy_var): the step size is too large " *
+            "where the chains are"
     )
     return statistics
 end
@@ -657,6 +685,7 @@ function init(
         adapt::PooledAdaptation, alg::Sampler, Θ::AbstractMatrix; step_size = nothing,
         inverse_mass = nothing
     )
+    check_targets(adapt, alg)
     d, K = size(Θ)
     K <= adapt.mass.max_fit_draws || throw(
         ArgumentError(
@@ -1176,7 +1205,7 @@ function warmup(
     goal = block_target(adapt, alg)
     if alg isa WALNUTS || adapt.window == 0
         warn_restarts(pstate.history)
-        alg isa MCLMC && check && check_energy(energies, d; target = goal)
+        alg isa MCLMC && check && check_energy(energies, d; desired_energy_var = goal)
         return chains, parameters(adapt, pstate), history
     end
     h = capped_step_size(pstate)
@@ -1224,7 +1253,7 @@ function warmup(
         end
     end
     warn_restarts(pstate.history)
-    alg isa MCLMC && check && check_energy(energies, d; target = goal)
+    alg isa MCLMC && check && check_energy(energies, d; desired_energy_var = goal)
     return chains, parameters(adapt, pstate),
         merge(history, (; trajectory_length = L, windows = Tuple(windows)))
 end

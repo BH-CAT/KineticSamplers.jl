@@ -392,7 +392,7 @@ using OffsetArrays: OffsetArray
         for window in (0, 400)
             # The step size cannot move far enough to reach the target.
             stuck = KineticSamplers.PooledAdaptation(
-                4000; block = 10, window, target = 1.0e-9,
+                4000; block = 10, window, desired_energy_var = 1.0e-9,
                 step_size_rule = KineticSamplers.EnergyNewton(; max_factor = 1.001)
             )
             @test_throws "energy error variance per dimension" KineticSamplers.warmup(
@@ -436,22 +436,22 @@ using OffsetArrays: OffsetArray
     end
 
     @testset "energy statistics and the energy check" begin
-        dim, target = 50, 2.6e-4
-        errors = randn(Xoshiro(7), 400, 4) .* sqrt(target * dim)
+        dim, desired_energy_var = 50, 2.6e-4
+        errors = randn(Xoshiro(7), 400, 4) .* sqrt(desired_energy_var * dim)
         trace = (; energy_error = errors, diverged = falses(400, 4))
-        statistics = KineticSamplers.check_energy(trace, dim; target)
+        statistics = KineticSamplers.check_energy(trace, dim; desired_energy_var)
         @test statistics.energy_var ≈ mean(abs2, errors) / dim
         @test statistics.mean_energy_error ≈ mean(errors)
         @test statistics.divergent == 0
         @test KineticSamplers.energy_statistics([trace, trace], dim).energy_var ≈
             statistics.energy_var
         @test_throws "energy error variance per dimension" KineticSamplers.check_energy(
-            (; trace.diverged, energy_error = 3 .* errors), dim; target
+            (; trace.diverged, energy_error = 3 .* errors), dim; desired_energy_var
         )
         diverged = falses(400, 4)
         diverged[1:40] .= true
         @test_throws "a fraction 0.025 of the steps diverged" KineticSamplers.check_energy(
-            (; trace.energy_error, diverged), dim; target
+            (; trace.energy_error, diverged), dim; desired_energy_var
         )
         @test KineticSamplers.energy_statistics((; energy_error = errors), dim).divergent == 0
         @test statistics.halved == 0
@@ -466,7 +466,7 @@ using OffsetArrays: OffsetArray
         @test KineticSamplers.host_energy(halved_trace).step_halvings == halvings
         halvings[1:40] .= 1
         @test_throws "a fraction 0.025 of the steps were halved" KineticSamplers.check_energy(
-            halved_trace, dim; target
+            halved_trace, dim; desired_energy_var
         )
     end
 
@@ -569,8 +569,24 @@ using OffsetArrays: OffsetArray
         @test KineticSamplers.burn_in_target(loose, MCLMC()) ≈ 30 * 2.6e-4
         @test KineticSamplers.burn_in_target(loose, MAMS()) == 0.6
         @test KineticSamplers.burn_in_target(
-            KineticSamplers.PooledAdaptation(100; target = 0.5, burn_in_accept = 0.6), MAMS()
+            KineticSamplers.PooledAdaptation(100; target_accept = 0.5, burn_in_accept = 0.6), MAMS()
         ) == 0.5
+        @test_throws "target_accept sets the acceptance target of MAMS and WALNUTS" KineticSamplers.init(
+            KineticSamplers.PooledAdaptation(1000; target_accept = 0.8), MCLMC(), zeros(3, 4)
+        )
+        @test_throws "desired_energy_var sets the energy error target of MCLMC; MAMS aims" KineticSamplers.init(
+            KineticSamplers.PooledAdaptation(1000; desired_energy_var = 1.0e-4), MAMS(), zeros(3, 4)
+        )
+        @test_throws "target_accept must be in (0, 1)" KineticSamplers.PooledAdaptation(
+            1000; target_accept = 1.5
+        )
+        @test_throws "desired_energy_var must be positive" KineticSamplers.PooledAdaptation(
+            1000; desired_energy_var = 0.0
+        )
+        @test_throws MethodError KineticSamplers.PooledAdaptation(1000; target = 0.5)
+        @test_throws MethodError KineticSamplers.check_energy(
+            (; energy_error = zeros(4, 2), diverged = falses(4, 2)), 3; target = 2.6e-4
+        )
     end
 
     @testset "windows record projections and iterate" begin
