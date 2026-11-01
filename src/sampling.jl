@@ -1,7 +1,7 @@
 const Sampler = Union{WALNUTS, MAMS, MCLMC}
 
 """
-    KineticSamplers.run(rng, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, state, n)
+    KineticSamplers.run(rng, ℓ, alg::Union{WALNUTS, MAMS, MCLMC}, params, state, n)
 
 `n` calls of [`KineticSamplers.step`](@ref) in one loop, which is one compiled program under
 Reactant.
@@ -10,10 +10,10 @@ Returns `(state′, trace)`: `trace.positions` has one column per step, `trace.l
 log density at each of those positions, and the other fields of `trace` are vectors of the
 `info` fields of [`KineticSamplers.step`](@ref).
 """
-function run(rng, alg::Sampler, ℓ, params, state, n::Integer)
+function run(rng, ℓ, alg::Sampler, params, state, n::Integer)
     trace = sampler_trace(alg, state.θ, n)
     function advance(carried)
-        next, info, carry = carried_step(rng, alg, ℓ, params, carried.state, carried.carry)
+        next, info, carry = carried_step(rng, ℓ, alg, params, carried.state, carried.carry)
         return Carried(next, carry), info
     end
     start = Carried(copy(state), initial_carry(alg, params, state))
@@ -32,20 +32,20 @@ struct Carried{S, C}
 end
 
 initial_carry(alg, params, state) = ()
-carried_step(rng, alg::WALNUTS, ℓ, params, state, ::Tuple{}) =
-    (step(rng, alg, ℓ, params, state)..., ())
+carried_step(rng, ℓ, alg::WALNUTS, params, state, ::Tuple{}) =
+    (step(rng, ℓ, alg, params, state)..., ())
 
 const StepMachine = Union{MAMS, MCLMC}
 
 """
-    carried_step(rng, alg, ℓ, params, state, carry)
+    carried_step(rng, ℓ, alg, params, state, carry)
 
 One step of `alg` from `state` and its carry (see `Carried`), returning
 `(state′, info, carry′)`, run as
 
-    m = start_step(rng, alg, ℓ, params, state, carry)
+    m = start_step(rng, ℓ, alg, params, state, carry)
     while advancing(alg, m)
-        m = advance_step(rng, alg, ℓ, params, m)
+        m = advance_step(rng, ℓ, alg, params, m)
     end
     finish_step(rng, alg, params, state, carry, m)
 
@@ -57,13 +57,13 @@ for all chains, until none is advancing, so every pass shares one batched gradie
 chains. A draw that only some calls take uses the masked forms such as
 `draw_uniform(source, T, take)`.
 """
-function carried_step(rng, alg::StepMachine, ℓ, params, state, carry)
-    m = start_step(rng, alg, ℓ, params, state, carry)
+function carried_step(rng, ℓ, alg::StepMachine, params, state, carry)
+    m = start_step(rng, ℓ, alg, params, state, carry)
     if may_advance(alg)
         # A traced loop writes its final values into the objects it starts from.
         m = within_compile() ? rebuild_from(m, map(copy, leaves(m))) : m
         @trace track_numbers = false while advancing(alg, m)
-            m = advance_step(rng, alg, ℓ, params, m)
+            m = advance_step(rng, ℓ, alg, params, m)
         end
     end
     return finish_step(rng, alg, params, state, carry, m)

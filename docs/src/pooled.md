@@ -15,7 +15,7 @@ compiled run, so the gradients of all chains are evaluated together.
 ```julia
 adapt = KineticSamplers.PooledAdaptation(150_000)    # gradients per chain
 rngs = [Random.Xoshiro(k) for k in 1:K]
-chains, params, history = KineticSamplers.warmup(rngs, adapt, KineticSamplers.MCLMC(), ℓ, Θ)
+chains, params, history = KineticSamplers.warmup(rngs, ℓ, adapt, KineticSamplers.MCLMC(), Θ)
 ```
 
 `Θ` holds one starting position per column, on the host. The log density `ℓ` implements
@@ -28,8 +28,8 @@ using Reactant: Reactant, ReactantRNG
 
 target = KineticSamplers.Target(ℓ; backend = AutoReactant())
 rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
-chains, params, history = KineticSamplers.warmup(rngs, adapt, KineticSamplers.MCLMC(), target, Θ)
-chains, trace = KineticSamplers.run(rngs, KineticSamplers.MCLMC(), target, params, chains, 1000)
+chains, params, history = KineticSamplers.warmup(rngs, target, adapt, KineticSamplers.MCLMC(), Θ)
+chains, trace = KineticSamplers.run(rngs, target, KineticSamplers.MCLMC(), params, chains, 1000)
 ```
 
 The warmup compiles each program the first time it needs it and keeps it in the target: the

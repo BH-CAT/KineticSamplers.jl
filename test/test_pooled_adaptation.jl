@@ -47,7 +47,7 @@ using OffsetArrays: OffsetArray
         phases = Symbol[]
         hook(chains, info) = (push!(phases, info.phase); chains)
         r = rngs()
-        chains, params, history = KineticSamplers.warmup(r, adapt, alg, ℓ, Θ; between_blocks = hook)
+        chains, params, history = KineticSamplers.warmup(r, ℓ, adapt, alg, Θ; between_blocks = hook)
         @test count(==(:adaptation), phases) == length(history.step_size)
         @test count(==(:window), phases) > 0
         @test (count(==(:final), phases) > 0) == (alg isa MAMS)
@@ -57,7 +57,7 @@ using OffsetArrays: OffsetArray
         # The generalized eigenvalues of the covariance and the inverse mass.
         ratios = eigvals(Symmetric(Σ), Symmetric(dense_inverse_mass(params.inverse_mass)))
         @test all(x -> 0.5 < x < 2, ratios)
-        chains, trace = KineticSamplers.run(r, alg, ℓ, params, chains, 2000)
+        chains, trace = KineticSamplers.run(r, ℓ, alg, params, chains, 2000)
         if alg isa MCLMC
             ξ = mean(abs2, trace.energy_error) / d
             @test 1 / 3 < ξ / 2.6e-4 < 3
@@ -71,18 +71,18 @@ using OffsetArrays: OffsetArray
         adapt = KineticSamplers.PooledAdaptation(6000; block = 10, window = 0)
         counting = FreezingTarget(KineticSamplers.Target(ℓ))
         _, _, history =
-            KineticSamplers.warmup(rngs(), adapt, alg, KineticSamplers.Target(counting), Θ)
+            KineticSamplers.warmup(rngs(), KineticSamplers.Target(counting), adapt, alg, Θ)
         @test length(counting.starts) == 1 + count(history.refit)
         @test !haskey(history, :trajectory_length)
 
         pstate = KineticSamplers.init(adapt, alg, Θ)
         columns = size(pstate.inverse_mass.vecs)
         r = rngs()
-        chains = KineticSamplers.init_chains(alg, ℓ, Θ; rngs = r)
+        chains = KineticSamplers.init_chains(r, ℓ, alg, Θ)
         while pstate.gradients < adapt.num_warmup
             params = KineticSamplers.current_parameters(adapt, pstate)
             from = Array(chains.state.θ)
-            chains, trace = KineticSamplers.run(r, alg, ℓ, params, chains, 10)
+            chains, trace = KineticSamplers.run(r, ℓ, alg, params, chains, 10)
             restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
             @test isnothing(restart) == !last(pstate.history.refit)
             if last(pstate.history.refit)
@@ -101,11 +101,11 @@ using OffsetArrays: OffsetArray
         adapted = map((0.05, 20.0)) do h
             pstate = KineticSamplers.init(adapt, alg, Θ; step_size = h)
             r = rngs()
-            chains = KineticSamplers.init_chains(alg, ℓ, Θ; rngs = r)
+            chains = KineticSamplers.init_chains(r, ℓ, alg, Θ)
             for _ in 1:60
                 params = KineticSamplers.current_parameters(adapt, pstate)
                 from = Array(chains.state.θ)
-                chains, trace = KineticSamplers.run(r, alg, ℓ, params, chains, n)
+                chains, trace = KineticSamplers.run(r, ℓ, alg, params, chains, n)
                 KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
             end
             final = KineticSamplers.adapted_step_size(pstate.step_size)
@@ -220,7 +220,7 @@ using OffsetArrays: OffsetArray
             adapt = KineticSamplers.PooledAdaptation(
                 4000; block, record_length, mass, window = 0, curvature_cap = false
             )
-            _, _, history = KineticSamplers.warmup(rngs(), adapt, alg, ℓ, Θ)
+            _, _, history = KineticSamplers.warmup(rngs(), ℓ, adapt, alg, Θ)
             spacing = something(record_length, sqrt(d))
             last_refit = adapt.refits[end] * adapt.num_warmup
             since = 0.0
@@ -252,11 +252,11 @@ using OffsetArrays: OffsetArray
         alg = MCLMC()
         adapt = KineticSamplers.PooledAdaptation(1000; refits = ())
         r = rngs()
-        chains = KineticSamplers.init_chains(alg, ℓ, Θ; rngs = r)
+        chains = KineticSamplers.init_chains(r, ℓ, alg, Θ)
         pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
         chains, trace =
             KineticSamplers.run(
-            r, alg, ℓ, KineticSamplers.current_parameters(adapt, pstate),
+            r, ℓ, alg, KineticSamplers.current_parameters(adapt, pstate),
             chains, 10
         )
         @test !any(trace.diverged)
@@ -307,7 +307,7 @@ using OffsetArrays: OffsetArray
         pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
         chains, trace =
             KineticSamplers.run(
-            r, alg, ℓ, KineticSamplers.current_parameters(adapt, pstate),
+            r, ℓ, alg, KineticSamplers.current_parameters(adapt, pstate),
             chains, 4
         )
         from = copy(chains.state.θ)
@@ -327,7 +327,7 @@ using OffsetArrays: OffsetArray
         freezing = FreezingTarget(KineticSamplers.Target(ℓ); frozen = 3)
         starts = freezing.starts
         _, _, history = @test_logs KineticSamplers.warmup(
-            rngs(), adapt, alg, KineticSamplers.Target(freezing), Θ; check = false
+            rngs(), KineticSamplers.Target(freezing), adapt, alg, Θ; check = false
         )
         @test history.restarted[1:3] == [1, 1, 1]
         @test all(history.burn_in[1:3])
@@ -341,14 +341,9 @@ using OffsetArrays: OffsetArray
         _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
             :warn, r"restarts of stuck chains after the burn-in",
         ) KineticSamplers.warmup(
-            rngs(), uncapped, alg,
-            KineticSamplers.Target(
-                FreezingTarget(
-                    KineticSamplers.Target(ℓ);
-                    frozen = typemax(Int)
-                )
-            ), Θ;
-            check = false
+            rngs(),
+            KineticSamplers.Target(FreezingTarget(KineticSamplers.Target(ℓ); frozen = typemax(Int))),
+            uncapped, alg, Θ; check = false
         )
         @test all(==(1), history.restarted)
         @test any(!, history.burn_in)
@@ -359,7 +354,7 @@ using OffsetArrays: OffsetArray
         adapt =
             KineticSamplers.PooledAdaptation(6000; block = 10, record_length = 100.0, window = 0)
         _, _, history =
-            @test_logs KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, Θ; check = false)
+            @test_logs KineticSamplers.warmup(rngs(), ℓ, adapt, MCLMC(), Θ; check = false)
         held = cumsum(history.record) .* K
         first_due = adapt.refits[1] * adapt.num_warmup
         first_ready = findfirst(eachindex(held)) do b
@@ -384,7 +379,7 @@ using OffsetArrays: OffsetArray
         ) (
             :warn, "the step size has no curvature cap: the adaptation stored no records",
         ) KineticSamplers.warmup(
-            rngs(), adapt, MCLMC(; max_step_halvings = 0), ℓ, Θ; check = false
+            rngs(), ℓ, adapt, MCLMC(; max_step_halvings = 0), Θ; check = false
         )
         @test !any(history.refit)
         @test isnothing(history.curvature)
@@ -392,7 +387,7 @@ using OffsetArrays: OffsetArray
 
     @testset "an MCLMC warmup ends with the energy check" begin
         adapt = KineticSamplers.PooledAdaptation(4000; block = 10, window = 400)
-        _, params, _ = KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, Θ)
+        _, params, _ = KineticSamplers.warmup(rngs(), ℓ, adapt, MCLMC(), Θ)
         @test params.step_size > 0
         for window in (0, 400)
             # The step size cannot move far enough to reach the target.
@@ -401,9 +396,9 @@ using OffsetArrays: OffsetArray
                 step_size = KineticSamplers.EnergyNewton(; max_factor = 1.001)
             )
             @test_throws "energy error variance per dimension" KineticSamplers.warmup(
-                rngs(), stuck, MCLMC(), ℓ, Θ
+                rngs(), ℓ, stuck, MCLMC(), Θ
             )
-            _, params, _ = KineticSamplers.warmup(rngs(), stuck, MCLMC(), ℓ, Θ; check = false)
+            _, params, _ = KineticSamplers.warmup(rngs(), ℓ, stuck, MCLMC(), Θ; check = false)
             @test params.step_size > 0
         end
     end
@@ -554,7 +549,7 @@ using OffsetArrays: OffsetArray
         @test !KineticSamplers.log_density_settled(zeros(9))
         far = Θ .+ 30
         adapt = KineticSamplers.PooledAdaptation(20_000; window = 0)
-        _, _, history = KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, far)
+        _, _, history = KineticSamplers.warmup(rngs(), ℓ, adapt, MCLMC(), far)
         ended = findfirst(!, history.burn_in)
         @test !isnothing(ended) && ended > 1
         @test all(history.burn_in[1:(ended - 1)]) && !any(history.burn_in[ended:end])
@@ -563,7 +558,7 @@ using OffsetArrays: OffsetArray
         @test history.logp[ended - 1] > history.logp[1]
         # The burn-in ends half way to the first refit at the latest.
         _, _, history = KineticSamplers.warmup(
-            rngs(), KineticSamplers.PooledAdaptation(20_000; window = 0, block = 10), MCLMC(), ℓ, Θ
+            rngs(), ℓ, KineticSamplers.PooledAdaptation(20_000; window = 0, block = 10), MCLMC(), Θ
         )
         ended = findfirst(!, history.burn_in)
         @test history.gradients[ended - 1] >= KineticSamplers.burn_in_limit(adapt) ||
@@ -580,7 +575,7 @@ using OffsetArrays: OffsetArray
 
     @testset "windows record projections and iterate" begin
         adapt = KineticSamplers.PooledAdaptation(8000; window_iterations = 2)
-        chains, params, history = KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, Θ)
+        chains, params, history = KineticSamplers.warmup(rngs(), ℓ, adapt, MCLMC(), Θ)
         first_window, second = history.windows
         @test !isempty(first_window.projections) && all(isfinite, first_window.projections)
         @test isfinite(first_window.logp)
@@ -590,10 +585,10 @@ using OffsetArrays: OffsetArray
         @test length(first_window.projections) == length(columns)
         # A window run records the rows and projections of the positions of a plain run.
         rows, n = [2, 5, 7], 5
-        start = KineticSamplers.init_chains(MCLMC(), ℓ, Θ; rngs = rngs())
-        plain_chains, plain = KineticSamplers.run(rngs(), MCLMC(), ℓ, params, start, n)
+        start = KineticSamplers.init_chains(rngs(), ℓ, MCLMC(), Θ)
+        plain_chains, plain = KineticSamplers.run(rngs(), ℓ, MCLMC(), params, start, n)
         window_chains, window = KineticSamplers.run_recorded(
-            rngs(), MCLMC(), ℓ, params, start, n, KineticSamplers.RecordWindow(rows)
+            rngs(), ℓ, MCLMC(), params, start, n, KineticSamplers.RecordWindow(rows)
         )
         @test window_chains.state.θ == plain_chains.state.θ
         @test window.coordinates == plain.positions[rows, :, :]
@@ -603,7 +598,7 @@ using OffsetArrays: OffsetArray
         @test window.logp == plain.logp && window.energy_error == plain.energy_error
         _, bare =
             KineticSamplers.run_recorded(
-            rngs(), MCLMC(), ℓ, params, start, n,
+            rngs(), ℓ, MCLMC(), params, start, n,
             KineticSamplers.NoPositions()
         )
         @test keys(bare) == filter(!=(:positions), keys(plain))
@@ -666,7 +661,7 @@ using OffsetArrays: OffsetArray
             mass = KineticSamplers.HistoryMassAdaptation(6000; max_rank = 100, max_wide = 80, stiff)
             adapt = KineticSamplers.PooledAdaptation(6000; block = 10, mass, window = 0)
             return KineticSamplers.warmup(
-                rngs(), adapt, MCLMC(), ℓ, start;
+                rngs(), ℓ, adapt, MCLMC(), start;
                 inverse_mass = ones(dim)
             )
         end
@@ -738,8 +733,8 @@ using OffsetArrays: OffsetArray
         uncapped =
             KineticSamplers.PooledAdaptation(6000; block = 10, window = 0, curvature_cap = false)
         capped = KineticSamplers.PooledAdaptation(6000; block = 10, window = 0)
-        _, params_off, off = KineticSamplers.warmup(rngs(), uncapped, MCLMC(), ℓ, Θ)
-        _, params_on, on = KineticSamplers.warmup(rngs(), capped, MCLMC(), ℓ, Θ)
+        _, params_off, off = KineticSamplers.warmup(rngs(), ℓ, uncapped, MCLMC(), Θ)
+        _, params_on, on = KineticSamplers.warmup(rngs(), ℓ, capped, MCLMC(), Θ)
         @test isnothing(off.curvature)
         b = findlast(on.refit)
         @test b == findlast(off.refit)
@@ -770,22 +765,22 @@ using OffsetArrays: OffsetArray
             )
         end
         @test_throws "pass the log density `target.ℓ` here" KineticSamplers.init(
-            MCLMC(), target,
+            Xoshiro(0), target, MCLMC(),
             Θ[:, 1]
         )
         r, r_expected = rngs(), rngs()
-        chains = KineticSamplers.init_chains(MCLMC(), target, Θ; rngs = r)
-        expected = KineticSamplers.init_chains(MCLMC(), ℓ, Θ; rngs = r_expected)
+        chains = KineticSamplers.init_chains(r, target, MCLMC(), Θ)
+        expected = KineticSamplers.init_chains(r_expected, ℓ, MCLMC(), Θ)
         @test chains.state.u == expected.state.u
         params = KineticSamplers.IsokineticParameters(0.3, 2.0, ones(d))
-        _, trace = KineticSamplers.run(r, MCLMC(), target, params, chains, 5)
-        _, expected_trace = KineticSamplers.run(r_expected, MCLMC(), ℓ, params, expected, 5)
+        _, trace = KineticSamplers.run(r, target, MCLMC(), params, chains, 5)
+        _, expected_trace = KineticSamplers.run(r_expected, ℓ, MCLMC(), params, expected, 5)
         @test trace.positions == expected_trace.positions
         # A log density and its target on the host give the same warmup.
         adapt = KineticSamplers.PooledAdaptation(6000; block = 10, window = 0)
-        chains, params, history = KineticSamplers.warmup(rngs(), adapt, MCLMC(), target, Θ)
+        chains, params, history = KineticSamplers.warmup(rngs(), target, adapt, MCLMC(), Θ)
         expected_chains, expected_params, expected =
-            KineticSamplers.warmup(rngs(), adapt, MCLMC(), ℓ, Θ)
+            KineticSamplers.warmup(rngs(), ℓ, adapt, MCLMC(), Θ)
         @test isequal(history, expected)
         @test KineticSamplers.leaves(params) == KineticSamplers.leaves(expected_params)
         @test chains.state.θ == expected_chains.state.θ
@@ -799,9 +794,9 @@ using OffsetArrays: OffsetArray
         stiff_variance(adapt) = begin
             r = rngs()
             chains, params, history = KineticSamplers.warmup(
-                r, adapt, MCLMC(), stiff, start; inverse_mass = ones(dim)
+                r, stiff, adapt, MCLMC(), start; inverse_mass = ones(dim)
             )
-            _, trace = KineticSamplers.run(r, MCLMC(), stiff, params, chains, 20_000)
+            _, trace = KineticSamplers.run(r, stiff, MCLMC(), params, chains, 20_000)
             projected = directions' * reshape(trace.positions, dim, :)
             params, history, mean(var(projected; dims = 2)) * 400
         end

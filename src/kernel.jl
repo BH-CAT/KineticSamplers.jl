@@ -212,12 +212,13 @@ end
 Base.copy(state::WalnutsState) = WalnutsState(copy(state.θ), copy(state.logp), copy(state.grad))
 
 """
-    KineticSamplers.init(::WALNUTS, ℓ, θ)
+    KineticSamplers.init(rng, ℓ, ::WALNUTS, θ)
 
 The [`WalnutsState`](@ref) at `θ` of the log density `ℓ`, which must implement
-LogDensityProblems' `logdensity_and_gradient`.
+LogDensityProblems' `logdensity_and_gradient`. `rng` is not used: it is accepted so that all
+samplers' states start from the same call.
 """
-init(::WALNUTS, ℓ, θ) = log_density_state(ℓ, θ)
+init(rng, ℓ, ::WALNUTS, θ) = log_density_state(ℓ, θ)
 
 function log_density_state(ℓ, θ)
     order = capabilities(ℓ)
@@ -509,7 +510,7 @@ function macro_step_randomized(
 end
 
 """
-    transition(draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state, adapter;
+    transition(draws, ℓ, alg::WALNUTS, inv_mass, h, min_micro_steps, state, adapter;
                divergence_threshold=nothing)
 
 One WALNUTS transition from `state` with macro step size `h`, inverse mass `inv_mass` (see
@@ -525,7 +526,7 @@ statistic over macro steps), `leaf_failed` (whether a macro step failed) and `se
 (the position of the selected point in the orbit, in macro steps from the start).
 """
 function transition(
-        draws, alg::WALNUTS, ℓ, inv_mass, h, min_micro_steps, state::WalnutsState,
+        draws, ℓ, alg::WALNUTS, inv_mass, h, min_micro_steps, state::WalnutsState,
         adapter; divergence_threshold = nothing
     )
     θ0, grad0, logp_pos0 = state.θ, state.grad, state.logp
@@ -762,7 +763,7 @@ failure_info(failure::NamedTuple, failed) = (;
 )
 
 """
-    KineticSamplers.replay_failure(alg::WALNUTS, ℓ, params::WalnutsParameters, θ, ρ, step;
+    KineticSamplers.replay_failure(ℓ, alg::WALNUTS, params::WalnutsParameters, θ, ρ, step;
                            divergence_threshold=nothing)
 
 The macro step of signed size `step` from `(θ, ρ)` with `alg`'s deterministic step selection
@@ -774,7 +775,7 @@ Returns `(; ok, num_steps, energy_change)`: whether the macro step succeeds, and
 across it.
 """
 function replay_failure(
-        alg::WALNUTS, ℓ, params::WalnutsParameters, θ, ρ, step;
+        ℓ, alg::WALNUTS, params::WalnutsParameters, θ, ρ, step;
         divergence_threshold = nothing
     )
     alg.step_selection === :deterministic || throw(
@@ -799,7 +800,7 @@ function replay_failure(
 end
 
 """
-    KineticSamplers.step(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState)
+    KineticSamplers.step(rng, ℓ, alg::WALNUTS, params::WalnutsParameters, state::WalnutsState)
 
 One WALNUTS transition from `state` for the log density `ℓ` (a LogDensityProblems object with
 gradients). `rng` is an `AbstractRNG` or a `Reactant.ReactantRNG`.
@@ -809,9 +810,9 @@ Returns `(state′, info)`; `info` has fields `depth` (doublings kept), `traject
 macro steps), `leaf_failed` (whether a macro step failed) and `selected_index` (the position
 of the selected point in the orbit, in macro steps from the start).
 """
-function step(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState)
+function step(rng, ℓ, alg::WALNUTS, params::WalnutsParameters, state::WalnutsState)
     state, _, info = transition(
-        rng, alg, ℓ, params.inverse_mass, params.step_size,
+        rng, ℓ, alg, params.inverse_mass, params.step_size,
         params.min_micro_steps, state, NoAdaptation()
     )
     return state, info

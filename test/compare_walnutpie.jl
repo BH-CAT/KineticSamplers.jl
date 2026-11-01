@@ -118,12 +118,12 @@ function run_reference_warmup(problem, initial_mass)
     )
     adapt = walnutpie_adaptation(; problem.cfg.min_micro_steps)
     astate = KineticSamplers.init(
-        adapt, problem.target, problem.θ0; step_size = problem.step,
+        Xoshiro(0), problem.target, adapt, alg, problem.θ0; step_size = problem.step,
         inverse_mass = inv.(initial_mass)
     )
     return map(1:problem.num_transitions) do _
         inv_mass = KineticSamplers.parameters(adapt, astate).inverse_mass
-        astate, _ = KineticSamplers.step(draws, adapt, alg, problem.target, astate)
+        astate, _ = KineticSamplers.step(draws, problem.target, adapt, alg, astate)
         params = KineticSamplers.parameters(adapt, astate)
         (; params.step_size, params.min_micro_steps, astate.state.logp, inv_mass, astate.state.θ)
     end

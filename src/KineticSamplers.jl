@@ -7,7 +7,7 @@ using LinearAlgebra: LinearAlgebra, SymTridiagonal, dot, eigmax, norm, svd
 using LogDensityProblems: LogDensityOrder, capabilities, dimension, logdensity_and_gradient,
     logdensity_gradient_and_hessian
 using Optimisers: Optimisers
-using Random: AbstractRNG, Xoshiro, default_rng, randn!
+using Random: AbstractRNG, Xoshiro, randn!
 using ReactantCore: @trace, promote_to_traced, within_compile
 
 @compat public WALNUTS, MAMS, MCLMC

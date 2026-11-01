@@ -17,21 +17,22 @@ Base.copy(chains::Chains) = Chains(copy(chains.state))
 num_chains(chains::Chains) = size(chains.state.θ, 2)
 
 """
-    KineticSamplers.init_chains(alg, ℓ, Θ; rngs)
+    KineticSamplers.init_chains(rngs, ℓ, alg, Θ)
 
 [`Chains`](@ref) started at the columns of `Θ`, one chain per column, each from
-[`KineticSamplers.init`](@ref) with its generator in `rngs` (which [`WALNUTS`](@ref) does not
-use).
+[`KineticSamplers.init`](@ref) with its generator in `rngs`.
 """
-function init_chains(alg, ℓ, Θ; rngs = nothing)
+function init_chains(rngs, ℓ, alg, Θ)
+    length(rngs) == size(Θ, 2) || throw(
+        DimensionMismatch("$(length(rngs)) generators for $(size(Θ, 2)) chains")
+    )
     columns = axes(Θ, 2)
     # `ntuple` keeps the chain index a plain integer under Reactant, which traces `map`.
-    states = ntuple(j -> init_chain(alg, ℓ, Θ[:, columns[j]], rngs, j), length(columns))
+    states = ntuple(
+        j -> init(rngs[firstindex(rngs) + j - 1], ℓ, alg, Θ[:, columns[j]]), length(columns)
+    )
     return Chains(stack_chains(states))
 end
-
-init_chain(alg::WALNUTS, ℓ, θ, rngs, j) = init(alg, ℓ, θ)
-init_chain(alg, ℓ, θ, rngs, j) = init(alg, ℓ, θ; rng = rngs[firstindex(rngs) + j - 1])
 
 """
     KineticSamplers.chain(chains::Chains, k)
@@ -41,19 +42,19 @@ The state of chain `k`.
 chain(chains::Chains, k) = unstack_chain(chains.state, k)
 
 """
-    KineticSamplers.step(rngs, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, chains::Chains)
+    KineticSamplers.step(rngs, ℓ, alg::Union{WALNUTS, MAMS, MCLMC}, params, chains::Chains)
 
 One [`KineticSamplers.step`](@ref) of each chain in `chains`, chain `k` drawing from `rngs[k]`,
 with the shared parameters `params`. Returns `(chains′, info)`, where each field of `info` holds
 the chains' values of that field of a single chain's `info`, as a vector. Under Reactant, the
 chains step together in one batched program.
 """
-function step(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains)
+function step(rngs::AbstractVector, ℓ, alg::Sampler, params, chains::Chains)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )
     carry = initial_carry(alg, params, chains.state)
-    state, info, _ = step_chains(rngs, alg, ℓ, params, chains.state, carry)
+    state, info, _ = step_chains(rngs, ℓ, alg, params, chains.state, carry)
     return Chains(state), info
 end
 
@@ -70,10 +71,10 @@ draws_per_step(alg::MAMS) = (alg.thin, 0, (alg.refresh === :full ? 2 : 1) * alg.
 draws_per_step(alg::WALNUTS) = (1, alg.max_depth, 2^(alg.max_depth + 1) + alg.max_depth)
 
 # One step of each chain, with the stacked carry of each (see `Carried`).
-function step_chains(rngs, alg, ℓ, params, state, carry)
+function step_chains(rngs, ℓ, alg, params, state, carry)
     sources = step_sources(rngs, alg, eltype(state.logp))
     steps = map(eachindex(sources), axes(state.θ, 2)) do i, k
-        carried_step(sources[i], alg, ℓ, params, unstack_chain(state, k), unstack_chain(carry, k))
+        carried_step(sources[i], ℓ, alg, params, unstack_chain(state, k), unstack_chain(carry, k))
     end
     return ntuple(j -> stack_chains(getindex.(steps, j)), 3)
 end
@@ -96,23 +97,23 @@ end
 shared_uniforms(source, ::Type{T}, n) where {T} = T[draw_uniform(source, T) for _ in 1:n]
 
 """
-    KineticSamplers.run(rngs, alg::Union{WALNUTS, MAMS, MCLMC}, ℓ, params, chains::Chains, n)
+    KineticSamplers.run(rngs, ℓ, alg::Union{WALNUTS, MAMS, MCLMC}, params, chains::Chains, n)
 
 `n` calls of the [`KineticSamplers.step`](@ref) of `chains` in one loop, which is one compiled
 program under Reactant. Returns `(chains′, trace)`, where each field of `trace` is that of a
 single chain's [`KineticSamplers.run`](@ref) with a trailing chain dimension: `trace.positions`
 is `d × n × K` and `trace.logp` is `n × K`.
 """
-run(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n::Integer) =
-    run_recorded(rngs, alg, ℓ, params, chains, n, RecordPositions())
+run(rngs::AbstractVector, ℓ, alg::Sampler, params, chains::Chains, n::Integer) =
+    run_recorded(rngs, ℓ, alg, params, chains, n, RecordPositions())
 
 """
-    run_recorded(rngs, alg, ℓ, params, chains::Chains, n, recorder)
+    run_recorded(rngs, ℓ, alg, params, chains::Chains, n, recorder)
 
 The [`KineticSamplers.run`](@ref) of `chains`, with a trace whose positions are recorded as
 `recorder` says: `RecordPositions`, `NoPositions` or `RecordWindow`.
 """
-function run_recorded(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n, recorder)
+function run_recorded(rngs::AbstractVector, ℓ, alg::Sampler, params, chains::Chains, n, recorder)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )
@@ -122,7 +123,7 @@ function run_recorded(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::C
     i = traced(0)
     @trace track_numbers = false while i < n
         i += 1
-        state, info, carry = step_chains(rngs, alg, ℓ, params, state, carry)
+        state, info, carry = step_chains(rngs, ℓ, alg, params, state, carry)
         record_chains!(trace, i, state, info, recorder, params)
     end
     return Chains(state), trace

@@ -99,11 +99,11 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         n = 30
         d = length(θ0)
         params = WalnutsParameters(h, ones(d); min_micro_steps = m0)
-        state = KineticSamplers.init(alg, ℓ, θ0)
+        state = KineticSamplers.init(Xoshiro(0), ℓ, alg, θ0)
         draws_cpu = chunk_draws(d, n)
-        expected_state, expected = KineticSamplers.run(draws_cpu, alg, ℓ, params, state, n)
+        expected_state, expected = KineticSamplers.run(draws_cpu, ℓ, alg, params, state, n)
 
-        sample(draws, params, state) = KineticSamplers.run(draws, alg, ℓ, params, state, n)
+        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
         args = (Reactant.to_rarray(chunk_draws(d, n)), traced(params), traced(state))
         θ_in = Array(args[3].θ)
         new_state, trace = (@compile sample(args...))(args...)
@@ -136,13 +136,13 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
                 exp.(0.2 .* randn(rng, d)), Matrix(qr(randn(rng, d, 2)).Q), [4.0, 0.3]
             )
         params = KineticSamplers.IsokineticParameters(h / 2, 1.5, inv_mass)
-        state = KineticSamplers.init(alg, ℓ, θ0; rng = Xoshiro(10))
+        state = KineticSamplers.init(Xoshiro(10), ℓ, alg, θ0)
         draws() = ScriptedDraws(
             randn(Xoshiro(1), d, 2n * m), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 2n * m)
         )
-        expected_state, expected = KineticSamplers.run(draws(), alg, ℓ, params, state, n)
+        expected_state, expected = KineticSamplers.run(draws(), ℓ, alg, params, state, n)
 
-        sample(draws, params, state) = KineticSamplers.run(draws, alg, ℓ, params, state, n)
+        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
         args = (Reactant.to_rarray(draws()), traced(params), traced(state))
         new_state, trace = (@compile sample(args...))(args...)
         discrete = alg isa KineticSamplers.MAMS ? (:num_steps, :num_grads, :accepted) :
@@ -173,13 +173,13 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
                 KineticSamplers.LowRankMassAdaptation(10) :
                 KineticSamplers.DiagonalMassAdaptation()
         )
-        astate = KineticSamplers.init(adapt, alg, ℓ, θ0; step_size = h, rng = Xoshiro(11))
+        astate = KineticSamplers.init(Xoshiro(11), ℓ, adapt, alg, θ0; step_size = h)
         draws() = ScriptedDraws(
             randn(Xoshiro(1), d, 2n * m), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 2n * m)
         )
-        expected_astate, expected = KineticSamplers.run(draws(), adapt, alg, ℓ, astate, n)
+        expected_astate, expected = KineticSamplers.run(draws(), ℓ, adapt, alg, astate, n)
 
-        tune(draws, astate) = KineticSamplers.run(draws, adapt, alg, ℓ, astate, n)
+        tune(draws, astate) = KineticSamplers.run(draws, ℓ, adapt, alg, astate, n)
         args = (Reactant.to_rarray(draws()), traced(astate))
         new_astate, trace = (@compile tune(args...))(args...)
         @test Array(trace.step_size) ≈ expected.step_size rtol = rtol
@@ -205,9 +205,9 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         alg = WALNUTS(; record_failures = true)
         n = 30
         params = WalnutsParameters(0.4, ones(3))
-        state = KineticSamplers.init(alg, ℓ, zeros(3))
-        _, expected = KineticSamplers.run(chunk_draws(3, n), alg, ℓ, params, state, n)
-        sample(draws, params, state) = KineticSamplers.run(draws, alg, ℓ, params, state, n)
+        state = KineticSamplers.init(Xoshiro(0), ℓ, alg, zeros(3))
+        _, expected = KineticSamplers.run(chunk_draws(3, n), ℓ, alg, params, state, n)
+        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
         args = (Reactant.to_rarray(chunk_draws(3, n)), traced(params), traced(state))
         _, trace = (@compile sample(args...))(args...)
         @test any(expected.leaf_failed)
@@ -230,10 +230,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         inv_mass = LowRankInverseMass(exp.(0.2 .* randn(rng, d)), vecs, [4.0, 0.3])
         params = WalnutsParameters(h, inv_mass)
         alg = WALNUTS(; uturn, dynamics)
-        state = KineticSamplers.init(alg, ℓ, θ0)
-        expected_state, expected = KineticSamplers.run(chunk_draws(d, n), alg, ℓ, params, state, n)
+        state = KineticSamplers.init(Xoshiro(0), ℓ, alg, θ0)
+        expected_state, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, alg, params, state, n)
 
-        sample(draws, params, state) = KineticSamplers.run(draws, alg, ℓ, params, state, n)
+        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
         args = (Reactant.to_rarray(chunk_draws(d, n)), traced(params), traced(state))
         new_state, trace = (@compile sample(args...))(args...)
         for name in (:depth, :num_macro_steps, :num_grads, :leaf_failed)
@@ -254,9 +254,9 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             mass = KineticSamplers.DiagonalMassAdaptation(), max_macro_steps_target = 4.0,
             max_min_micro_steps = cap
         )
-        astate = KineticSamplers.init(adapt, ℓ, θ0; step_size = h)
-        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), adapt, alg, ℓ, astate, n)
-        tune(draws, astate) = KineticSamplers.run(draws, adapt, alg, ℓ, astate, n)
+        astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
+        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, astate, n)
+        tune(draws, astate) = KineticSamplers.run(draws, ℓ, adapt, alg, astate, n)
         args = (Reactant.to_rarray(chunk_draws(d, n)), traced(astate))
         new_astate, trace = (@compile tune(args...))(args...)
         for name in (:depth, :num_grads, :leaf_failed, :min_micro_steps)
@@ -374,9 +374,9 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         adapt = WalnutsAdaptation(;
             opening = 0, step_size = rule, mass = KineticSamplers.LowRankMassAdaptation(40)
         )
-        astate = KineticSamplers.init(adapt, ℓ, θ0; step_size = h)
-        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), adapt, alg, ℓ, astate, n)
-        tune(draws, astate) = KineticSamplers.run(draws, adapt, alg, ℓ, astate, n)
+        astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
+        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, astate, n)
+        tune(draws, astate) = KineticSamplers.run(draws, ℓ, adapt, alg, astate, n)
         args = (Reactant.to_rarray(chunk_draws(d, n)), traced(astate))
         new_astate, trace = (@compile tune(args...))(args...)
         for name in (:depth, :num_grads, :leaf_failed, :min_micro_steps)
@@ -404,10 +404,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         adapt = WalnutsAdaptation(;
             opening = 0, step_size = KineticSamplers.walnutpie_step_size_rule(), mass
         )
-        astate = KineticSamplers.init(adapt, ℓ, θ0; step_size = h)
-        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), adapt, alg, ℓ, astate, n)
+        astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
+        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, astate, n)
         @test expected_astate.mass.stride > 1
-        tune(draws, astate) = KineticSamplers.run(draws, adapt, alg, ℓ, astate, n)
+        tune(draws, astate) = KineticSamplers.run(draws, ℓ, adapt, alg, astate, n)
         args = (Reactant.to_rarray(chunk_draws(d, n)), traced(astate))
         new_astate, trace = (@compile tune(args...))(args...)
         @test Array(new_astate.mass.records) == expected_astate.mass.records
@@ -440,7 +440,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             opening = 0, step_size = KineticSamplers.walnutpie_step_size_rule(),
             mass = KineticSamplers.HostMassAdaptation(history)
         )
-        expected_astate = KineticSamplers.init(adapt, ℓ, θ0; step_size = h)
+        expected_astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
         expected_store = KineticSamplers.HostMassStore(adapt, expected_astate)
         astate = traced(expected_astate)
         store = KineticSamplers.HostMassStore(adapt, astate)
@@ -448,7 +448,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         compiled = Dict{Int, Any}()
         for len in diff(ends)
             expected_astate, expected = KineticSamplers.run(
-                chunk_draws(d, len), adapt, alg, ℓ, expected_astate, len
+                chunk_draws(d, len), ℓ, adapt, alg, expected_astate, len
             )
             expected_astate =
                 KineticSamplers.refit!(expected_store, adapt, expected_astate, expected)
@@ -456,7 +456,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             tune = get!(compiled, len) do
                 @compile (
                     (draws, astate) ->
-                    KineticSamplers.run(draws, adapt, alg, ℓ, astate, len)
+                    KineticSamplers.run(draws, ℓ, adapt, alg, astate, len)
                 )(args...)
             end
             astate, trace = tune(args...)
@@ -486,9 +486,9 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         n, d = 30, length(θ0)
         alg = WALNUTS()
         adapt = WalnutsAdaptation(; opening = 10, mass)
-        ostate = KineticSamplers.init(adapt, ℓ, 3 .* θ0; step_size = h)
-        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), adapt, alg, ℓ, ostate, n)
-        tune(draws, ostate) = KineticSamplers.run(draws, adapt, alg, ℓ, ostate, n)
+        ostate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, 3 .* θ0; step_size = h)
+        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, ostate, n)
+        tune(draws, ostate) = KineticSamplers.run(draws, ℓ, adapt, alg, ostate, n)
         args = (Reactant.to_rarray(chunk_draws(d, n)), traced(ostate))
         new_astate, trace = (@compile tune(args...))(args...)
         for name in (:depth, :num_grads, :leaf_failed, :min_micro_steps)
@@ -506,13 +506,13 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         alg = WALNUTS()
         adapt = WalnutsAdaptation(; opening = 0, mass = KineticSamplers.DiagonalMassAdaptation())
         rng = ReactantRNG(Reactant.to_rarray(UInt64[3, 5]))
-        tune(rng, astate) = KineticSamplers.run(rng, adapt, alg, ℓ, astate, 500)
-        tune_args = (rng, traced(KineticSamplers.init(adapt, ℓ, ones(10))))
+        tune(rng, astate) = KineticSamplers.run(rng, ℓ, adapt, alg, astate, 500)
+        tune_args = (rng, traced(KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, ones(10))))
         astate, _ = (@compile tune(tune_args...))(tune_args...)
         params = KineticSamplers.parameters(adapt, astate)
         @test Array(params.inverse_mass) ≈ scales .^ 2 rtol = 0.1
 
-        sample(rng, params, state) = KineticSamplers.run(rng, alg, ℓ, params, state, 4000)
+        sample(rng, params, state) = KineticSamplers.run(rng, ℓ, alg, params, state, 4000)
         sample_args = (rng, params, astate.state)
         _, trace = (@compile sample(sample_args...))(sample_args...)
         draws = permutedims(Array(trace.positions))
@@ -527,10 +527,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         d = 10
         ℓ = EnzymeTarget(TestLogp(:tagged), d)
         alg = WALNUTS()
-        sample(draws, params, state) = KineticSamplers.run(draws, alg, ℓ, params, state, 5)
+        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, 5)
         args = (
             Reactant.to_rarray(chunk_draws(d, 5)), traced(WalnutsParameters(0.8, ones(d))),
-            traced(KineticSamplers.init(alg, ℓ, fill(0.3, d))),
+            traced(KineticSamplers.init(Xoshiro(0), ℓ, alg, fill(0.3, d))),
         )
         hlo = string(@code_hlo sample(args...))
         @test count("stablehlo.while", hlo) == 5
@@ -542,9 +542,9 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         ℓ = EnzymeTarget(TestLogp(:tagged), d)
         alg = KineticSamplers.MCLMC(; max_step_halvings = 3)
         params = KineticSamplers.IsokineticParameters(0.4, 1.5, ones(d))
-        chains = KineticSamplers.init_chains(alg, ℓ, randn(Xoshiro(1), d, K); rngs = Xoshiro.(1:K))
+        chains = KineticSamplers.init_chains(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
-        sample(rngs, params, chains) = KineticSamplers.run(rngs, alg, ℓ, params, chains, 5)
+        sample(rngs, params, chains) = KineticSamplers.run(rngs, ℓ, alg, params, chains, 5)
         hlo = string(@code_hlo sample(rngs, traced(params), traced(chains)))
         # The run and the halving steps; the first step and a halving step each have one
         # gradient of all chains.
@@ -558,9 +558,9 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         ℓ = EnzymeTarget(TestLogp(:tagged), d)
         alg = KineticSamplers.MAMS(; refresh)
         params = KineticSamplers.IsokineticParameters(0.4, 1.5, ones(d))
-        chains = KineticSamplers.init_chains(alg, ℓ, randn(Xoshiro(1), d, K); rngs = Xoshiro.(1:K))
+        chains = KineticSamplers.init_chains(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
-        sample(rngs, params, chains) = KineticSamplers.run(rngs, alg, ℓ, params, chains, 5)
+        sample(rngs, params, chains) = KineticSamplers.run(rngs, ℓ, alg, params, chains, 5)
         hlo = string(@code_hlo sample(rngs, traced(params), traced(chains)))
         # The run and the trajectories, with one gradient of all chains.
         @test count("stablehlo.while", hlo) == 2
@@ -572,10 +572,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         ℓ = EnzymeTarget(gaussian_logp(ones(d)), d)
         alg = WALNUTS()
         rng = ReactantRNG(Reactant.to_rarray(UInt64[7, 11]))
-        sample(rng, params, state) = KineticSamplers.run(rng, alg, ℓ, params, state, 2000)
+        sample(rng, params, state) = KineticSamplers.run(rng, ℓ, alg, params, state, 2000)
         args = (
             rng, traced(WalnutsParameters(0.6, ones(d))),
-            traced(KineticSamplers.init(alg, ℓ, zeros(d))),
+            traced(KineticSamplers.init(Xoshiro(0), ℓ, alg, zeros(d))),
         )
         _, trace = (@compile sample(args...))(args...)
         @test Array(rng.seed) != UInt64[7, 11]
@@ -610,7 +610,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             ) : ones(d)
         params = alg isa WALNUTS ? WalnutsParameters(0.6, inv_mass) :
             KineticSamplers.IsokineticParameters(0.4, 1.5, inv_mass)
-        chains = KineticSamplers.init_chains(alg, ℓ, randn(Xoshiro(1), d, K); rngs = Xoshiro.(1:K))
+        chains = KineticSamplers.init_chains(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
         bounds = KineticSamplers.draws_per_step(alg)
         langevin = alg isa KineticSamplers.MAMS && alg.refresh === :langevin
         shared = alg isa KineticSamplers.MAMS && alg.shared_steps && !langevin
@@ -627,7 +627,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
                 uniforms = KineticSamplers.shared_uniforms(sources[1], Float64, alg.thin)
                 map(1:K) do k
                     states[k], info = KineticSamplers.step(
-                        KineticSamplers.SharedSteps(sources[k], uniforms), alg, ℓ, params, states[k]
+                        KineticSamplers.SharedSteps(sources[k], uniforms), ℓ, alg, params, states[k]
                     )
                     (; θ = states[k].θ, states[k].logp, info.num_steps, info.accepted)
                 end
@@ -645,12 +645,12 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             map(1:K) do k
                 draws = source(k)
                 state, trace =
-                    KineticSamplers.run(draws, alg, ℓ, params, KineticSamplers.chain(chains, k), n)
+                    KineticSamplers.run(draws, ℓ, alg, params, KineticSamplers.chain(chains, k), n)
                 (; state, trace, draws.used)
             end
         end
 
-        sample(rngs, params, chains) = KineticSamplers.run(rngs, alg, ℓ, params, chains, n)
+        sample(rngs, params, chains) = KineticSamplers.run(rngs, ℓ, alg, params, chains, n)
         sources = [Reactant.to_rarray(source(k)) for k in 1:K]
         args = (sources, traced(params), traced(chains))
         new_chains, trace = (@compile sample(args...))(args...)
@@ -680,7 +680,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             @test any(row -> !allequal(row), eachrow(halvings))
         end
 
-        start(rngs, Θ) = KineticSamplers.init_chains(alg, ℓ, Θ; rngs)
+        start(rngs, Θ) = KineticSamplers.init_chains(rngs, ℓ, alg, Θ)
         Θ = randn(Xoshiro(1), d, K)
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
         compiled_chains = (@compile start(rngs, Reactant.to_rarray(Θ)))(rngs, Reactant.to_rarray(Θ))
@@ -704,31 +704,31 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         # A host generator seeds a ReactantRNG with two numbers drawn from it.
         seeded = [ReactantRNG(Reactant.to_rarray(rand(Xoshiro(k), UInt64, 2))) for k in 1:K]
         host_rngs = [Xoshiro(k) for k in 1:K]
-        @test Array(KineticSamplers.init_chains(alg, target, Θ; rngs = host_rngs).state.u) ==
-            Array(KineticSamplers.init_chains(alg, target, Θ; rngs = seeded).state.u)
+        @test Array(KineticSamplers.init_chains(host_rngs, target, alg, Θ).state.u) ==
+            Array(KineticSamplers.init_chains(seeded, target, alg, Θ).state.u)
         @test host_rngs == [(rng = Xoshiro(k); rand(rng, UInt64, 2); rng) for k in 1:K]
         # The target's programs are those compiled by hand.
-        start(rngs, Θ) = KineticSamplers.init_chains(alg, ℓ, Θ; rngs)
-        sample(rngs, params, chains) = KineticSamplers.run(rngs, alg, ℓ, params, chains, n)
+        start(rngs, Θ) = KineticSamplers.init_chains(rngs, ℓ, alg, Θ)
+        sample(rngs, params, chains) = KineticSamplers.run(rngs, ℓ, alg, params, chains, n)
         by_hand, by_target = new_rngs(), new_rngs()
         chains = (@compile start(by_hand, Reactant.to_rarray(Θ)))(by_hand, Reactant.to_rarray(Θ))
-        target_chains = KineticSamplers.init_chains(alg, target, Θ; rngs = by_target)
+        target_chains = KineticSamplers.init_chains(by_target, target, alg, Θ)
         @test Array(target_chains.state.u) == Array(chains.state.u)
         params = KineticSamplers.IsokineticParameters(0.5, 2.0, exp.(0.1 .* randn(Xoshiro(2), d)))
         _, trace = (@compile sample(by_hand, traced(params), chains))(
             by_hand, traced(params), chains
         )
         target_chains, target_trace =
-            KineticSamplers.run(by_target, alg, target, params, target_chains, n)
+            KineticSamplers.run(by_target, target, alg, params, target_chains, n)
         @test Array(target_trace.positions) == Array(trace.positions)
         @test target_chains.state.θ isa Reactant.ConcreteRArray
         @test sort(collect(first.(keys(target.programs)))) == [:run, :start]
         # Values of the same shapes reuse the programs, and chains on the host move to the device.
-        host_chains = KineticSamplers.init_chains(alg, ℓ, Θ; rngs = [Xoshiro(k) for k in 1:K])
-        KineticSamplers.run(by_target, alg, target, params, host_chains, n)
-        KineticSamplers.init_chains(alg, target, Θ .+ 1; rngs = by_target)
+        host_chains = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
+        KineticSamplers.run(by_target, target, alg, params, host_chains, n)
+        KineticSamplers.init_chains(by_target, target, alg, Θ .+ 1)
         @test length(target.programs) == 2
-        KineticSamplers.run(by_target, alg, target, params, target_chains, 2n)
+        KineticSamplers.run(by_target, target, alg, params, target_chains, 2n)
         @test length(target.programs) == 3
     end
 
@@ -839,7 +839,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         phases = Symbol[]
         hook(chains, info) = (push!(phases, info.phase); chains)
         chains, params, history = KineticSamplers.warmup(
-            rngs, adapt, alg, target, Θ; between_blocks = hook
+            rngs, target, adapt, alg, Θ; between_blocks = hook
         )
         # One chain constructor, one curvature program, and one block for the adaptation and one
         # for the window serve the warmup.
@@ -855,17 +855,17 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test all(isfinite, only(history.windows).projections)
         @test chains.state.θ isa Reactant.ConcreteRArray
         @test !all(isone, params.inverse_mass.stds)
-        KineticSamplers.run(rngs, alg, target, params, chains, n)
+        KineticSamplers.run(rngs, target, alg, params, chains, n)
         @test length(target.programs) == 5
         # The window block records the rows and projections of the positions of a run, and runs
         # in the memory of its chains and trace.
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
-        start() = KineticSamplers.init_chains(alg, target, Θ; rngs = [Xoshiro(k) for k in 1:K])
-        plain_chains, plain = KineticSamplers.run(seeds(), alg, target, params, start(), n)
+        start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)
+        plain_chains, plain = KineticSamplers.run(seeds(), target, alg, params, start(), n)
         rows, recorder = [1, 2, 6], KineticSamplers.RecordWindow([1, 2, 6])
         block_chains = start()
         next_chains, window = KineticSamplers.run_block(
-            target, seeds(), alg, params, block_chains, nothing, n, recorder
+            seeds(), target, alg, params, block_chains, nothing, n, recorder
         )
         @test next_chains === block_chains
         @test Array(block_chains.state.θ) ≈ Array(plain_chains.state.θ)
@@ -875,12 +875,12 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test Array(window.projections) ≈
             reshape(vecs' * (reshape(positions, d, :) ./ stds), :, n, K)
         again_chains, again = KineticSamplers.run_block(
-            target, seeds(), alg, params, block_chains, window, n, recorder
+            seeds(), target, alg, params, block_chains, window, n, recorder
         )
         @test again === window && again_chains === block_chains
         @test length(target.programs) == 5
         # Equal host generators give equal warmups.
-        host_warmup() = KineticSamplers.warmup([Xoshiro(k) for k in 1:K], adapt, alg, target, Θ)
+        host_warmup() = KineticSamplers.warmup([Xoshiro(k) for k in 1:K], target, adapt, alg, Θ)
         first_chains, first_params, first_history = host_warmup()
         second_chains, second_params, second_history = host_warmup()
         @test Array(first_chains.state.θ) == Array(second_chains.state.θ)
@@ -899,7 +899,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
             :warn, r"restarts of stuck chains after the burn-in",
         ) KineticSamplers.warmup(
-            rngs, frozen, alg, KineticSamplers.Target(freezing), Θ;
+            rngs, KineticSamplers.Target(freezing), frozen, alg, Θ;
             check = false
         )
         @test all(==(1), history.restarted)

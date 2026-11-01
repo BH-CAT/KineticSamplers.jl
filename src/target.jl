@@ -145,30 +145,29 @@ function negative_hessian_products(::Nothing, target)
 end
 
 """
-    KineticSamplers.init_chains(alg, target::KineticSamplers.Target, Θ; rngs=nothing)
+    KineticSamplers.init_chains(rngs, target::KineticSamplers.Target, alg, Θ)
 
 [`Chains`](@ref) started at the columns of `Θ` for the log density of `target`, on its backend
 (see [`KineticSamplers.Target`](@ref)).
 """
-init_chains(alg, target::Target, Θ; rngs = nothing) =
-    start_chains(target.backend, target, alg, Θ, rngs)
+init_chains(rngs, target::Target, alg, Θ) = start_chains(target.backend, rngs, target, alg, Θ)
 
-start_chains(::Nothing, target, alg, Θ, rngs) = init_chains(alg, target.ℓ, Θ; rngs)
+start_chains(::Nothing, rngs, target, alg, Θ) = init_chains(rngs, target.ℓ, alg, Θ)
 
 """
-    KineticSamplers.run(rngs, alg, target::KineticSamplers.Target, params, chains::Chains, n)
+    KineticSamplers.run(rngs, target::KineticSamplers.Target, alg, params, chains::Chains, n)
 
 The [`KineticSamplers.run`](@ref) of `chains` for the log density of `target`, on its backend
 (see [`KineticSamplers.Target`](@ref)).
 """
-run(rngs::AbstractVector, alg::Sampler, target::Target, params, chains::Chains, n::Integer) =
-    run_chains(target.backend, target, rngs, alg, params, chains, n)
+run(rngs::AbstractVector, target::Target, alg::Sampler, params, chains::Chains, n::Integer) =
+    run_chains(target.backend, rngs, target, alg, params, chains, n)
 
-run_chains(::Nothing, target, rngs, alg, params, chains, n) =
-    run(rngs, alg, target.ℓ, params, chains, n)
+run_chains(::Nothing, rngs, target, alg, params, chains, n) =
+    run(rngs, target.ℓ, alg, params, chains, n)
 
 """
-    run_block(target::KineticSamplers.Target, rngs, alg, params, chains::Chains, trace, n, recorder)
+    run_block(rngs, target::KineticSamplers.Target, alg, params, chains::Chains, trace, n, recorder)
 
 The `run_recorded` of `chains` for the log density of `target`, on its backend, as
 `(chains′, trace′)`. `trace` is `nothing` or the `trace′` of an earlier call with the same
@@ -177,8 +176,8 @@ The `run_recorded` of `chains` for the log density of `target`, on its backend, 
 `trace` (or a new trace for `nothing`) holding the new values. `chains` and `trace` must not be
 used afterward except as `chains′` and `trace′`.
 """
-run_block(target::Target, rngs, alg, params, chains, trace, n, recorder) =
-    run_block_chains(target.backend, target, rngs, alg, params, chains, trace, n, recorder)
+run_block(rngs, target::Target, alg, params, chains, trace, n, recorder) =
+    run_block_chains(target.backend, rngs, target, alg, params, chains, trace, n, recorder)
 
-run_block_chains(::Nothing, target, rngs, alg, params, chains, trace, n, recorder) =
-    run_recorded(rngs, alg, target.ℓ, params, chains, n, recorder)
+run_block_chains(::Nothing, rngs, target, alg, params, chains, trace, n, recorder) =
+    run_recorded(rngs, target.ℓ, alg, params, chains, n, recorder)

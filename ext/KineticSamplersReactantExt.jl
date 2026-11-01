@@ -70,7 +70,7 @@ end
 # Each chain's random values for one step are drawn outside the batched program, from the
 # chain's own generator: random draws inside `Ops.batch` all come from the first element's seed.
 function KineticSamplers.step_chains(
-        rngs::AbstractVector{<:ReactantRNG{<:TracedRArray}}, alg, ℓ, params, state, carry
+        rngs::AbstractVector{<:ReactantRNG{<:TracedRArray}}, ℓ, alg, params, state, carry
     )
     d = size(state.θ, 1)
     num_normals, num_directions, num_uniforms = KineticSamplers.draws_per_step(alg)
@@ -85,7 +85,7 @@ function KineticSamplers.step_chains(
         uniforms = stack_traced(uniforms), used, steps...,
     )
     noise = langevin_noise(rngs, alg, T, d)
-    next_state, info, next_carry, _ = step_scripted(draws, alg, ℓ, params, state, carry; noise)
+    next_state, info, next_carry, _ = step_scripted(draws, ℓ, alg, params, state, carry; noise)
     return next_state, info, next_carry
 end
 
@@ -96,7 +96,7 @@ langevin_noise(rngs, alg::KineticSamplers.MAMS, T, d) = alg.refresh === :langevi
     () -> stack_traced([randn(rng, T, d) for rng in rngs]) : nothing
 
 function KineticSamplers.step_chains(
-        sources::AbstractVector{<:KineticSamplers.ScriptedDraws{<:TracedRArray}}, alg, ℓ,
+        sources::AbstractVector{<:KineticSamplers.ScriptedDraws{<:TracedRArray}}, ℓ, alg,
         params, state,
         carry
     )
@@ -105,7 +105,7 @@ function KineticSamplers.step_chains(
         map(name -> stack_traced([getfield(source, name) for source in sources]), DRAW_FIELDS)
     )
     draws = merge(draws, steps)
-    state, info, carry, used = step_scripted(draws, alg, ℓ, params, state, carry)
+    state, info, carry, used = step_scripted(draws, ℓ, alg, params, state, carry)
     for (k, source) in enumerate(sources)
         copyto!(source.used, used[:, k])
     end
@@ -171,15 +171,15 @@ KineticSamplers.masked_uniform(s::NoiseSource, ::Type{T}, take) where {T} =
 # One step of each chain, chain `k` reading its draws from the last dimension of the fields
 # of `draws`, which are those of a `ScriptedDraws`. Returns the state, info and carry, and the
 # draws each chain used.
-step_scripted(draws, alg, ℓ, params, state, carry; noise = nothing) =
-    step_each_chain(draws, alg, ℓ, params, state, carry)
+step_scripted(draws, ℓ, alg, params, state, carry; noise = nothing) =
+    step_each_chain(draws, ℓ, alg, params, state, carry)
 
-function step_each_chain(draws, alg, ℓ, params, state, carry)
+function step_each_chain(draws, ℓ, alg, params, state, carry)
     # The names here differ from the enclosing function's locals, which the closure would
     # otherwise capture: `Ops.batch` would find the traced values assigned to them.
     step_chain(shared, fields, start, start_carry) = let source = chain_source(fields)
         next, chain_info, next_carry = KineticSamplers.carried_step(
-            source, alg, ℓ, shared, start, start_carry
+            source, ℓ, alg, shared, start, start_carry
         )
         (next, map(to_traced, chain_info), next_carry, draws_used(source))
     end
@@ -190,13 +190,13 @@ end
 # its finish are batched over the chains, and the advances are one loop over all chains that
 # runs until none is advancing, in which a chain that has stopped keeps its step in progress.
 function step_scripted(
-        draws, alg::KineticSamplers.StepMachine, ℓ, params, state, carry;
+        draws, ℓ, alg::KineticSamplers.StepMachine, params, state, carry;
         noise = nothing
     )
     K = size(state.θ, 2)
     start_chain(shared, fields, from, from_carry) = let source = chain_source(fields)
         (
-            KineticSamplers.start_step(source, alg, ℓ, shared, from, from_carry),
+            KineticSamplers.start_step(source, ℓ, alg, shared, from, from_carry),
             draws_used(source),
         )
     end
@@ -204,7 +204,7 @@ function step_scripted(
     if KineticSamplers.may_advance(alg)
         advancing_chain(shared, step) = KineticSamplers.advancing(alg, step)
         advance_chain(shared, fields, step) = let source = chain_source(fields)
-            (KineticSamplers.advance_step(source, alg, ℓ, shared, step), draws_used(source))
+            (KineticSamplers.advance_step(source, ℓ, alg, shared, step), draws_used(source))
         end
         running = batch_chains(advancing_chain, K, params, m)
         @trace track_numbers = false while any(running)
@@ -281,25 +281,25 @@ end
 
 device_rng(rng::AbstractRNG) = ReactantRNG(Reactant.to_rarray(rand(rng, UInt64, 2)))
 
-function KineticSamplers.start_chains(backend::AutoReactant, target, alg, Θ, rngs)
-    rngs = isnothing(rngs) ? nothing : KineticSamplers.backend_rngs(backend, rngs)
+function KineticSamplers.start_chains(backend::AutoReactant, rngs, target, alg, Θ)
+    rngs = KineticSamplers.backend_rngs(backend, rngs)
     args = (rngs, device(Θ))
-    key = (:start, alg, isnothing(rngs) ? nothing : signature(rngs), signature(args[2]))
+    key = (:start, alg, map(signature, args)...)
     program = compiled!(target, key) do
         ℓ = target.ℓ
-        chains_at(rngs, Θ) = KineticSamplers.init_chains(alg, ℓ, Θ; rngs)
+        chains_at(rngs, Θ) = KineticSamplers.init_chains(rngs, ℓ, alg, Θ)
         @compile chains_at(args...)
     end
     return program(args...)
 end
 
-function KineticSamplers.run_chains(backend::AutoReactant, target, rngs, alg, params, chains, n)
+function KineticSamplers.run_chains(backend::AutoReactant, rngs, target, alg, params, chains, n)
     rngs = KineticSamplers.backend_rngs(backend, rngs)
     args = (rngs, device(params), device(chains))
     key = (:run, alg, n, map(signature, args)...)
     program = compiled!(target, key) do
         ℓ = target.ℓ
-        block(rngs, params, chains) = KineticSamplers.run(rngs, alg, ℓ, params, chains, n)
+        block(rngs, params, chains) = KineticSamplers.run(rngs, ℓ, alg, params, chains, n)
         @compile block(args...)
     end
     return program(args...)
@@ -308,7 +308,7 @@ end
 # The block writes its results into the memory of `chains` and `trace` with `copyto!`, so the
 # compiled program donates them and reuses their memory for its outputs.
 function KineticSamplers.run_block_chains(
-        backend::AutoReactant, target, rngs, alg, params, chains, trace, n, recorder
+        backend::AutoReactant, rngs, target, alg, params, chains, trace, n, recorder
     )
     rngs = KineticSamplers.backend_rngs(backend, rngs)
     params, chains, recorder = device(params), device(chains), device(recorder)
@@ -322,7 +322,7 @@ function KineticSamplers.run_block_chains(
         ℓ = target.ℓ
         function block!(rngs, params, chains, trace, recorder)
             next, next_trace =
-                KineticSamplers.run_recorded(rngs, alg, ℓ, params, chains, n, recorder)
+                KineticSamplers.run_recorded(rngs, ℓ, alg, params, chains, n, recorder)
             foreach(copyto!, KineticSamplers.leaves(chains), KineticSamplers.leaves(next))
             foreach(copyto!, KineticSamplers.leaves(trace), KineticSamplers.leaves(next_trace))
             return nothing

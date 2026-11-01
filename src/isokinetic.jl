@@ -165,11 +165,11 @@ Base.copy(state::IsokineticState) =
     IsokineticState(copy(state.θ), copy(state.u), copy(state.logp), copy(state.grad))
 
 """
-    KineticSamplers.init(alg::Union{MAMS, MCLMC}, ℓ, θ; rng=Random.default_rng())
+    KineticSamplers.init(rng, ℓ, alg::Union{MAMS, MCLMC}, θ)
 
 The [`IsokineticState`](@ref) at `θ` of the log density `ℓ`, with a velocity drawn from `rng`.
 """
-function init(alg::Isokinetic, ℓ, θ; rng = default_rng())
+function init(rng, ℓ, alg::Isokinetic, θ)
     length(θ) >= 2 ||
         throw(ArgumentError("isokinetic dynamics need at least 2 dimensions, got $(length(θ))"))
     state = log_density_state(ℓ, θ)
@@ -305,7 +305,7 @@ function num_steps_scale(mean_steps)
 end
 
 """
-    KineticSamplers.step(rng, alg::MAMS, ℓ, params::IsokineticParameters, state::IsokineticState)
+    KineticSamplers.step(rng, ℓ, alg::MAMS, params::IsokineticParameters, state::IsokineticState)
 
 `alg.thin` MAMS transitions from `state`. Returns `(state′, info)`; `info` has fields
 `num_steps`, `num_grads`, `energy_error` (`ΔE` of the proposal), `accept_prob` and `accepted`.
@@ -313,8 +313,8 @@ A proposal with a non-finite `ΔE` is rejected. For `alg.thin > 1`, `num_steps` 
 `num_grads` are summed over the transitions, `energy_error` and `accept_prob` are averaged,
 and `accepted` is whether any proposal was accepted.
 """
-function step(rng, alg::MAMS, ℓ, params::IsokineticParameters, state::IsokineticState)
-    next, info, _ = carried_step(rng, alg, ℓ, params, state, initial_carry(alg, params, state))
+function step(rng, ℓ, alg::MAMS, params::IsokineticParameters, state::IsokineticState)
+    next, info, _ = carried_step(rng, ℓ, alg, params, state, initial_carry(alg, params, state))
     return next, info
 end
 
@@ -322,7 +322,7 @@ may_advance(::MAMS) = true
 
 # The first transition from `state` started, and the sums of the transitions' info. `g_state`
 # is the whitened gradient of `state` and `g` that of `proposal`.
-function start_step(rng, alg::MAMS, ℓ, params, state, carry)
+function start_step(rng, ℓ, alg::MAMS, params, state, carry)
     proposal, n = start_transition(rng, alg, params, state, true, 1)
     g_state = whitened(params.inverse_mass, state.grad)
     T = typeof(state.logp)
@@ -338,7 +338,7 @@ advancing(alg::MAMS, m) = m.transitions < alg.thin
 
 # One integrator step of the current transition; after its last step, the accept/reject and
 # the start of the next transition, if any.
-function advance_step(rng, alg::MAMS, ℓ, params, m)
+function advance_step(rng, ℓ, alg::MAMS, params, m)
     proposal, k, g = isokinetic_step(
         alg, ℓ, params.inverse_mass, m.proposal, params.step_size, m.g
     )
@@ -433,7 +433,7 @@ function refreshed(u, noise, step, trajectory_length)
 end
 
 """
-    KineticSamplers.step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::IsokineticState)
+    KineticSamplers.step(rng, ℓ, alg::MCLMC, params::IsokineticParameters, state::IsokineticState)
 
 One MCLMC step from `state`. Returns `(state′, info)`; `info` has fields `num_grads`,
 `energy_error` (the change in energy across the step as taken, which the step-size adaptation
@@ -441,8 +441,8 @@ uses), `step_halvings` (the `k` of a step taken as `2^k` steps, see [`MCLMC`](@r
 `diverged`. A step whose energy error is not finite or exceeds `alg.divergence_threshold * √d`
 in magnitude keeps `state`'s position, draws a new velocity direction and reports `diverged`.
 """
-function step(rng, alg::MCLMC, ℓ, params::IsokineticParameters, state::IsokineticState)
-    next, info, _ = carried_step(rng, alg, ℓ, params, state, initial_carry(alg, params, state))
+function step(rng, ℓ, alg::MCLMC, params::IsokineticParameters, state::IsokineticState)
+    next, info, _ = carried_step(rng, ℓ, alg, params, state, initial_carry(alg, params, state))
     return next, info
 end
 
@@ -452,7 +452,7 @@ may_advance(alg::MCLMC) = alg.max_step_halvings > 0
 # gradient is `g`. `taken` is the step as taken so far: its end state, energy error, end
 # whitened gradient, number of halvings and number of integrator steps. The other fields are
 # the attempt in progress, of `num_micro_steps` steps of which `i` are done.
-function start_step(rng, alg::MCLMC, ℓ, params, state, g)
+function start_step(rng, ℓ, alg::MCLMC, params, state, g)
     h, L, inv_mass = params.step_size, params.trajectory_length, params.inverse_mass
     check_axes(state, inv_mass)
     u = partial_refresh(rng, state.u, h / 2, L)
@@ -474,7 +474,7 @@ needs_halving(alg::MCLMC, step_halvings, energy_error, d) =
 
 # One integrator step of the step redone from `m.start` as `2^k` steps, starting the next `k`
 # once an attempt is done. A finished attempt replaces `m.taken`.
-function advance_step(rng, alg::MCLMC, ℓ, params, m)
+function advance_step(rng, ℓ, alg::MCLMC, params, m)
     (; start, g, taken) = m
     restart = m.i == m.num_micro_steps
     num_micro_steps = ifelse(restart, 2 * m.num_micro_steps, m.num_micro_steps)

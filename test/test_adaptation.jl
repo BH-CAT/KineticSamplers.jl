@@ -62,15 +62,15 @@
         target = DiagonalGaussian(fill(1.0e-3, 4))
         θ0 = fill(2.0, 4)
         strict, _ = KineticSamplers.run(
-            Xoshiro(5), adapt, alg, target, KineticSamplers.init(adapt, target, θ0), 75
+            Xoshiro(5), target, adapt, alg, KineticSamplers.init(Xoshiro(0), target, adapt, alg, θ0), 75
         )
         @test strict.state.θ == θ0
 
         # Adam's small steps shrink the step size too slowly to leave the start.
         with_opening = simple(; opening = 75, step_size = KineticSamplers.DualAveraging())
-        ostate = KineticSamplers.init(with_opening, target, θ0)
+        ostate = KineticSamplers.init(Xoshiro(0), target, with_opening, alg, θ0)
         @test ostate isa KineticSamplers.OpeningState && ostate.remaining == 75
-        astate, trace = KineticSamplers.run(Xoshiro(5), with_opening, alg, target, ostate, 100)
+        astate, trace = KineticSamplers.run(Xoshiro(5), target, with_opening, alg, ostate, 100)
         @test astate isa KineticSamplers.WalnutsAdaptationState
         @test astate.iteration == 25
         @test maximum(abs, trace.positions[:, 75]) < 0.01
@@ -79,22 +79,22 @@
         end
         @test !any(trace.leaf_failed[66:75])
         @test_throws "KineticSamplers.run must cover the opening" KineticSamplers.run(
-            Xoshiro(5), with_opening, alg, target, ostate, 74
+            Xoshiro(5), target, with_opening, alg, ostate, 74
         )
         partway = ostate
         rng = Xoshiro(5)
         for _ in 1:70
-            partway, _ = KineticSamplers.step(rng, with_opening, alg, target, partway)
+            partway, _ = KineticSamplers.step(rng, target, with_opening, alg, partway)
         end
         @test partway.remaining == 5
-        finished, _ = KineticSamplers.run(rng, with_opening, alg, target, partway, 5)
+        finished, _ = KineticSamplers.run(rng, target, with_opening, alg, partway, 5)
         @test finished isa KineticSamplers.WalnutsAdaptationState && finished.iteration == 0
         @test KineticSamplers.restart(adapt, ostate).state === ostate.astate.state
 
         stepped = ostate
         rng = Xoshiro(5)
         for _ in 1:100
-            stepped, _ = KineticSamplers.step(rng, with_opening, alg, target, stepped)
+            stepped, _ = KineticSamplers.step(rng, target, with_opening, alg, stepped)
         end
         @test stepped.state.θ == astate.state.θ
         for name in fieldnames(WalnutsParameters)
@@ -112,14 +112,14 @@
 
     @testset "KineticSamplers.run equals repeated KineticSamplers.step" begin
         target = DiagonalGaussian([1.0, 2.0, 3.0])
-        astate = KineticSamplers.init(adapt, target, zeros(3); step_size = 0.5)
+        astate = KineticSamplers.init(Xoshiro(0), target, adapt, alg, zeros(3); step_size = 0.5)
         stepped = astate
         rng = Xoshiro(1)
         step_sizes = map(1:100) do _
-            stepped, info = KineticSamplers.step(rng, adapt, alg, target, stepped)
+            stepped, info = KineticSamplers.step(rng, target, adapt, alg, stepped)
             info.step_size
         end
-        ran, trace = KineticSamplers.run(Xoshiro(1), adapt, alg, target, astate, 100)
+        ran, trace = KineticSamplers.run(Xoshiro(1), target, adapt, alg, astate, 100)
         @test trace.step_size == step_sizes
         @test trace.positions[:, end] == stepped.state.θ
         for name in fieldnames(WalnutsParameters)
@@ -134,13 +134,13 @@
         scales = [0.1, 1.0, 10.0]
         target = DiagonalGaussian(scales)
         astate, _ = KineticSamplers.run(
-            Xoshiro(2), adapt, alg, target,
-            KineticSamplers.init(adapt, target, ones(3)), 500
+            Xoshiro(2), target, adapt, alg,
+            KineticSamplers.init(Xoshiro(0), target, adapt, alg, ones(3)), 500
         )
         params = KineticSamplers.parameters(adapt, astate)
         @test params.inverse_mass ≈ scales .^ 2 rtol = 0.05
         @test 0.5 < params.step_size < 2
-        _, trace = KineticSamplers.run(Xoshiro(3), alg, target, params, astate.state, 4000)
+        _, trace = KineticSamplers.run(Xoshiro(3), target, alg, params, astate.state, 4000)
         for j in axes(trace.positions, 1)
             x = trace.positions[j, :]
             @test abs(mean(x) / mcse(x)) < 5
@@ -154,27 +154,27 @@
         inverse_mass = [0.5, 0.25, 0.125]
         fixed = simple(; mass = inverse_mass)
         astate, _ = KineticSamplers.run(
-            Xoshiro(4), fixed, alg, target,
-            KineticSamplers.init(fixed, target, zeros(3); step_size = 0.5), 50
+            Xoshiro(4), target, fixed, alg,
+            KineticSamplers.init(Xoshiro(0), target, fixed, alg, zeros(3); step_size = 0.5), 50
         )
         @test KineticSamplers.parameters(fixed, astate).inverse_mass == inverse_mass
         @test KineticSamplers.parameters(
             fixed,
             KineticSamplers.restart(fixed, astate)
         ).inverse_mass == inverse_mass
-        @test_throws DimensionMismatch KineticSamplers.init(fixed, target, zeros(2))
+        @test_throws DimensionMismatch KineticSamplers.init(Xoshiro(0), target, fixed, alg, zeros(2))
         @test_throws "adapt.mass is a fixed inverse mass, so init takes no inverse_mass" KineticSamplers.init(
-            fixed, target, zeros(3); inverse_mass = ones(3)
+            Xoshiro(0), target, fixed, alg, zeros(3); inverse_mass = ones(3)
         )
         low_rank = KineticSamplers.LowRankInverseMass([1.0, 2.0, 3.0], [1.0 0.0 0.0]', [2.0])
         @test KineticSamplers.parameters(
-            adapt, KineticSamplers.init(adapt, target, zeros(3); inverse_mass = low_rank)
+            adapt, KineticSamplers.init(Xoshiro(0), target, adapt, alg, zeros(3); inverse_mass = low_rank)
         ).inverse_mass ≈ [2.0, 4.0, 9.0]
     end
 
     @testset "min_micro_steps follows the mean trajectory size" begin
         target = DiagonalGaussian(ones(2))
-        astate = KineticSamplers.init(adapt, target, zeros(2); step_size = 0.5)
+        astate = KineticSamplers.init(Xoshiro(0), target, adapt, alg, zeros(2); step_size = 0.5)
         with_sizes(total, count) =
             KineticSamplers.WalnutsAdaptationState(
             astate.state, astate.step_size, astate.mass, total, count, 0
@@ -205,12 +205,12 @@
         dual = simple(; step_size = KineticSamplers.DualAveraging())
         @test dual.step_size_update === :transition
         astate, _ = KineticSamplers.run(
-            Xoshiro(2), dual, alg, target, KineticSamplers.init(dual, target, ones(3)), 500
+            Xoshiro(2), target, dual, alg, KineticSamplers.init(Xoshiro(0), target, dual, alg, ones(3)), 500
         )
         params = KineticSamplers.parameters(dual, astate)
         @test params.step_size == KineticSamplers.adapted_step_size(astate.step_size)
         @test params.inverse_mass ≈ scales .^ 2 rtol = 0.05
-        _, trace = KineticSamplers.run(Xoshiro(3), alg, target, params, astate.state, 4000)
+        _, trace = KineticSamplers.run(Xoshiro(3), target, alg, params, astate.state, 4000)
         for j in axes(trace.positions, 1)
             x = trace.positions[j, :]
             @test abs(mean(x) / mcse(x)) < 5
@@ -555,8 +555,8 @@
                 )
                 adapt = WalnutsAdaptation(; num_warmup = n, opening = 0, mass)
                 astate, _ = KineticSamplers.run(
-                    Xoshiro(12), adapt, WALNUTS(), target,
-                    KineticSamplers.init(adapt, target, randn(Xoshiro(13), 3000); step_size = 0.1),
+                    Xoshiro(12), target, adapt, WALNUTS(),
+                    KineticSamplers.init(Xoshiro(0), target, adapt, WALNUTS(), randn(Xoshiro(13), 3000); step_size = 0.1),
                     n
                 )
                 KineticSamplers.parameters(adapt, astate)
@@ -660,14 +660,14 @@
                 mass = KineticSamplers.LowRankMassAdaptation(n)
             )
             astate, _ = KineticSamplers.run(
-                Xoshiro(13), low_rank, alg, target,
-                KineticSamplers.init(low_rank, target, zeros(d)), n
+                Xoshiro(13), target, low_rank, alg,
+                KineticSamplers.init(Xoshiro(0), target, low_rank, alg, zeros(d)), n
             )
             params = KineticSamplers.parameters(low_rank, astate)
             @test params.inverse_mass isa LowRankInverseMass
             precision_in_metric = dense_inverse_mass(params.inverse_mass) * inv(cov)
             @test all(x -> 0.5 < x < 2, real.(eigvals(precision_in_metric)))
-            _, trace = KineticSamplers.run(Xoshiro(14), alg, target, params, astate.state, 4000)
+            _, trace = KineticSamplers.run(Xoshiro(14), target, alg, params, astate.state, 4000)
             draws = permutedims(trace.positions)
             for k in 1:d
                 x = draws[:, k]
@@ -687,8 +687,8 @@
             @test !keeping.restart_step_size
             run_for(adapt, n) = first(
                 KineticSamplers.run(
-                    Xoshiro(15), adapt, alg, target,
-                    KineticSamplers.init(adapt, target, ones(3)), n
+                    Xoshiro(15), target, adapt, alg,
+                    KineticSamplers.init(Xoshiro(0), target, adapt, alg, ones(3)), n
                 )
             )
             restarted, kept = run_for(restarting, freeze), run_for(keeping, freeze)
@@ -799,17 +799,17 @@
                 restart_step_size = true
             )
             expected, expected_trace = KineticSamplers.run(
-                Xoshiro(3), on_device, alg, target,
-                KineticSamplers.init(on_device, target, ones(d)), n
+                Xoshiro(3), target, on_device, alg,
+                KineticSamplers.init(Xoshiro(0), target, on_device, alg, ones(d)), n
             )
-            astate = KineticSamplers.init(hosted, target, ones(d))
+            astate = KineticSamplers.init(Xoshiro(0), target, hosted, alg, ones(d))
             store = KineticSamplers.HostMassStore(hosted, astate)
             fits = findall(done -> KineticSamplers.fit_due(history, done), 1:(n - opening))
             ends = unique([0; opening; opening .+ fits; n])
             rng = Xoshiro(3)
             positions = zeros(d, 0)
             for (start, stop) in zip(ends[1:(end - 1)], ends[2:end])
-                astate, trace = KineticSamplers.run(rng, hosted, alg, target, astate, stop - start)
+                astate, trace = KineticSamplers.run(rng, target, hosted, alg, astate, stop - start)
                 @test trace.grads[:, end] == astate.state.grad
                 astate = KineticSamplers.refit!(store, hosted, astate, trace)
                 positions = hcat(positions, trace.positions)
@@ -830,9 +830,9 @@
             target = DiagonalGaussian([0.5, 1.0, 2.0])
             history = KineticSamplers.HistoryMassAdaptation(40; first_fit = 5, early_every = 3)
             hosted = simple(; mass = KineticSamplers.HostMassAdaptation(history))
-            astate = KineticSamplers.init(hosted, target, ones(d))
+            astate = KineticSamplers.init(Xoshiro(0), target, hosted, alg, ones(d))
             store = KineticSamplers.HostMassStore(hosted, astate)
-            astate, trace = KineticSamplers.run(Xoshiro(1), hosted, alg, target, astate, 7)
+            astate, trace = KineticSamplers.run(Xoshiro(1), target, hosted, alg, astate, 7)
             @test_throws "a fit is due after warmup iteration 5, inside the run" KineticSamplers.refit!(
                 store, hosted, astate, trace
             )
@@ -910,7 +910,7 @@
                 restart_step_size = true
             )
             astate, _ = KineticSamplers.run(
-                Xoshiro(13), history, alg, target, KineticSamplers.init(history, target, zeros(d)),
+                Xoshiro(13), target, history, alg, KineticSamplers.init(Xoshiro(0), target, history, alg, zeros(d)),
                 n
             )
             @test astate.step_size.state.t ==
@@ -919,7 +919,7 @@
             @test eltype(params.inverse_mass.vecs) == something(E, Float64)
             precision_in_metric = dense_inverse_mass(params.inverse_mass) * inv(cov)
             @test all(x -> 0.5 < x < 2, real.(eigvals(precision_in_metric)))
-            _, trace = KineticSamplers.run(Xoshiro(14), alg, target, params, astate.state, 4000)
+            _, trace = KineticSamplers.run(Xoshiro(14), target, alg, params, astate.state, 4000)
             draws = permutedims(trace.positions)
             for k in 1:d
                 x = draws[:, k]
@@ -939,8 +939,8 @@
         defaults = WalnutsAdaptation()
         alg = WALNUTS(; dynamics)
         astate, wtrace = KineticSamplers.run(
-            Xoshiro(22), defaults, alg, target,
-            KineticSamplers.init(defaults, target, fill(50.0, d)), 1000
+            Xoshiro(22), target, defaults, alg,
+            KineticSamplers.init(Xoshiro(0), target, defaults, alg, fill(50.0, d)), 1000
         )
         params = KineticSamplers.parameters(defaults, astate)
         precision_in_metric = dense_inverse_mass(params.inverse_mass) * inv(cov)
@@ -950,14 +950,14 @@
             opening_end = KineticSamplers.step_size(
                 first(
                     KineticSamplers.run(
-                        Xoshiro(22), defaults, WALNUTS(), target,
-                        KineticSamplers.init(defaults, target, fill(50.0, d)), defaults.opening
+                        Xoshiro(22), target, defaults, WALNUTS(),
+                        KineticSamplers.init(Xoshiro(0), target, defaults, WALNUTS(), fill(50.0, d)), defaults.opening
                     )
                 ).step_size
             )
             @test wtrace.step_size[defaults.opening + 1] ≈ sqrt(d) * opening_end
         end
-        _, trace = KineticSamplers.run(Xoshiro(23), alg, target, params, astate.state, 4000)
+        _, trace = KineticSamplers.run(Xoshiro(23), target, alg, params, astate.state, 4000)
         draws = permutedims(trace.positions)
         for k in 1:d
             x = draws[:, k]
@@ -986,7 +986,7 @@
     @testset "KineticSamplers.converged" begin
         target = DiagonalGaussian(ones(2))
         at_step(h; inverse_mass = ones(2)) =
-            KineticSamplers.init(adapt, target, zeros(2); step_size = h, inverse_mass)
+            KineticSamplers.init(Xoshiro(0), target, adapt, alg, zeros(2); step_size = h, inverse_mass)
         @test KineticSamplers.converged(adapt, [at_step(0.5), at_step(0.52), at_step(0.49)])
         @test !KineticSamplers.converged(adapt, [at_step(0.5), at_step(0.8)])
         @test !KineticSamplers.converged(

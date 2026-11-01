@@ -51,9 +51,10 @@ alg = WALNUTS()                                # max_error = 0.5, max_depth = 10
 adapt = WalnutsAdaptation(; num_warmup = 1000)  # target_accept = 0.8, ...
 rng = Xoshiro(1)
 
-astate, _ = KineticSamplers.run(rng, adapt, alg, ℓ, KineticSamplers.init(adapt, ℓ, ones(3)), 1000)
+astate = KineticSamplers.init(rng, ℓ, adapt, alg, ones(3))
+astate, _ = KineticSamplers.run(rng, ℓ, adapt, alg, astate, 1000)
 params = KineticSamplers.parameters(adapt, astate)
-state, trace = KineticSamplers.run(rng, alg, ℓ, params, astate.state, 1000)
+state, trace = KineticSamplers.run(rng, ℓ, alg, params, astate.state, 1000)
 ```
 
 `trace.positions` has one column per draw and `trace.logp` the log density at each; the other
@@ -67,8 +68,8 @@ transition or adaptation iteration.
 with a vector of generators, one per chain, advances them together with shared parameters:
 
 ```julia
-chains = KineticSamplers.init_chains(alg, ℓ, randn(3, 4))
-chains, trace = KineticSamplers.run(Xoshiro.(1:4), alg, ℓ, params, chains, 1000)
+chains = KineticSamplers.init_chains(Xoshiro.(1:4), ℓ, alg, randn(3, 4))
+chains, trace = KineticSamplers.run(Xoshiro.(5:8), ℓ, alg, params, chains, 1000)
 ```
 
 `trace.positions` is then `d × n × K` for `K` chains, and the other fields gain a trailing

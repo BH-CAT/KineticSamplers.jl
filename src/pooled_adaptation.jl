@@ -1096,7 +1096,7 @@ final_length(adapt::PooledAdaptation, alg) =
     something(adapt.final, alg isa MAMS ? round(Int, 0.1 * adapt.num_warmup) : 0)
 
 """
-    KineticSamplers.warmup(rngs, adapt::PooledAdaptation, alg, target, Θ; step_size=nothing,
+    KineticSamplers.warmup(rngs, target, adapt::PooledAdaptation, alg, Θ; step_size=nothing,
                    inverse_mass=nothing, between_blocks=nothing, check=true)
 
 All phases of `adapt` for chains started at the columns of `Θ` (on the host), chain `k`
@@ -1132,7 +1132,7 @@ autocorrelation times of its recorded coordinates, projections and log density a
 trajectory length it gave.
 """
 function warmup(
-        rngs, adapt::PooledAdaptation, alg::Sampler, ℓ, Θ::AbstractMatrix;
+        rngs, ℓ, adapt::PooledAdaptation, alg::Sampler, Θ::AbstractMatrix;
         step_size = nothing, inverse_mass = nothing, between_blocks = nothing, check = true
     )
     target = as_target(ℓ)
@@ -1144,7 +1144,7 @@ function warmup(
     hook(chains, phase, block, gradients) = isnothing(between_blocks) ? chains :
         between_blocks(chains, (; phase, block, gradients))
     block_gradients(trace) = round(Int, sum(Array(trace.num_grads)) / K)
-    chains = init_chains(alg, target, Θ; rngs)
+    chains = init_chains(rngs, target, alg, Θ)
     mass = to_backend(target.backend, pstate.inverse_mass)
     trace = nothing
     block = 0
@@ -1154,9 +1154,9 @@ function warmup(
         block += 1
         from = Array(chains.state.θ)
         params = current_parameters(adapt, pstate, mass)
-        chains, trace = run_block(target, rngs, alg, params, chains, trace, n, NoPositions())
+        chains, trace = run_block(rngs, target, alg, params, chains, trace, n, NoPositions())
         restart = observe_block!(pstate, adapt, from, chains, trace; stiff, target)
-        isnothing(restart) || (chains = init_chains(alg, target, restart; rngs))
+        isnothing(restart) || (chains = init_chains(rngs, target, alg, restart))
         if last(pstate.history.refit)
             mass = to_backend(target.backend, pstate.inverse_mass)
             empty!(energies)
@@ -1194,7 +1194,7 @@ function warmup(
         while gradients < adapt.window
             block += 1
             chains, window_trace =
-                run_block(target, rngs, alg, params, chains, window_trace, n, recorder)
+                run_block(rngs, target, alg, params, chains, window_trace, n, recorder)
             push!(positions, Array(window_trace.coordinates))
             push!(projected, Array(window_trace.projections)[columns, :, :])
             push!(logps, Array(window_trace.logp))
@@ -1215,7 +1215,7 @@ function warmup(
         while gradients < final_length(adapt, alg)
             block += 1
             params = current_parameters(adapt, pstate, mass)
-            chains, trace = run_block(target, rngs, alg, params, chains, trace, n, NoPositions())
+            chains, trace = run_block(rngs, target, alg, params, chains, trace, n, NoPositions())
             pstate.step_size, _ = update_block(pstate.step_size, adapt, alg, trace, d)
             pstate.step_size = capped_adapter(pstate.step_size, step_size_cap(pstate))
             push!(energies, host_energy(trace))

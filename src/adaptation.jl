@@ -248,7 +248,8 @@ Diagonal mass from the gradient at the initial point, `(1 - smoothing) |grad| + 
 initial_mass(grad; smoothing = 1.0e-5) = (1 - smoothing) .* abs.(grad) .+ smoothing
 
 """
-    KineticSamplers.init(adapt::WalnutsAdaptation, ℓ, θ; step_size=1.0, inverse_mass=nothing)
+    KineticSamplers.init(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, θ; step_size=1.0,
+                 inverse_mass=nothing)
 
 The adaptation state at `θ` of the log density `ℓ` (a LogDensityProblems object with
 gradients), starting from `step_size` and `inverse_mass` (ones by default; a vector holding the
@@ -256,7 +257,9 @@ diagonal, or a [`LowRankInverseMass`](@ref)). When `adapt.mass` is a fixed inver
 is the inverse mass and `inverse_mass` must not be given. With `adapt.opening > 0`, the
 state starts in the opening.
 """
-function init(adapt::WalnutsAdaptation, ℓ, θ; step_size = 1.0, inverse_mass = nothing)
+function init(
+        rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, θ; step_size = 1.0, inverse_mass = nothing
+    )
     state = log_density_state(ℓ, θ)
     inverse_mass = initial_inverse_mass(adapt.mass, inverse_mass, θ)
     astate = fresh_adaptation(adapt, state, fresh_step_size(adapt, step_size), inverse_mass)
@@ -462,7 +465,7 @@ Base.copy(astate::WalnutsAdaptationState) = WalnutsAdaptationState(
 )
 
 """
-    KineticSamplers.step(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate)
+    KineticSamplers.step(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, astate)
 
 One adaptation iteration: a transition with the current step size, inverse mass and micro
 steps (with `step_size_update = :macro_step`, the step size takes one step per macro step),
@@ -474,12 +477,12 @@ after the last opening iteration the adaptation restarts. Returns `(astate′, i
 `astate`'s buffers of draws and gradients and updates them in place; `copy(astate)` first to
 keep `astate`.
 """
-step(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate::WalnutsAdaptationState) =
-    adaptation_step(rng, adapt, alg, ℓ, astate, nothing)
+step(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, astate::WalnutsAdaptationState) =
+    adaptation_step(rng, ℓ, adapt, alg, astate, nothing)
 
-function step(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, os::OpeningState)
+function step(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, os::OpeningState)
     astate, info = adaptation_step(
-        rng, adapt, opening_algorithm(alg), ℓ, os.astate, adapt.divergence_threshold
+        rng, ℓ, adapt, opening_algorithm(alg), os.astate, adapt.divergence_threshold
     )
     remaining = os.remaining - 1
     remaining > 0 && return OpeningState(astate, remaining), info
@@ -517,18 +520,18 @@ function end_opening(adapt, alg::WALNUTS, astate)
     )
 end
 
-function adaptation_step(rng, adapt, alg, ℓ, astate, divergence_threshold)
+function adaptation_step(rng, ℓ, adapt, alg, astate, divergence_threshold)
     h = step_size(astate)
     micro_steps = min_micro_steps(adapt, astate)
     inv_mass = current_inverse_mass(astate)
     if adapt.step_size_update === :macro_step
         state, step_size_state, info = transition(
-            rng, alg, ℓ, inv_mass, h, micro_steps, astate.state, astate.step_size;
+            rng, ℓ, alg, inv_mass, h, micro_steps, astate.state, astate.step_size;
             divergence_threshold
         )
     else
         state, _, info = transition(
-            rng, alg, ℓ, inv_mass, h, micro_steps, astate.state, NoAdaptation();
+            rng, ℓ, alg, inv_mass, h, micro_steps, astate.state, NoAdaptation();
             divergence_threshold
         )
         α = ifelse(info.leaf_failed, zero(info.accept_stat), info.accept_stat)
@@ -556,7 +559,7 @@ adaptation_vectors(adapt::WalnutsAdaptation, θ, indices) = (;
 )
 
 """
-    KineticSamplers.run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate, n)
+    KineticSamplers.run(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, astate, n)
 
 `n` adaptation iterations in one loop (one compiled program under Reactant). During the
 opening, the remaining opening iterations run in a first loop, the adaptation
@@ -567,15 +570,15 @@ the `info` fields of the adaptation's [`KineticSamplers.step`](@ref). A compiled
 `astate`'s buffers for `astate′`, so `astate` cannot be used after the call.
 """
 function run(
-        rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate::WalnutsAdaptationState,
+        rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, astate::WalnutsAdaptationState,
         n::Integer
     )
     trace = adaptation_trace(adapt, alg, astate.state.θ, n)
-    astate, _ = record_steps!(trace, adaptation_advance(rng, adapt, alg, ℓ, nothing), working_copy(astate), traced(0), n)
+    astate, _ = record_steps!(trace, adaptation_advance(rng, ℓ, adapt, alg, nothing), working_copy(astate), traced(0), n)
     return astate, trace
 end
 
-function run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, os::OpeningState, n::Integer)
+function run(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, os::OpeningState, n::Integer)
     # Under Reactant `os.remaining` is traced; `init` and `step` keep it at most `opening`.
     remaining = os.remaining isa Integer ? os.remaining : adapt.opening
     n >= remaining || throw(
@@ -586,19 +589,19 @@ function run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, os::OpeningState,
     )
     trace = adaptation_trace(adapt, alg, os.astate.state.θ, n)
     opening = adaptation_advance(
-        rng, adapt, opening_algorithm(alg), ℓ, adapt.divergence_threshold
+        rng, ℓ, adapt, opening_algorithm(alg), adapt.divergence_threshold
     )
     astate, i = record_steps!(trace, opening, working_copy(os.astate), traced(0), copy(os.remaining))
     astate, _ = record_steps!(
-        trace, adaptation_advance(rng, adapt, alg, ℓ, nothing), end_opening(adapt, alg, astate),
+        trace, adaptation_advance(rng, ℓ, adapt, alg, nothing), end_opening(adapt, alg, astate),
         i, n
     )
     return astate, trace
 end
 
 # Adaptation iterations with macro steps relaxed by `divergence_threshold` (or not, for `nothing`).
-adaptation_advance(rng, adapt, alg, ℓ, divergence_threshold) =
-    astate -> adaptation_step(rng, adapt, alg, ℓ, astate, divergence_threshold)
+adaptation_advance(rng, ℓ, adapt, alg, divergence_threshold) =
+    astate -> adaptation_step(rng, ℓ, adapt, alg, astate, divergence_threshold)
 
 """
     KineticSamplers.converged(adapt::WalnutsAdaptation, astates; step_size_tol=0.1, mass_tol=1.0)

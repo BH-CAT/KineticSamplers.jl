@@ -206,23 +206,22 @@ LogDensityProblems.logdensity_and_gradient(f::FreezingTarget, θ) =
     LogDensityProblems.logdensity_and_gradient(f.target.ℓ, θ)
 
 function KineticSamplers.init_chains(
-        alg, target::KineticSamplers.Target{<:FreezingTarget}, Θ;
-        rngs = nothing
+        rngs, target::KineticSamplers.Target{<:FreezingTarget}, alg, Θ
     )
     f = target.ℓ
     push!(f.starts, Array(Θ))
-    return KineticSamplers.init_chains(alg, f.target, Θ; rngs)
+    return KineticSamplers.init_chains(rngs, f.target, alg, Θ)
 end
 
 function KineticSamplers.run_block(
-        target::KineticSamplers.Target{<:FreezingTarget}, rngs, alg, params, chains, trace, n,
+        rngs, target::KineticSamplers.Target{<:FreezingTarget}, alg, params, chains, trace, n,
         recorder
     )
     f = target.ℓ
     f.blocks[] += 1
     before = copy(chains.state)
     chains, trace =
-        KineticSamplers.run_block(f.target, rngs, alg, params, chains, trace, n, recorder)
+        KineticSamplers.run_block(rngs, f.target, alg, params, chains, trace, n, recorder)
     f.blocks[] <= f.frozen || return chains, trace
     if chains.state.θ isa Array
         chains.state.θ[:, 2] = before.θ[:, 2]
@@ -232,7 +231,7 @@ function KineticSamplers.run_block(
     end
     after = Array(chains.state.θ)
     after[:, 2] = Array(before.θ)[:, 2]
-    return KineticSamplers.init_chains(alg, f.target, after; rngs), trace
+    return KineticSamplers.init_chains(rngs, f.target, alg, after), trace
 end
 
 """

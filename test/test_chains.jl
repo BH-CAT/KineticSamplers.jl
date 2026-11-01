@@ -10,18 +10,18 @@
     ]
 
     @testset "chains run as separate chains: $name" for (name, alg, params) in samplers
-        chains = KineticSamplers.init_chains(alg, ℓ, Θ; rngs = [Xoshiro(k) for k in 1:K])
+        chains = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
         @test size(chains.state.θ) == (d, K) && size(chains.state.logp) == (K,)
         for k in 1:K
             @test KineticSamplers.chain(chains, k).θ == Θ[:, k]
         end
         new_chains, trace =
-            KineticSamplers.run([Xoshiro(10 + k) for k in 1:K], alg, ℓ, params, chains, n)
+            KineticSamplers.run([Xoshiro(10 + k) for k in 1:K], ℓ, alg, params, chains, n)
         @test size(trace.positions) == (d, n, K) && size(trace.logp) == (n, K)
         for k in 1:K
             state, expected =
                 KineticSamplers.run(
-                Xoshiro(10 + k), alg, ℓ, params,
+                Xoshiro(10 + k), ℓ, alg, params,
                 KineticSamplers.chain(chains, k), n
             )
             @test trace.positions[:, :, k] == expected.positions
@@ -33,16 +33,28 @@
             @test KineticSamplers.chain(new_chains, k).θ == state.θ
         end
         @test_throws DimensionMismatch KineticSamplers.run(
-            [Xoshiro(1)], alg, ℓ, params, chains, n
+            [Xoshiro(1)], ℓ, alg, params, chains, n
         )
+        @test_throws "1 generators for 3 chains" KineticSamplers.init_chains(
+            [Xoshiro(1)], ℓ, alg, Θ
+        )
+    end
+
+    @testset "the sampler follows the log density" begin
+        alg, params = WALNUTS(), WalnutsParameters(0.5, ones(d))
+        state = KineticSamplers.init(Xoshiro(1), ℓ, alg, Θ[:, 1])
+        @test_throws MethodError KineticSamplers.init(alg, ℓ, Θ[:, 1])
+        @test_throws MethodError KineticSamplers.step(Xoshiro(1), alg, ℓ, params, state)
+        @test_throws MethodError KineticSamplers.run(Xoshiro(1), alg, ℓ, params, state, n)
+        @test_throws MethodError KineticSamplers.init_chains(alg, ℓ, Θ; rngs = Xoshiro.(1:K))
     end
 
     @testset "MAMS chains share their numbers of steps" begin
         alg = MAMS(; thin = 2)
         params = IsokineticParameters(0.4, 1.5, ones(d))
-        chains = KineticSamplers.init_chains(alg, ℓ, Θ; rngs = [Xoshiro(k) for k in 1:K])
+        chains = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
         new_chains, trace =
-            KineticSamplers.run([Xoshiro(10 + k) for k in 1:K], alg, ℓ, params, chains, n)
+            KineticSamplers.run([Xoshiro(10 + k) for k in 1:K], ℓ, alg, params, chains, n)
         @test all(allequal, eachrow(trace.num_steps))
         @test !allequal(trace.num_steps[:, 1])
         rngs = [Xoshiro(10 + k) for k in 1:K]
@@ -51,7 +63,7 @@
             uniforms = KineticSamplers.shared_uniforms(rngs[1], Float64, alg.thin)
             for k in 1:K
                 states[k], info = KineticSamplers.step(
-                    KineticSamplers.SharedSteps(rngs[k], uniforms), alg, ℓ, params, states[k]
+                    KineticSamplers.SharedSteps(rngs[k], uniforms), ℓ, alg, params, states[k]
                 )
                 @test trace.positions[:, i, k] == states[k].θ
                 @test trace.num_steps[i, k] == info.num_steps
@@ -72,13 +84,12 @@
         # A small step size builds full trees.
         params = alg isa WALNUTS ? WalnutsParameters(0.01, ones(d)) :
             IsokineticParameters(0.4, 1.5, ones(d))
-        state = alg isa WALNUTS ? KineticSamplers.init(alg, ℓ, Θ[:, 1]) :
-            KineticSamplers.init(alg, ℓ, Θ[:, 1]; rng = Xoshiro(2))
+        state = KineticSamplers.init(Xoshiro(2), ℓ, alg, Θ[:, 1])
         for i in 1:20
             draws = ScriptedDraws(
                 randn(Xoshiro(i), d, 10), rand(Xoshiro(i), Bool, 100), rand(Xoshiro(i), 1000)
             )
-            state, _ = KineticSamplers.step(draws, alg, ℓ, params, state)
+            state, _ = KineticSamplers.step(draws, ℓ, alg, params, state)
             @test all(draws.used .<= collect(bounds))
         end
     end
