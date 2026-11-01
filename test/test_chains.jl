@@ -72,25 +72,49 @@
         @test all(KineticSamplers.chain(new_chains, k).θ == states[k].θ for k in 1:K)
     end
 
-    @testset "draws per step bound a step's draws: $name" for (name, alg) in [
-            ("MCLMC", MCLMC()), ("MAMS, thin = 3", MAMS(; thin = 3)),
-            ("WALNUTS, max_depth = 4", WALNUTS(; max_depth = 4)),
+    # Each case also asserts, from the steps' infos, that it reached the situation it tests.
+    walnuts_params(h) = WalnutsParameters(h, ones(d))
+    isokinetic_params(h, L) = IsokineticParameters(h, L, ones(d))
+    @testset "draws per step bound a step's draws: $name" for (name, alg, params, reached) in [
+            ("MCLMC", MCLMC(), isokinetic_params(0.4, 1.5), infos -> true),
+            (
+                "MCLMC, diverging", MCLMC(; max_step_halvings = 0), isokinetic_params(5.0, 5.0),
+                infos -> any(info -> info.diverged, infos),
+            ),
+            (
+                "MCLMC, halving", MCLMC(; max_error = 1.0e-4, max_step_halvings = 3),
+                isokinetic_params(1.0, 3.0), infos -> any(info -> info.step_halvings > 0, infos),
+            ),
+            ("MAMS, thin = 3", MAMS(; thin = 3), isokinetic_params(0.4, 1.5), infos -> true),
+            (
+                "MAMS, thin = 3, rejecting", MAMS(; thin = 3), isokinetic_params(3.0, 6.0),
+                infos -> any(info -> !info.accepted, infos),
+            ),
+            # A small step size builds full trees.
+            (
+                "WALNUTS, max_depth = 4", WALNUTS(; max_depth = 4), walnuts_params(0.01),
+                infos -> any(info -> info.depth == 4, infos),
+            ),
             (
                 "WALNUTS, randomized, max_depth = 4",
-                WALNUTS(; max_depth = 4, step_selection = :randomized),
+                WALNUTS(; max_depth = 4, step_selection = :randomized), walnuts_params(0.01),
+                infos -> any(info -> info.depth == 4, infos),
+            ),
+            (
+                "WALNUTS, halving, max_depth = 4", WALNUTS(; max_depth = 4, max_error = 1.0e-6),
+                walnuts_params(0.5), infos -> any(info -> info.num_grads > info.num_macro_steps, infos),
             ),
         ]
         bounds = KineticSamplers.draws_per_step(alg)
-        # A small step size builds full trees.
-        params = alg isa WALNUTS ? WalnutsParameters(0.01, ones(d)) :
-            IsokineticParameters(0.4, 1.5, ones(d))
         state = KineticSamplers.init(Xoshiro(2), ℓ, alg, Θ[:, 1])
-        for i in 1:20
+        infos = map(1:20) do i
             draws = ScriptedDraws(
                 randn(Xoshiro(i), d, 10), rand(Xoshiro(i), Bool, 100), rand(Xoshiro(i), 1000)
             )
-            state, _ = KineticSamplers.step(draws, ℓ, alg, params, state)
+            state, info = KineticSamplers.step(draws, ℓ, alg, params, state)
             @test all(draws.used .<= collect(bounds))
+            info
         end
+        @test reached(infos)
     end
 end

@@ -64,7 +64,9 @@ end
 Upper bounds on the random values one [`KineticSamplers.step`](@ref) of `alg` draws, as
 `(momenta, directions, uniforms)`: momentum vectors, trajectory directions and uniform numbers.
 For [`MAMS`](@ref) with `refresh = :langevin`, the noise of the partial refreshes comes in
-addition, one momentum vector per integrator step (see `draw_noise`).
+addition, one momentum vector per integrator step (see `draw_noise`). Under Reactant, each
+step of [`Chains`](@ref) gets exactly this many values drawn before it, and a step that needs
+more repeats the last of them, so the bounds must hold for every step.
 """
 draws_per_step(alg::MCLMC) = (2, 0, 0)
 draws_per_step(alg::MAMS) = (alg.thin, 0, (alg.refresh === :full ? 2 : 1) * alg.thin)
