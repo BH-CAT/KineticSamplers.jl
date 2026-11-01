@@ -38,7 +38,7 @@ struct MAMS
     thin::Int
     shared_steps::Bool
     refresh::Symbol
-    function MAMS(integrator, thin, shared_steps, refresh)
+    function MAMS(; integrator = :mclachlan, thin = 1, shared_steps = true, refresh = :full)
         check_integrator(integrator)
         thin >= 1 || throw(ArgumentError("thin must be at least 1, got $thin"))
         refresh in (:full, :langevin) || throw(
@@ -47,9 +47,6 @@ struct MAMS
         return new(integrator, thin, shared_steps, refresh)
     end
 end
-
-MAMS(; integrator = :mclachlan, thin = 1, shared_steps = true, refresh = :full) =
-    MAMS(integrator, thin, shared_steps, refresh)
 
 # The ratio of the partial refresh's length to the trajectory length for Langevin MAMS.
 const LANGEVIN_PARTIAL = 1.25

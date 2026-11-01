@@ -139,23 +139,6 @@ struct WalnutsAdaptation{T, R, M}
     end
 end
 
-function WalnutsAdaptation(
-        target_accept, step_size, step_size_update, mass, max_macro_steps_target,
-        adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
-        divergence_threshold, restart_step_size
-    )
-    T = float(
-        promote_type(
-            typeof(target_accept), typeof(max_macro_steps_target), typeof(divergence_threshold)
-        )
-    )
-    return WalnutsAdaptation{T, typeof(step_size), typeof(mass)}(
-        target_accept, step_size, step_size_update, mass, max_macro_steps_target,
-        adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
-        divergence_threshold, restart_step_size
-    )
-end
-
 """
     walnutpie_step_size_rule()
 
@@ -173,17 +156,24 @@ and `:macro_step` otherwise.
 default_step_size_update(rule) = :macro_step
 default_step_size_update(::DualAveraging) = :transition
 
-WalnutsAdaptation(;
-    num_warmup = 1000, opening = 75, target_accept = 0.8, step_size = DualAveraging(),
-    step_size_update = default_step_size_update(step_size),
-    mass = LowRankMassAdaptation(num_warmup - opening), max_macro_steps_target = 15.0,
-    adapt_min_micro_steps = true, min_micro_steps = 1, max_min_micro_steps = typemax(Int),
-    divergence_threshold = 1000.0, restart_step_size = false
-) = WalnutsAdaptation(
-    target_accept, step_size, step_size_update, mass, max_macro_steps_target,
-    adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
-    divergence_threshold, restart_step_size
-)
+function WalnutsAdaptation(;
+        num_warmup = 1000, opening = 75, target_accept = 0.8, step_size = DualAveraging(),
+        step_size_update = default_step_size_update(step_size),
+        mass = LowRankMassAdaptation(num_warmup - opening), max_macro_steps_target = 15.0,
+        adapt_min_micro_steps = true, min_micro_steps = 1, max_min_micro_steps = typemax(Int),
+        divergence_threshold = 1000.0, restart_step_size = false
+    )
+    T = float(
+        promote_type(
+            typeof(target_accept), typeof(max_macro_steps_target), typeof(divergence_threshold)
+        )
+    )
+    return WalnutsAdaptation{T, typeof(step_size), typeof(mass)}(
+        target_accept, step_size, step_size_update, mass, max_macro_steps_target,
+        adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
+        divergence_threshold, restart_step_size
+    )
+end
 
 """
     DiagonalMassAdaptation(; init_count=4.0, skip_unmoved=true)
@@ -205,10 +195,8 @@ struct DiagonalMassAdaptation{T}
     end
 end
 
-DiagonalMassAdaptation(init_count, skip_unmoved = true) =
-    DiagonalMassAdaptation{float(typeof(init_count))}(init_count, skip_unmoved)
 DiagonalMassAdaptation(; init_count = 4.0, skip_unmoved = true) =
-    DiagonalMassAdaptation(init_count, skip_unmoved)
+    DiagonalMassAdaptation{float(typeof(init_count))}(init_count, skip_unmoved)
 
 """
     moved(info)

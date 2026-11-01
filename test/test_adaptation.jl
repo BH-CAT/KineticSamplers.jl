@@ -30,6 +30,8 @@
             step_size_update = :draw
         )
         @test_throws "target_accept must be in (0, 1)" WalnutsAdaptation(; target_accept = 1.0)
+        @test_throws MethodError WalnutsAdaptation(0.8)
+        @test_throws MethodError KineticSamplers.DiagonalMassAdaptation(4.0)
         @test_throws "init_count must be finite and positive" KineticSamplers.DiagonalMassAdaptation(;
             init_count = 0
         )

@@ -90,9 +90,11 @@ struct IsokineticAdaptation{T, R, M, F}
     end
 end
 
-function IsokineticAdaptation(
-        num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-        trajectory_factor, window_fraction, final_fraction, mass, step_size, restart_step_size
+function IsokineticAdaptation(;
+        num_warmup = 1000, opening = 75, trajectory = nothing, target_accept = 0.9,
+        desired_energy_var = 5.0e-4, warmup_steps = 2.0, trajectory_factor = nothing,
+        window_fraction = 0.15, final_fraction = 0.15, mass = nothing,
+        step_size = DualAveraging(), restart_step_size = false
     )
     T = float(
         promote_type(
@@ -108,16 +110,6 @@ function IsokineticAdaptation(
         trajectory_factor, window_fraction, final_fraction, mass, step_size, restart_step_size
     )
 end
-
-IsokineticAdaptation(;
-    num_warmup = 1000, opening = 75, trajectory = nothing, target_accept = 0.9,
-    desired_energy_var = 5.0e-4, warmup_steps = 2.0, trajectory_factor = nothing,
-    window_fraction = 0.15, final_fraction = 0.15, mass = nothing,
-    step_size = DualAveraging(), restart_step_size = false
-) = IsokineticAdaptation(
-    num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-    trajectory_factor, window_fraction, final_fraction, mass, step_size, restart_step_size
-)
 
 trajectory_rule(adapt::IsokineticAdaptation, ::MAMS) = something(adapt.trajectory, :fixed)
 trajectory_rule(adapt::IsokineticAdaptation, ::MCLMC) =

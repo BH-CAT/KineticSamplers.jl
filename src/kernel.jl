@@ -73,24 +73,16 @@ struct WALNUTS{T, R, D}
     end
 end
 
-function WALNUTS(
-        max_error, max_step_halvings, max_depth, uturn = :generalized, min_depth = 0,
-        step_selection = :deterministic, record_failures = false, dynamics = :euclidean
+function WALNUTS(;
+        max_error = 0.5, max_step_halvings = 5, max_depth = 10, uturn = :generalized,
+        min_depth = 0, step_selection = :deterministic, record_failures = false,
+        dynamics = :euclidean
     )
     dynamics = walnuts_dynamics(dynamics)
     return WALNUTS{typeof(max_error), record_failures, typeof(dynamics)}(
         max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection, dynamics
     )
 end
-
-WALNUTS(;
-    max_error = 0.5, max_step_halvings = 5, max_depth = 10, uturn = :generalized,
-    min_depth = 0, step_selection = :deterministic, record_failures = false,
-    dynamics = :euclidean
-) = WALNUTS(
-    max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection, record_failures,
-    dynamics
-)
 
 """
     EuclideanDynamics()

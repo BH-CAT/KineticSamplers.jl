@@ -68,6 +68,7 @@ end
         @test_throws "max_step_halvings must be nonnegative" MCLMC(; max_step_halvings = -1)
         @test_throws "integrator must be :mclachlan or :leapfrog" MAMS(; integrator = :yoshida)
         @test_throws "thin must be at least 1" MAMS(; thin = 0)
+        @test_throws MethodError MAMS(:mclachlan, 1, true, :full)
         @test_throws "step_size must be finite and positive" IsokineticParameters(0.0, 1.0, ones(2))
         @test_throws "trajectory_length must be positive" IsokineticParameters(0.1, 0.0, ones(2))
         @test IsokineticParameters(0.1, Inf, ones(2)).trajectory_length == Inf
@@ -427,6 +428,7 @@ end
         @test KineticSamplers.trajectory_factor(adapt, MAMS()) == 0.3
         @test KineticSamplers.trajectory_factor(adapt, MCLMC()) == 0.4
         @test_throws "opening must be nonnegative" IsokineticAdaptation(; opening = -1)
+        @test_throws MethodError IsokineticAdaptation(1000)
         @test_throws "trajectory must be :autocorrelation, :fixed or nothing" IsokineticAdaptation(;
             trajectory = :ess
         )

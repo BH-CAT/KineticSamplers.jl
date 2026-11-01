@@ -22,7 +22,7 @@ function reference_chain(
 end
 
 function kernel_chain(draws, target, inv_mass, h, cfg, θ, num_transitions, adapter)
-    alg = WALNUTS(
+    alg = WALNUTS(;
         cfg.max_error, cfg.max_step_halvings, cfg.max_depth, cfg.uturn, cfg.min_depth,
         cfg.step_selection
     )
@@ -69,6 +69,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test !KineticSamplers.record_failures(alg)
         @test KineticSamplers.record_failures(WALNUTS(; record_failures = true))
         @test_throws "record_failures must be a Bool" WALNUTS(; record_failures = 1)
+        @test_throws MethodError WALNUTS(0.5, 5, 10)
         @test_throws "step_selection must be :deterministic or :randomized" WALNUTS(;
             step_selection = :r2p
         )
