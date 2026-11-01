@@ -202,12 +202,16 @@ end
 # The energy fit discounts old steps, so it needs no restart.
 restart_at_frozen_mass(adapt, mass, adapter::EnergyVarianceAdapter, iteration) = adapter
 
-update_step_size(::MAMS, adapter::StepSizeAdapter, info, d) = update(adapter, info.accept_prob)
-update_step_size(::MCLMC, adapter::EnergyVarianceAdapter, info, d) =
+update_step_size(alg::AbstractKineticSampler, adapter, info, d) =
+    update_step_size(adjustment(alg), adapter, info, d)
+update_step_size(::Adjusted, adapter::StepSizeAdapter, info, d) = update(adapter, info.accept_prob)
+update_step_size(::Unadjusted, adapter::EnergyVarianceAdapter, info, d) =
     update_energy(adapter, info.energy_error, d, info.diverged)
 
-fresh_step_size(adapt::IsokineticAdaptation, ::MAMS, h) = fresh_step_size(adapt, h)
-fresh_step_size(adapt::IsokineticAdaptation, ::MCLMC, h) =
+fresh_step_size(adapt::IsokineticAdaptation, alg::AbstractKineticSampler, h) =
+    fresh_step_size(adapt, adjustment(alg), h)
+fresh_step_size(adapt::IsokineticAdaptation, ::Adjusted, h) = fresh_step_size(adapt, h)
+fresh_step_size(adapt::IsokineticAdaptation, ::Unadjusted, h) =
     energy_variance_adapter(float(h), adapt.desired_energy_var)
 
 """
@@ -312,8 +316,9 @@ function run(
 end
 
 # Whether the mass adaptation observes the step's draw.
-kept_draw(::MAMS, info) = info.accepted
-kept_draw(::MCLMC, info) = !info.diverged
+kept_draw(alg::AbstractKineticSampler, info) = kept_draw(adjustment(alg), info)
+kept_draw(::Adjusted, info) = info.accepted
+kept_draw(::Unadjusted, info) = !info.diverged
 
 adaptation_vectors(::IsokineticAdaptation, θ, indices) = (; trajectory_length = similar(θ, indices))
 

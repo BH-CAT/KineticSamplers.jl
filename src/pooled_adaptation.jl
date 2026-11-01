@@ -276,14 +276,16 @@ function check_targets(adapt::PooledAdaptation, alg)
 end
 
 # The target of the step-size rule during the burn-in: looser than `block_target`.
-burn_in_target(adapt::PooledAdaptation, alg::MCLMC) =
+burn_in_target(adapt::PooledAdaptation, alg) = burn_in_target(adapt, alg, adjustment(alg))
+burn_in_target(adapt::PooledAdaptation, alg, ::Unadjusted) =
     adapt.burn_in_factor * block_target(adapt, alg)
-burn_in_target(adapt::PooledAdaptation, alg) =
+burn_in_target(adapt::PooledAdaptation, alg, ::Adjusted) =
     min(something(adapt.burn_in_accept, block_target(adapt, alg)), block_target(adapt, alg))
 
 step_size_rule(adapt::PooledAdaptation, alg) = something(adapt.step_size_rule, default_rule(alg))
-default_rule(::MCLMC) = EnergyNewton()
-default_rule(alg) = DualAveraging(; gamma = 0.5, shift = 0)
+default_rule(alg) = default_rule(adjustment(alg))
+default_rule(::Unadjusted) = EnergyNewton()
+default_rule(::Adjusted) = DualAveraging(; gamma = 0.5, shift = 0)
 
 """
     EnergyNewton(; exponent=6, max_factor=2, winsor=100, divergence_shrink=1.25,
@@ -386,17 +388,18 @@ function update_block(
 end
 
 function update_block(
-        adapter::EnergyNewtonAdapter, adapt::PooledAdaptation, alg::MCLMC, trace, d,
+        adapter::EnergyNewtonAdapter, adapt::PooledAdaptation, alg, trace, d,
         target = block_target(adapt, alg)
     )
     rule = adapter.rule
     errors, diverged = Array(trace.energy_error), Array(trace.diverged)
     halved = halved_steps(trace) .& .!diverged
     largest = rule.winsor * target
+    halved_value = any(halved) ? min(largest, oftype(largest, max_energy_error(alg))^2) : largest
     counted = [
         min.(abs2.(filter(isfinite, errors[.!(diverged .| halved)])) ./ d, largest);
         fill(largest, count(diverged));
-        fill(min(largest, oftype(largest, max_energy_error(alg))^2), count(halved))
+        fill(halved_value, count(halved))
     ]
     ξ = isempty(counted) ? oftype(target, NaN) : mean_of(counted)
     current = last(adapter.log_step_sizes)
@@ -418,17 +421,17 @@ end
 The gradient of the log step size from a block's `trace` of the chains on `d` coordinates at
 `target` (see [`PooledAdaptation`](@ref)): positive when the step size should shrink.
 """
-function block_error(
-        adapt::PooledAdaptation, alg::MCLMC, trace, d, target = block_target(adapt, alg)
-    )
+block_error(adapt::PooledAdaptation, alg, trace, d, target = block_target(adapt, alg)) =
+    block_error(adjustment(alg), trace, d, target)
+
+function block_error(::Unadjusted, trace, d, target)
     errors = filter(isfinite, Array(trace.energy_error))
     ξ = isempty(errors) ? Inf : sum(abs2, errors) / (length(errors) * d)
     penalty = any(Array(trace.diverged)) ? 0.5 : 0.0
     return clamp(log(ξ / target), -5, 5) / 6 + penalty
 end
 
-block_error(adapt::PooledAdaptation, alg::MAMS, trace, d, target = block_target(adapt, alg)) =
-    target - mean_of(Array(trace.accept_prob))
+block_error(::Adjusted, trace, d, target) = target - mean_of(Array(trace.accept_prob))
 
 block_error(adapt::PooledAdaptation, alg::WALNUTS, trace, d, target = block_target(adapt, alg)) =
     target - mean_of(Array(trace.accept_stat))
@@ -518,8 +521,7 @@ function check_energy(
     return statistics
 end
 
-block_energy(alg::Union{MCLMC, MAMS}, trace, d) = energy_statistics(trace, d)
-block_energy(alg, trace, d) =
+block_energy(alg, trace, d) = haskey(trace, :energy_error) ? energy_statistics(trace, d) :
     (; energy_var = NaN, divergent = NaN, halved = NaN, mean_energy_error = NaN)
 
 mean_of(x) = sum(x) / length(x)

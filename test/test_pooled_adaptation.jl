@@ -4,6 +4,12 @@ using LinearAlgebra: eigmax
 using Statistics: quantile
 using OffsetArrays: OffsetArray
 
+struct AdjustedTestSampler <: KineticSamplers.AbstractKineticSampler end
+struct UnadjustedTestSampler <: KineticSamplers.AbstractKineticSampler end
+KineticSamplers.metropolis_adjusted(::UnadjustedTestSampler) = false
+KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::AdjustedTestSampler) = 0.7
+KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::UnadjustedTestSampler) = 1.0e-3
+
 @testset "pooled adaptation" begin
     @testset "the store keeps or drops a record's chains together: K = $K" for K in (1, 4)
         ha = scheduled_history(
@@ -823,6 +829,31 @@ using OffsetArrays: OffsetArray
         )
         @test params.step_size > 1.5 * cap
         @test abs(ratio - 1) > 0.1
+    end
+
+    @testset "the adaptation follows metropolis_adjusted" begin
+        adapt = KineticSamplers.PooledAdaptation(1000; burn_in_factor = 5, burn_in_accept = 0.6)
+        adjusted, unadjusted = AdjustedTestSampler(), UnadjustedTestSampler()
+        @test KineticSamplers.step_size_rule(adapt, adjusted) isa KineticSamplers.DualAveraging
+        @test KineticSamplers.step_size_rule(adapt, unadjusted) isa KineticSamplers.EnergyNewton
+        @test KineticSamplers.burn_in_target(adapt, adjusted) == 0.6
+        @test KineticSamplers.burn_in_target(adapt, unadjusted) ≈ 5.0e-3
+
+        accepts = (; accept_prob = [0.4, 0.6])
+        @test KineticSamplers.block_error(adapt, adjusted, accepts, 4) ≈ 0.2
+        dim = 100
+        energies = (; energy_error = fill(sqrt(1.0e-3 * dim), 10, 2), diverged = falses(10, 2))
+        @test KineticSamplers.block_error(adapt, unadjusted, energies, dim) ≈
+            KineticSamplers.block_error(adapt, MCLMC(), energies, dim, 1.0e-3)
+        # No halved steps, so the sampler needs no `max_energy_error`.
+        start = KineticSamplers.EnergyNewtonAdapter(KineticSamplers.EnergyNewton(), [0.0])
+        next, statistic = KineticSamplers.update_block(start, adapt, unadjusted, energies, dim)
+        @test next.log_step_sizes ≈ [0.0, 0.0] && abs(statistic) < 1.0e-12
+
+        @test KineticSamplers.block_energy(adjusted, accepts, 4).energy_var === NaN
+        @test KineticSamplers.block_energy(unadjusted, energies, dim).energy_var ≈ 1.0e-3
+        @test KineticSamplers.kept_draw(adjusted, (; accepted = false, diverged = false)) == false
+        @test KineticSamplers.kept_draw(unadjusted, (; accepted = false, diverged = false)) == true
     end
 
     @testset "argument checks" begin

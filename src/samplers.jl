@@ -19,8 +19,18 @@ abstract type AbstractIsokinetic <: AbstractKineticSampler end
 
 Whether `alg` corrects its integration error with a Metropolis test, so that its step-size
 adaptation targets an acceptance rate; otherwise it targets the variance of the energy error.
+
+The adaptations read the `info` of a step accordingly: an adjusted sampler reports
+`accept_prob` and `accepted`, an unadjusted one `energy_error` and `diverged`. [`WALNUTS`](@ref)
+reports `accept_stat` instead and has its own methods for the adaptations that read it.
 """
 metropolis_adjusted(::AbstractKineticSampler) = true
+
+# `metropolis_adjusted(alg)` as a type, for dispatch.
+adjustment(alg) = metropolis_adjusted(alg) ? Adjusted() : Unadjusted()
+
+struct Adjusted end
+struct Unadjusted end
 
 """
     stepping_style(alg)
