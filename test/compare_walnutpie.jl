@@ -39,12 +39,13 @@ function write_vector(io, v)
 end
 
 """
-    walnutpie_adaptation(; kwargs...)
+    walnutpie_adaptation(num_warmup=1000; kwargs...)
 
 `WalnutsAdaptation` with walnutpie's settings: its decayed Adam per macro step, its diagonal
 mass from every draw, and no opening.
 """
-walnutpie_adaptation(; kwargs...) = WalnutsAdaptation(;
+walnutpie_adaptation(num_warmup = 1000; kwargs...) = WalnutsAdaptation(
+    num_warmup;
     step_size_rule = KineticSamplers.walnutpie_step_size_rule(), step_size_update = :macro_step,
     mass = KineticSamplers.DiagonalMassAdaptation(; skip_unmoved = false), opening = 0, kwargs...
 )

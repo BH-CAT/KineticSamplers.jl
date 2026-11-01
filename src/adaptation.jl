@@ -36,7 +36,7 @@ Base.copy(moments::DiscountedMoments) =
     DiscountedMoments(copy(moments.weight), copy(moments.mean), copy(moments.sum_sq_dev))
 
 """
-    WalnutsAdaptation(; num_warmup=1000, opening=75, target_accept=0.8,
+    WalnutsAdaptation(num_warmup; opening=75, target_accept=0.8,
                       step_size_rule=DualAveraging(),
                       step_size_update=default_step_size_update(step_size_rule),
                       mass=LowRankMassAdaptation(num_warmup - opening),
@@ -80,7 +80,7 @@ as Stan restarts dual averaging after each metric update, so the adapted step si
 only the final inverse mass. This helps when the estimate changes late in warmup; when it
 settles early, the shorter average tends to give a smaller step size than needed.
 
-walnutpie's adaptation is `WalnutsAdaptation(; opening = 0, step_size_rule =
+walnutpie's adaptation is `WalnutsAdaptation(num_warmup; opening = 0, step_size_rule =
 walnutpie_step_size_rule(), mass = DiagonalMassAdaptation(; skip_unmoved = false))`.
 
 Run all `num_warmup` iterations with [`KineticSamplers.warmup`](@ref), or drive them with
@@ -164,8 +164,8 @@ and `:macro_step` otherwise.
 default_step_size_update(rule) = :macro_step
 default_step_size_update(::DualAveraging) = :transition
 
-function WalnutsAdaptation(;
-        num_warmup = 1000, opening = 75, target_accept = 0.8, step_size_rule = DualAveraging(),
+function WalnutsAdaptation(
+        num_warmup::Integer; opening = 75, target_accept = 0.8, step_size_rule = DualAveraging(),
         step_size_update = default_step_size_update(step_size_rule),
         mass = LowRankMassAdaptation(num_warmup - opening), max_macro_steps_target = 15.0,
         adapt_min_micro_steps = true, min_micro_steps = 1, max_min_micro_steps = typemax(Int),

@@ -1,66 +1,77 @@
 @testset "adaptation" begin
     alg = WALNUTS()
     # walnutpie's adaptation, without an opening, for the tests of the mechanics.
-    simple(; kwargs...) = WalnutsAdaptation(;
+    simple(num_warmup = 1000; kwargs...) = WalnutsAdaptation(
+        num_warmup;
         opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
         mass = KineticSamplers.DiagonalMassAdaptation(), kwargs...
     )
     adapt = simple()
 
     @testset "WalnutsAdaptation" begin
-        defaults = WalnutsAdaptation()
+        defaults = WalnutsAdaptation(1000)
         @test defaults.opening == 75 && defaults.num_warmup == 1000
-        @test_throws "num_warmup must be at least 1 and cover the opening (75 iterations), got 50" WalnutsAdaptation(;
-            num_warmup = 50, mass = KineticSamplers.DiagonalMassAdaptation()
+        @test_throws "num_warmup must be at least 1 and cover the opening (75 iterations), got 50" WalnutsAdaptation(
+            50;
+            mass = KineticSamplers.DiagonalMassAdaptation()
         )
         @test defaults.step_size_rule == KineticSamplers.DualAveraging()
         @test defaults.step_size_update === :transition
         @test defaults.mass == KineticSamplers.LowRankMassAdaptation(925)
-        @test WalnutsAdaptation(; num_warmup = 500).mass ==
+        @test WalnutsAdaptation(500).mass ==
             KineticSamplers.LowRankMassAdaptation(425)
         @test defaults.max_macro_steps_target == 15.0
         @test defaults.target_accept == 0.8
         @test defaults.adapt_min_micro_steps && defaults.min_micro_steps == 1
         @test adapt.step_size_update === :macro_step
-        @test WalnutsAdaptation(;
+        @test WalnutsAdaptation(
+            1000;
             target_accept = 0.9f0, max_macro_steps_target = 15.0f0,
             opening_logp_drop = 1000.0f0
         ) isa WalnutsAdaptation{Float32}
-        @test_throws "step_size_rule must be an Optimisers.jl rule" WalnutsAdaptation(;
+        @test_throws "step_size_rule must be an Optimisers.jl rule" WalnutsAdaptation(
+            1000;
             step_size_rule = :adam
         )
-        @test_throws "step_size_update must be :macro_step or :transition" WalnutsAdaptation(;
+        @test_throws "step_size_update must be :macro_step or :transition" WalnutsAdaptation(
+            1000;
             step_size_update = :draw
         )
-        @test_throws "target_accept must be in (0, 1)" WalnutsAdaptation(; target_accept = 1.0)
+        @test_throws "target_accept must be in (0, 1)" WalnutsAdaptation(1000; target_accept = 1.0)
         @test_throws MethodError WalnutsAdaptation(0.8)
         @test_throws MethodError KineticSamplers.DiagonalMassAdaptation(4.0)
         @test_throws "init_count must be finite and positive" KineticSamplers.DiagonalMassAdaptation(;
             init_count = 0
         )
-        @test_throws "mass must be a DiagonalMassAdaptation, a LowRankMassAdaptation, a HistoryMassAdaptation or an inverse mass" WalnutsAdaptation(;
+        @test_throws "mass must be a DiagonalMassAdaptation, a LowRankMassAdaptation, a HistoryMassAdaptation or an inverse mass" WalnutsAdaptation(
+            1000;
             mass = :diagonal
         )
-        @test_throws "max_macro_steps_target must be finite and positive" WalnutsAdaptation(;
+        @test_throws "max_macro_steps_target must be finite and positive" WalnutsAdaptation(
+            1000;
             max_macro_steps_target = Inf
         )
-        @test_throws "min_micro_steps must be at least 1" WalnutsAdaptation(; min_micro_steps = 0)
+        @test_throws "min_micro_steps must be at least 1" WalnutsAdaptation(1000; min_micro_steps = 0)
         @test adapt.opening == 0 && adapt.opening_logp_drop == 1000.0
-        @test WalnutsAdaptation(; opening_logp_drop = 100).opening_logp_drop === 100.0
-        @test_throws "opening_logp_drop must be finite and positive" WalnutsAdaptation(;
+        @test WalnutsAdaptation(1000; opening_logp_drop = 100).opening_logp_drop === 100.0
+        @test_throws "opening_logp_drop must be finite and positive" WalnutsAdaptation(
+            1000;
             opening_logp_drop = 0.0
         )
-        @test_throws "opening must be nonnegative" WalnutsAdaptation(; opening = -1)
+        @test_throws "opening must be nonnegative" WalnutsAdaptation(1000; opening = -1)
         rule = KineticSamplers.DualAveraging()
-        @test_throws MethodError WalnutsAdaptation(; step_size = rule)
-        @test_throws MethodError WalnutsAdaptation(; divergence_threshold = 100.0)
-        @test_throws MethodError KineticSamplers.IsokineticAdaptation(; step_size = rule)
+        @test_throws MethodError WalnutsAdaptation(1000; step_size = rule)
+        @test_throws MethodError WalnutsAdaptation(1000; divergence_threshold = 100.0)
+        @test_throws MethodError KineticSamplers.IsokineticAdaptation(1000; step_size = rule)
+        @test_throws MethodError WalnutsAdaptation(; num_warmup = 1000)
+        @test_throws MethodError KineticSamplers.IsokineticAdaptation(; num_warmup = 1000)
         @test_throws MethodError KineticSamplers.PooledAdaptation(1000; step_size = rule)
         for mass in (
                 [1.0, 0.0], [1.0, NaN],
                 KineticSamplers.LowRankInverseMass([1.0, 1.0], [1.0 0.0]', [-1.0]),
             )
-            @test_throws "a fixed inverse mass must be finite and positive" WalnutsAdaptation(;
+            @test_throws "a fixed inverse mass must be finite and positive" WalnutsAdaptation(
+                1000;
                 mass
             )
         end
@@ -69,7 +80,7 @@
     @testset "KineticSamplers.warmup runs init and all num_warmup iterations" begin
         target = DiagonalGaussian([0.5, 1.0, 2.0])
         θ0 = fill(3.0, 3)
-        with_opening = simple(; num_warmup = 120, opening = 20)
+        with_opening = simple(120; opening = 20)
         state, params, trace = KineticSamplers.warmup(
             Xoshiro(7), target, with_opening, alg, θ0; step_size = 0.3
         )
@@ -580,7 +591,7 @@
                     n; update_every = 10, max_window = 20,
                     stiff
                 )
-                adapt = WalnutsAdaptation(; num_warmup = n, opening = 0, mass)
+                adapt = WalnutsAdaptation(n; opening = 0, mass)
                 astate, _ = KineticSamplers.run(
                     Xoshiro(12), target, adapt, WALNUTS(),
                     KineticSamplers.init(Xoshiro(0), target, adapt, WALNUTS(), randn(Xoshiro(13), 3000); step_size = 0.1),
@@ -765,10 +776,11 @@
             @test_throws "late_every must be at least 1" KineticSamplers.HistoryMassAdaptation(
                 100; late_every = 0
             )
-            @test_throws "mass must be a DiagonalMassAdaptation" WalnutsAdaptation(;
+            @test_throws "mass must be a DiagonalMassAdaptation" WalnutsAdaptation(
+                1000;
                 mass = :history
             )
-            @test WalnutsAdaptation(; mass = ha).mass === ha
+            @test WalnutsAdaptation(1000; mass = ha).mass === ha
             @test_throws "vecs_eltype must be nothing or a floating-point type" KineticSamplers.HistoryMassAdaptation(
                 100; vecs_eltype = Int
             )
@@ -870,7 +882,8 @@
             @test_throws "adapt.mass must be a HostMassAdaptation" KineticSamplers.HostMassStore(
                 simple(; mass = history), astate
             )
-            @test_throws "mass must be a DiagonalMassAdaptation" KineticSamplers.IsokineticAdaptation(;
+            @test_throws "mass must be a DiagonalMassAdaptation" KineticSamplers.IsokineticAdaptation(
+                1000;
                 mass = KineticSamplers.HostMassAdaptation(history)
             )
         end
@@ -963,7 +976,7 @@
         basis = Matrix(qr(randn(rng, d, d)).Q)
         cov = basis * Diagonal([400.0, 25.0, 1.0, 1.0, 0.01, 1.0e-4]) * basis'
         target = CorrelatedGaussian(fill(-3.0, d), cov)
-        defaults = WalnutsAdaptation()
+        defaults = WalnutsAdaptation(1000)
         alg = WALNUTS(; dynamics)
         astate, wtrace = KineticSamplers.run(
             Xoshiro(22), target, defaults, alg,

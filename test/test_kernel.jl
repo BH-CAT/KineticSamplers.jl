@@ -344,7 +344,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test all(r.num_steps == [1, 2, 4, 8, 16] for r in replays)
         @test any(all(>(alg.max_error), abs.(r.energy_change)) for r in replays)
 
-        adapt = WalnutsAdaptation(; num_warmup = 40, opening = 10)
+        adapt = WalnutsAdaptation(40; opening = 10)
         _, adapt_trace = KineticSamplers.run(
             Xoshiro(6), target, adapt, alg, KineticSamplers.init(Xoshiro(0), target, adapt, alg, zeros(3)), 40
         )

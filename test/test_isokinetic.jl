@@ -256,7 +256,7 @@ end
         @test thinned.accepted == vec(any(every.accepted[blocks]; dims = 1))
         @test_throws "the autocorrelation window needs MAMS with thin = 1" KineticSamplers.warmup(
             Xoshiro(21), ℓ,
-            IsokineticAdaptation(; trajectory = :autocorrelation), MAMS(; thin = 2), ones(4)
+            IsokineticAdaptation(1000; trajectory = :autocorrelation), MAMS(; thin = 2), ones(4)
         )
     end
 
@@ -344,7 +344,7 @@ end
         d = 8
         scales = collect(range(1.0e-3, 3.0e-3; length = d))
         ℓ = DiagonalGaussian(scales)
-        adapt = IsokineticAdaptation(; num_warmup = 2000, trajectory = :fixed, mass = ones(d))
+        adapt = IsokineticAdaptation(2000; trajectory = :fixed, mass = ones(d))
         state, params, traces = KineticSamplers.warmup(Xoshiro(30), ℓ, adapt, MCLMC(), zeros(d))
         @test any(traces.main.diverged)
         @test minimum(traces.main.logp) > -1000
@@ -413,33 +413,36 @@ end
     end
 
     @testset "IsokineticAdaptation" begin
-        adapt = IsokineticAdaptation()
+        adapt = IsokineticAdaptation(1000)
         @test adapt.target_accept == 0.9
         @test KineticSamplers.trajectory_rule(adapt, MAMS()) === :fixed
         @test KineticSamplers.trajectory_rule(adapt, MCLMC()) === :autocorrelation
         @test KineticSamplers.mass_adaptation(adapt, MAMS()).num_warmup == 1000
         @test KineticSamplers.mass_adaptation(adapt, MCLMC()).num_warmup == 700
-        fixed = IsokineticAdaptation(; trajectory = :fixed)
+        fixed = IsokineticAdaptation(1000; trajectory = :fixed)
         @test KineticSamplers.trajectory_rule(fixed, MCLMC()) === :fixed
         @test KineticSamplers.mass_adaptation(fixed, MCLMC()).num_warmup == 1000
         diagonal = KineticSamplers.DiagonalMassAdaptation()
-        @test KineticSamplers.mass_adaptation(IsokineticAdaptation(; mass = diagonal), MAMS()) ===
+        @test KineticSamplers.mass_adaptation(IsokineticAdaptation(1000; mass = diagonal), MAMS()) ===
             diagonal
         @test KineticSamplers.trajectory_factor(adapt, MAMS()) == 0.3
         @test KineticSamplers.trajectory_factor(adapt, MCLMC()) == 0.4
-        @test_throws "opening must be nonnegative" IsokineticAdaptation(; opening = -1)
-        @test_throws MethodError IsokineticAdaptation(1000)
-        @test_throws "trajectory must be :autocorrelation, :fixed or nothing" IsokineticAdaptation(;
+        @test_throws "opening must be nonnegative" IsokineticAdaptation(1000; opening = -1)
+        @test_throws "trajectory must be :autocorrelation, :fixed or nothing" IsokineticAdaptation(
+            1000;
             trajectory = :ess
         )
-        @test_throws "target_accept must be in (0, 1)" IsokineticAdaptation(; target_accept = 1)
-        @test_throws "warmup_steps must be finite and at least 1" IsokineticAdaptation(;
+        @test_throws "target_accept must be in (0, 1)" IsokineticAdaptation(1000; target_accept = 1)
+        @test_throws "warmup_steps must be finite and at least 1" IsokineticAdaptation(
+            1000;
             warmup_steps = 0.5
         )
-        @test_throws "window_fraction and final_fraction must be nonnegative" IsokineticAdaptation(;
+        @test_throws "window_fraction and final_fraction must be nonnegative" IsokineticAdaptation(
+            1000;
             window_fraction = 0.6, final_fraction = 0.5
         )
-        @test_throws "a fixed inverse mass must be finite and positive" IsokineticAdaptation(;
+        @test_throws "a fixed inverse mass must be finite and positive" IsokineticAdaptation(
+            1000;
             mass = [1.0, -1.0]
         )
     end
@@ -454,8 +457,8 @@ end
                 KineticSamplers.init(Xoshiro(23), ℓ, adapt, MAMS(), ones(4)), n
             )
         )
-        restarting = IsokineticAdaptation(; num_warmup = 100, mass = la, restart_step_size = true)
-        keeping = IsokineticAdaptation(; num_warmup = 100, mass = la)
+        restarting = IsokineticAdaptation(100; mass = la, restart_step_size = true)
+        keeping = IsokineticAdaptation(100; mass = la)
         @test !keeping.restart_step_size
         restarted, kept = run_for(restarting, freeze), run_for(keeping, freeze)
         @test restarted.step_size.state.t == 0 && kept.step_size.state.t == freeze
@@ -479,7 +482,7 @@ end
     @testset "KineticSamplers.run equals repeated adaptation steps: $(nameof(typeof(alg)))" for alg in
         (MAMS(), MCLMC())
         ℓ = correlated_target(4)
-        adapt = IsokineticAdaptation(; num_warmup = 100)
+        adapt = IsokineticAdaptation(100)
         astate = KineticSamplers.init(Xoshiro(16), ℓ, adapt, alg, ones(4))
         stepped = astate
         rng = Xoshiro(17)
@@ -495,19 +498,20 @@ end
     end
 
     warmup_cases = [
-        ("MAMS, defaults", MAMS(), (;)),
-        ("MAMS, autocorrelation", MAMS(), (; trajectory = :autocorrelation)),
-        ("MAMS, diagonal mass", MAMS(), (; mass = KineticSamplers.DiagonalMassAdaptation())),
-        ("MAMS, McLachlan", MAMS(; integrator = :mclachlan), (;)),
-        ("MAMS, thinned", MAMS(; thin = 3), (; num_warmup = 700)),
-        ("MCLMC, defaults", MCLMC(), (;)),
-        ("MCLMC, fixed", MCLMC(), (; trajectory = :fixed)),
-        ("MAMS, no opening", MAMS(), (; opening = 0)),
+        ("MAMS, defaults", MAMS(), 2000, (;)),
+        ("MAMS, autocorrelation", MAMS(), 2000, (; trajectory = :autocorrelation)),
+        ("MAMS, diagonal mass", MAMS(), 2000, (; mass = KineticSamplers.DiagonalMassAdaptation())),
+        ("MAMS, McLachlan", MAMS(; integrator = :mclachlan), 2000, (;)),
+        ("MAMS, thinned", MAMS(; thin = 3), 700, (;)),
+        ("MCLMC, defaults", MCLMC(), 2000, (;)),
+        ("MCLMC, fixed", MCLMC(), 2000, (; trajectory = :fixed)),
+        ("MAMS, no opening", MAMS(), 2000, (; opening = 0)),
     ]
-    @testset "warmup from a far start, then sampling: $name" for (name, alg, options) in warmup_cases
+    @testset "warmup from a far start, then sampling: $name" for (name, alg, num_warmup, options) in
+        warmup_cases
         ℓ = correlated_target(8)
         Σ = inv(ℓ.precision)
-        adapt = IsokineticAdaptation(; num_warmup = 2000, options...)
+        adapt = IsokineticAdaptation(num_warmup; options...)
         rng = Xoshiro(18)
         state, params, traces = KineticSamplers.warmup(rng, ℓ, adapt, alg, fill(5.0, 8))
         phases = KineticSamplers.trajectory_rule(adapt, alg) === :fixed ? (:main,) :

@@ -1,5 +1,5 @@
 """
-    IsokineticAdaptation(; num_warmup=1000, opening=75, trajectory=nothing,
+    IsokineticAdaptation(num_warmup; opening=75, trajectory=nothing,
                          target_accept=0.9,
                          desired_energy_var=5e-4, warmup_steps=2.0,
                          trajectory_factor=nothing,
@@ -90,8 +90,8 @@ struct IsokineticAdaptation{T, R, M, F}
     end
 end
 
-function IsokineticAdaptation(;
-        num_warmup = 1000, opening = 75, trajectory = nothing, target_accept = 0.9,
+function IsokineticAdaptation(
+        num_warmup::Integer; opening = 75, trajectory = nothing, target_accept = 0.9,
         desired_energy_var = 5.0e-4, warmup_steps = 2.0, trajectory_factor = nothing,
         window_fraction = 0.15, final_fraction = 0.15, mass = nothing,
         step_size_rule = DualAveraging(), restart_step_size = false
@@ -371,7 +371,7 @@ function isokinetic_opening(rng, ℓ, adapt::IsokineticAdaptation, alg, θ, inve
     adapt.opening > 0 || return θ, inverse_mass, (;)
     fixed = mass_adaptation(adapt, alg) isa InverseMass
     mass = fixed ? mass_adaptation(adapt, alg) : DiagonalMassAdaptation()
-    walnuts = WalnutsAdaptation(; num_warmup = adapt.opening, adapt.opening, mass)
+    walnuts = WalnutsAdaptation(adapt.opening; adapt.opening, mass)
     sampler = WALNUTS()
     astate = init(rng, ℓ, walnuts, sampler, θ; inverse_mass)
     astate, trace = run(rng, ℓ, walnuts, sampler, astate, adapt.opening)

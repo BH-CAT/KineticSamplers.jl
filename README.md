@@ -48,7 +48,7 @@ LogDensityProblems.logdensity_and_gradient(ℓ::Gaussian, θ) =
 
 ℓ = Gaussian([0.1, 1.0, 10.0])
 alg = WALNUTS()                                # max_error = 0.5, max_depth = 10, ...
-adapt = WalnutsAdaptation(; num_warmup = 1000)  # target_accept = 0.8, ...
+adapt = WalnutsAdaptation(1000)                 # target_accept = 0.8, ...
 rng = Xoshiro(1)
 
 state, params, _ = KineticSamplers.warmup(rng, ℓ, adapt, alg, ones(3))
@@ -88,8 +88,8 @@ The defaults are the settings that did best on posteriordb posteriors with refer
   that passes and twice that, weights the orbit points accordingly, and so ends fewer orbits
   than walnutpie's reversibility check. `record_failures = true` adds to the trace the start
   of each failed macro step, which `KineticSamplers.replay_failure` repeats.
-- `WalnutsAdaptation(; opening = 75)`: the first 75 adaptation iterations relax the macro
-  steps (no energy tolerance or reversibility check, only a bound `opening_logp_drop` on
+- `WalnutsAdaptation(num_warmup; opening = 75)`: the first 75 adaptation iterations relax the
+  macro steps (no energy tolerance or reversibility check, only a bound `opening_logp_drop` on
   the drop in the joint log density), then the adaptation restarts. This moves chains started
   far from the posterior, where a fixed energy tolerance cannot be met.
 - `step_size_rule = KineticSamplers.DualAveraging()`: the Optimisers.jl rule that adapts the
@@ -109,8 +109,8 @@ The defaults are the settings that did best on posteriordb posteriors with refer
   skip draws that did not move from the start of their orbit, as nutpie does
   (`skip_unmoved = false` uses every draw, as walnutpie does).
 
-walnutpie's sampler is `WALNUTS(; uturn = :endpoint)` with
-`WalnutsAdaptation(; opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
+walnutpie's sampler is `WALNUTS(; uturn = :endpoint)` with `WalnutsAdaptation(num_warmup;
+opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
 mass = KineticSamplers.DiagonalMassAdaptation(; skip_unmoved = false))`.
 
 Under Reactant, pass a `Reactant.ReactantRNG`, convert the parameters and states with

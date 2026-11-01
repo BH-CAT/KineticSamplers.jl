@@ -167,8 +167,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         m = alg isa KineticSamplers.MAMS ? alg.thin : 1
         # Dual averaging amplifies the rounding differences, as in the WALNUTS adaptation.
         rtol = low_rank || alg isa KineticSamplers.MAMS ? 1.0e-4 : 1.0e-8
-        adapt = KineticSamplers.IsokineticAdaptation(;
-            num_warmup = 100,
+        adapt = KineticSamplers.IsokineticAdaptation(
+            100;
             mass = low_rank ?
                 KineticSamplers.LowRankMassAdaptation(10) :
                 KineticSamplers.DiagonalMassAdaptation()
@@ -249,7 +249,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         d = length(θ0)
         alg = WALNUTS()
         # A small target so that min_micro_steps changes during the run.
-        adapt = WalnutsAdaptation(;
+        adapt = WalnutsAdaptation(
+            1000;
             opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
             mass = KineticSamplers.DiagonalMassAdaptation(), max_macro_steps_target = 4.0,
             max_min_micro_steps = cap
@@ -371,7 +372,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         (_, ℓ, θ0, h) = first(targets)
         d = length(θ0)
         alg = WALNUTS(; uturn = :generalized)
-        adapt = WalnutsAdaptation(;
+        adapt = WalnutsAdaptation(
+            1000;
             opening = 0, step_size_rule = rule, mass = KineticSamplers.LowRankMassAdaptation(40)
         )
         astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
@@ -401,7 +403,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             n; record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
             capacity = 8, first_fit = 5, early_every = 3, late_every = 4, vecs_eltype = E
         )
-        adapt = WalnutsAdaptation(;
+        adapt = WalnutsAdaptation(
+            1000;
             opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(), mass
         )
         astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
@@ -436,7 +439,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             n; record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
             capacity = 8, first_fit = 5, early_every = 3, late_every = 4, vecs_eltype = Float32
         )
-        adapt = WalnutsAdaptation(;
+        adapt = WalnutsAdaptation(
+            1000;
             opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
             mass = KineticSamplers.HostMassAdaptation(history)
         )
@@ -485,7 +489,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         (_, ℓ, θ0, h) = first(targets)
         n, d = 30, length(θ0)
         alg = WALNUTS()
-        adapt = WalnutsAdaptation(; opening = 10, mass)
+        adapt = WalnutsAdaptation(1000; opening = 10, mass)
         ostate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, 3 .* θ0; step_size = h)
         expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, ostate, n)
         tune(draws, ostate) = KineticSamplers.run(draws, ℓ, adapt, alg, ostate, n)
@@ -504,7 +508,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         scales = collect(range(0.1, 10.0; length = 10))
         ℓ = EnzymeTarget(gaussian_logp(scales), 10)
         alg = WALNUTS()
-        adapt = WalnutsAdaptation(; opening = 0, mass = KineticSamplers.DiagonalMassAdaptation())
+        adapt = WalnutsAdaptation(1000; opening = 0, mass = KineticSamplers.DiagonalMassAdaptation())
         rng = ReactantRNG(Reactant.to_rarray(UInt64[3, 5]))
         tune(rng, astate) = KineticSamplers.run(rng, ℓ, adapt, alg, astate, 500)
         tune_args = (rng, traced(KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, ones(10))))
