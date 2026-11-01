@@ -1,5 +1,5 @@
 using KineticSamplers: MAMS, MCLMC, IsokineticAdaptation, IsokineticParameters, IsokineticState,
-    FixedTrajectory, AutocorrelationTrajectory
+    FixedTrajectory, AutocorrelationTrajectory, Leapfrog, McLachlan
 using LinearAlgebra: Adjoint, dot, norm
 
 @testset "sampler types" begin
@@ -50,7 +50,7 @@ Base.:*(A::Adjoint{<:Any, <:CountingVecs}, x::AbstractVector) =
 function integrate(alg, ℓ, inv_mass, state, h, n)
     kinetic_change = 0.0
     for _ in 1:n
-        state, k = KineticSamplers.isokinetic_step(alg, ℓ, inv_mass, state, h)
+        state, k = KineticSamplers.isokinetic_step(alg.integrator, ℓ, inv_mass, state, h)
         kinetic_change += k
     end
     return state, kinetic_change
@@ -58,16 +58,19 @@ end
 
 @testset "isokinetic samplers" begin
     @testset "constructors" begin
-        @test MAMS().integrator === :mclachlan && MAMS().thin == 1
-        @test MCLMC().integrator === :mclachlan
-        @test MCLMC(; integrator = :leapfrog).integrator === :leapfrog
+        @test MAMS().integrator === McLachlan() && MAMS().thin == 1
+        @test MCLMC().integrator === McLachlan()
+        @test MCLMC(; integrator = Leapfrog()).integrator === Leapfrog()
+        @test MCLMC(; integrator = Leapfrog()) isa MCLMC{Float64, Leapfrog}
+        @test KineticSamplers.gradients_per_step(MAMS(; integrator = Leapfrog())) == 1
+        @test KineticSamplers.gradients_per_step(MCLMC()) == 2
         @test MCLMC().divergence_threshold == 0.25
         @test_throws "divergence_threshold must be positive" MCLMC(; divergence_threshold = 0)
         @test MCLMC().max_error == 0.25 && MCLMC().max_step_halvings == 3
         @test MCLMC(; divergence_threshold = 0.5).max_error == 0.5
         @test MCLMC(; max_error = 0.1f0).max_error isa Float64
         @test MCLMC(; divergence_threshold = 1) isa MCLMC{Float64}
-        @test MCLMC(:mclachlan, 1, 1, 3) == MCLMC(; divergence_threshold = 1.0, max_error = 1.0)
+        @test MCLMC(McLachlan(), 1, 1, 3) == MCLMC(; divergence_threshold = 1.0, max_error = 1.0)
         @test_throws "max_error must be positive and at most divergence_threshold" MCLMC(;
             max_error = 0.3
         )
@@ -75,7 +78,10 @@ end
             max_error = 0
         )
         @test_throws "max_step_halvings must be nonnegative" MCLMC(; max_step_halvings = -1)
-        @test_throws "integrator must be :mclachlan or :leapfrog" MAMS(; integrator = :yoshida)
+        @test_throws "integrator must be an IsokineticIntegrator, got :leapfrog" MAMS(;
+            integrator = :leapfrog
+        )
+        @test_throws "integrator must be an IsokineticIntegrator" MCLMC(; integrator = :leapfrog)
         @test_throws "thin must be at least 1" MAMS(; thin = 0)
         @test_throws MethodError MAMS(:mclachlan, 1, true, :full)
         @test_throws "step_size must be finite and positive" IsokineticParameters(0.0, 1.0, ones(2))
@@ -120,7 +126,7 @@ end
         ),
     ]
     @testset "integrator is second order and reversible: $integrator, $name" for
-        integrator in (:mclachlan, :leapfrog), (name, ℓ, inv_mass) in targets
+        integrator in (McLachlan(), Leapfrog()), (name, ℓ, inv_mass) in targets
         alg = MCLMC(; integrator)
         start = KineticSamplers.init(Xoshiro(5), ℓ, alg, randn(Xoshiro(4), 8))
         errors = map((0.2, 0.1)) do h
@@ -154,7 +160,7 @@ end
     end
 
     @testset "trajectories pass on the whitened gradient: $integrator" for integrator in
-        (:leapfrog, :mclachlan)
+        (Leapfrog(), McLachlan())
         d = 6
         vecs = CountingVecs(Matrix(qr(randn(Xoshiro(2), d, 2)).Q)[:, 1:2])
         inv_mass = LowRankInverseMass(fill(0.8, d), vecs, [2.0, 0.5])
@@ -184,7 +190,7 @@ end
         end
     end
 
-    @testset "MAMS samples a correlated Gaussian: $integrator" for integrator in (:mclachlan, :leapfrog)
+    @testset "MAMS samples a correlated Gaussian: $integrator" for integrator in (McLachlan(), Leapfrog())
         ℓ = correlated_target(8)
         Σ = inv(ℓ.precision)
         alg = MAMS(; integrator)
@@ -205,7 +211,7 @@ end
     end
 
     @testset "Langevin MAMS samples a correlated Gaussian: $integrator" for integrator in
-        (:mclachlan, :leapfrog)
+        (McLachlan(), Leapfrog())
         ℓ = correlated_target(8)
         Σ = inv(ℓ.precision)
         alg = MAMS(; integrator, refresh = :langevin)
@@ -531,7 +537,7 @@ end
         ("MAMS, defaults", MAMS(), 2000, (;)),
         ("MAMS, autocorrelation", MAMS(), 2000, (; trajectory = AutocorrelationTrajectory())),
         ("MAMS, diagonal mass", MAMS(), 2000, (; mass = KineticSamplers.DiagonalMassAdaptation())),
-        ("MAMS, McLachlan", MAMS(; integrator = :mclachlan), 2000, (;)),
+        ("MAMS, McLachlan", MAMS(; integrator = McLachlan()), 2000, (;)),
         ("MAMS, thinned", MAMS(; thin = 3), 700, (;)),
         ("MCLMC, defaults", MCLMC(), 2000, (;)),
         ("MCLMC, fixed", MCLMC(), 2000, (; trajectory = FixedTrajectory())),

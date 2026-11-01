@@ -12,6 +12,9 @@ AbstractIsokinetic
 WALNUTS
 MAMS
 MCLMC
+IsokineticIntegrator
+Leapfrog
+McLachlan
 ```
 
 ## Running

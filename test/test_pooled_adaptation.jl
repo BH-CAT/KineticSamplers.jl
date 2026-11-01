@@ -410,7 +410,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::Unadjust
             250
         @test KineticSamplers.block_length(
             KineticSamplers.PooledAdaptation(150_000),
-            MCLMC(; integrator = :leapfrog)
+            MCLMC(; integrator = KineticSamplers.Leapfrog())
         ) == 500
         @test KineticSamplers.block_length(KineticSamplers.PooledAdaptation(150_000), MAMS()) == 25
         @test KineticSamplers.block_length(
@@ -744,7 +744,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::Unadjust
         @test KineticSamplers.mode_step_size(400.0, 50, 1.2) ≈ 1.2 * sqrt(50) / 20
         @test KineticSamplers.mode_step_size(-1.0, 50, 1.2) == Inf
         @test KineticSamplers.default_mode_phase(MCLMC()) == 1.2
-        @test KineticSamplers.default_mode_phase(MCLMC(; integrator = :leapfrog)) == 0.2
+        @test KineticSamplers.default_mode_phase(MCLMC(; integrator = KineticSamplers.Leapfrog())) == 0.2
     end
 
     @testset "the curvature cap leaves the warmup before it unchanged" begin

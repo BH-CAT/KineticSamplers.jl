@@ -1,5 +1,35 @@
 """
-    MAMS(; integrator=:mclachlan, thin=1, shared_steps=true, refresh=:full)
+    KineticSamplers.IsokineticIntegrator
+
+The supertype of the integrators of the isokinetic dynamics, [`Leapfrog`](@ref) and
+[`McLachlan`](@ref). An integrator `integrator` defines
+`isokinetic_step(integrator, ℓ, inv_mass, state, step, g)` (see `isokinetic_step`) and
+`integrator_gradients(integrator)`, its gradients per step; for [`MCLMC`](@ref) with a curvature
+cap (see [`PooledAdaptation`](@ref)), also `harmonic_mode_phase(integrator)` (see
+`default_mode_phase`).
+"""
+abstract type IsokineticIntegrator end
+
+"""
+    Leapfrog()
+
+The isokinetic leapfrog: a half step of the velocity, a full step of the position and another
+half step of the velocity, one gradient per step.
+"""
+struct Leapfrog <: IsokineticIntegrator end
+
+"""
+    McLachlan()
+
+McLachlan's minimal-norm second-order scheme for the isokinetic dynamics, two gradients per step.
+"""
+struct McLachlan <: IsokineticIntegrator end
+
+integrator_gradients(::Leapfrog) = 1
+integrator_gradients(::McLachlan) = 2
+
+"""
+    MAMS(; integrator=McLachlan(), thin=1, shared_steps=true, refresh=:full)
 
 The Metropolis-adjusted microcanonical sampler (Robnik, Cohn-Gordon and Seljak 2025). Each
 transition draws a velocity uniformly on the unit sphere, takes `n` steps of isokinetic
@@ -15,8 +45,8 @@ step but the last the velocity is refreshed partially, as `(c₁ u + c₂ z / �
 `L_partial = 1.25 trajectory_length`, the ratio of the paper. The refresh leaves the velocity's
 uniform distribution unchanged, so `ΔE` sums the energy changes of the integrator steps only.
 
-`integrator` is `:mclachlan` (McLachlan's minimal-norm scheme, two gradients per step) or
-`:leapfrog` (one gradient per step). Sample with [`KineticSamplers.init`](@ref),
+`integrator` is a [`KineticSamplers.IsokineticIntegrator`](@ref): [`McLachlan`](@ref) (two
+gradients per step) or [`Leapfrog`](@ref) (one gradient per step). Sample with [`KineticSamplers.init`](@ref),
 [`KineticSamplers.step`](@ref) and [`KineticSamplers.run`](@ref).
 
 Each step's `info` has fields `num_steps`, `num_grads`, `energy_error` (`ΔE` of the
@@ -37,26 +67,30 @@ together, where with separate numbers each pass runs until the longest transitio
 ends. A single chain draws its own numbers either way. With `refresh = :langevin` every
 transition has the same number of steps and `shared_steps` has no effect.
 """
-struct MAMS <: AbstractIsokinetic
-    integrator::Symbol
+struct MAMS{I <: IsokineticIntegrator} <: AbstractIsokinetic
+    integrator::I
     thin::Int
     shared_steps::Bool
     refresh::Symbol
-    function MAMS(; integrator = :mclachlan, thin = 1, shared_steps = true, refresh = :full)
-        check_integrator(integrator)
+    function MAMS{I}(integrator, thin, shared_steps, refresh) where {I}
         thin >= 1 || throw(ArgumentError("thin must be at least 1, got $thin"))
         refresh in (:full, :langevin) || throw(
             ArgumentError("refresh must be :full or :langevin, got $(repr(refresh))")
         )
-        return new(integrator, thin, shared_steps, refresh)
+        return new{I}(integrator, thin, shared_steps, refresh)
     end
+end
+
+function MAMS(; integrator = McLachlan(), thin = 1, shared_steps = true, refresh = :full)
+    check_integrator(integrator)
+    return MAMS{typeof(integrator)}(integrator, thin, shared_steps, refresh)
 end
 
 # The ratio of the partial refresh's length to the trajectory length for Langevin MAMS.
 const LANGEVIN_PARTIAL = 1.25
 
 """
-    MCLMC(; integrator=:mclachlan, divergence_threshold=0.25, max_error=divergence_threshold,
+    MCLMC(; integrator=McLachlan(), divergence_threshold=0.25, max_error=divergence_threshold,
           max_step_halvings=3)
 
 Microcanonical Langevin Monte Carlo (Robnik, De Luca, Silverstein and Seljak 2023) without a
@@ -81,13 +115,12 @@ as taken, which the step-size adaptation uses), `step_halvings` (the `k` of a st
 
 `integrator` is as for [`MAMS`](@ref).
 """
-struct MCLMC{T} <: AbstractIsokinetic
-    integrator::Symbol
+struct MCLMC{T, I <: IsokineticIntegrator} <: AbstractIsokinetic
+    integrator::I
     divergence_threshold::T
     max_error::T
     max_step_halvings::Int
-    function MCLMC{T}(integrator, divergence_threshold, max_error, max_step_halvings) where {T}
-        check_integrator(integrator)
+    function MCLMC{T, I}(integrator, divergence_threshold, max_error, max_step_halvings) where {T, I}
         divergence_threshold > 0 || throw(
             ArgumentError(
                 "divergence_threshold must be positive, got $divergence_threshold"
@@ -102,8 +135,15 @@ struct MCLMC{T} <: AbstractIsokinetic
         max_step_halvings >= 0 || throw(
             ArgumentError("max_step_halvings must be nonnegative, got $max_step_halvings")
         )
-        return new{T}(integrator, divergence_threshold, max_error, max_step_halvings)
+        return new{T, I}(integrator, divergence_threshold, max_error, max_step_halvings)
     end
+end
+
+function MCLMC{T}(integrator, divergence_threshold, max_error, max_step_halvings) where {T}
+    check_integrator(integrator)
+    return MCLMC{T, typeof(integrator)}(
+        integrator, divergence_threshold, max_error, max_step_halvings
+    )
 end
 
 MCLMC(integrator, divergence_threshold, max_error, max_step_halvings) =
@@ -111,24 +151,17 @@ MCLMC(integrator, divergence_threshold, max_error, max_step_halvings) =
     integrator, divergence_threshold, max_error, max_step_halvings
 )
 MCLMC(;
-    integrator = :mclachlan, divergence_threshold = 0.25, max_error = divergence_threshold,
+    integrator = McLachlan(), divergence_threshold = 0.25, max_error = divergence_threshold,
     max_step_halvings = 3,
 ) = MCLMC(integrator, divergence_threshold, max_error, max_step_halvings)
 
 metropolis_adjusted(::MCLMC) = false
 
-function check_integrator(integrator)
-    integrator in (:mclachlan, :leapfrog) || throw(
-        ArgumentError("integrator must be :mclachlan or :leapfrog, got $(repr(integrator))")
-    )
-    return integrator
-end
+check_integrator(integrator) = integrator isa IsokineticIntegrator || throw(
+    ArgumentError("integrator must be an IsokineticIntegrator, got $(repr(integrator))")
+)
 
-gradients_per_step(alg::MAMS) = integrator_gradients(alg.integrator)
-gradients_per_step(alg::MCLMC) = integrator_gradients(alg.integrator)
-
-# Gradients per step of the integrator named `integrator`.
-integrator_gradients(integrator) = integrator === :mclachlan ? 2 : 1
+gradients_per_step(alg::AbstractIsokinetic) = integrator_gradients(alg.integrator)
 
 # The energy error per √d above which a step is redone with half the step size.
 max_energy_error(alg::MCLMC) = alg.max_error
@@ -274,38 +307,39 @@ end
 const MCLACHLAN_B = 0.1931833275037836
 
 """
-    isokinetic_step(alg, ℓ, inv_mass, state::IsokineticState, step)
-    isokinetic_step(alg, ℓ, inv_mass, state::IsokineticState, step, g)
+    isokinetic_step(integrator, ℓ, inv_mass, state::IsokineticState, step)
+    isokinetic_step(integrator, ℓ, inv_mass, state::IsokineticState, step, g)
 
-One step of the integrator `alg.integrator` from `state`. Returns the new state and the change
+One step of `integrator` from `state`. Returns the new state and the change
 in kinetic energy across it, and, given the whitened gradient `g` of `state`, that of the new
 state: a trajectory that passes it on takes one product with the inverse mass fewer per step.
 """
-function isokinetic_step(alg, ℓ, inv_mass, state, step)
+function isokinetic_step(integrator, ℓ, inv_mass, state, step)
     next, kinetic_change, _ = isokinetic_step(
-        alg, ℓ, inv_mass, state, step, whitened(inv_mass, state.grad)
+        integrator, ℓ, inv_mass, state, step, whitened(inv_mass, state.grad)
     )
     return next, kinetic_change
 end
 
-function isokinetic_step(alg, ℓ, inv_mass, state, step, g)
+function isokinetic_step(::McLachlan, ℓ, inv_mass, state, step, g)
     (; θ, u) = state
-    if alg.integrator === :mclachlan
-        u, k1 = isokinetic_velocity(u, g, MCLACHLAN_B * step)
-        θ, _, grad = isokinetic_position(ℓ, inv_mass, θ, u, step / 2)
-        g = whitened(inv_mass, grad)
-        u, k2 = isokinetic_velocity(u, g, (1 - 2 * MCLACHLAN_B) * step)
-        θ, logp, grad = isokinetic_position(ℓ, inv_mass, θ, u, step / 2)
-        g = whitened(inv_mass, grad)
-        u, k3 = isokinetic_velocity(u, g, MCLACHLAN_B * step)
-        return IsokineticState(θ, u, logp, grad), k1 + k2 + k3, g
-    else
-        u, k1 = isokinetic_velocity(u, g, step / 2)
-        θ, logp, grad = isokinetic_position(ℓ, inv_mass, θ, u, step)
-        g = whitened(inv_mass, grad)
-        u, k2 = isokinetic_velocity(u, g, step / 2)
-        return IsokineticState(θ, u, logp, grad), k1 + k2, g
-    end
+    u, k1 = isokinetic_velocity(u, g, MCLACHLAN_B * step)
+    θ, _, grad = isokinetic_position(ℓ, inv_mass, θ, u, step / 2)
+    g = whitened(inv_mass, grad)
+    u, k2 = isokinetic_velocity(u, g, (1 - 2 * MCLACHLAN_B) * step)
+    θ, logp, grad = isokinetic_position(ℓ, inv_mass, θ, u, step / 2)
+    g = whitened(inv_mass, grad)
+    u, k3 = isokinetic_velocity(u, g, MCLACHLAN_B * step)
+    return IsokineticState(θ, u, logp, grad), k1 + k2 + k3, g
+end
+
+function isokinetic_step(::Leapfrog, ℓ, inv_mass, state, step, g)
+    (; θ, u) = state
+    u, k1 = isokinetic_velocity(u, g, step / 2)
+    θ, logp, grad = isokinetic_position(ℓ, inv_mass, θ, u, step)
+    g = whitened(inv_mass, grad)
+    u, k2 = isokinetic_velocity(u, g, step / 2)
+    return IsokineticState(θ, u, logp, grad), k1 + k2, g
 end
 
 """
@@ -341,7 +375,7 @@ advancing(alg::MAMS, m) = m.transitions < alg.thin
 # the start of the next transition, if any.
 function advance_step(rng, ℓ, alg::MAMS, params, m)
     proposal, k, g = isokinetic_step(
-        alg, ℓ, params.inverse_mass, m.proposal, params.step_size, m.g
+        alg.integrator, ℓ, params.inverse_mass, m.proposal, params.step_size, m.g
     )
     kinetic_change = m.kinetic_change + k
     i = m.i + 1
@@ -444,7 +478,7 @@ function start_step(rng, ℓ, alg::MCLMC, params, state, g)
     check_axes(state, inv_mass)
     u = partial_refresh(rng, state.u, h / 2, L)
     start = IsokineticState(state.θ, u, state.logp, state.grad)
-    moved, kinetic_change, g_moved = isokinetic_step(alg, ℓ, inv_mass, start, h, g)
+    moved, kinetic_change, g_moved = isokinetic_step(alg.integrator, ℓ, inv_mass, start, h, g)
     energy_error = kinetic_change - (moved.logp - start.logp)
     taken = (; moved, energy_error, g_moved, step_halvings = traced(0), num_steps = traced(1))
     return (;
@@ -466,7 +500,7 @@ function advance_step(rng, ℓ, alg::MCLMC, params, m)
     restart = m.i == m.num_micro_steps
     num_micro_steps = ifelse(restart, 2 * m.num_micro_steps, m.num_micro_steps)
     moved, k, g_moved = isokinetic_step(
-        alg, ℓ, params.inverse_mass, select_state(restart, start, m.moved),
+        alg.integrator, ℓ, params.inverse_mass, select_state(restart, start, m.moved),
         params.step_size / num_micro_steps, select(restart, g, m.g_moved)
     )
     kinetic_change = ifelse(restart, k, m.kinetic_change + k)

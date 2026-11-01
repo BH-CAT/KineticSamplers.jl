@@ -184,7 +184,9 @@ The largest phase per step of a harmonic mode at which the stationary variance o
 within 1% of the target's (see [Stiff modes in MCLMC](@ref)): 1.2 for McLachlan's integrator and
 0.2 for leapfrog.
 """
-default_mode_phase(alg::MCLMC) = alg.integrator === :mclachlan ? 1.2 : 0.2
+default_mode_phase(alg::MCLMC) = harmonic_mode_phase(alg.integrator)
+harmonic_mode_phase(::McLachlan) = 1.2
+harmonic_mode_phase(::Leapfrog) = 0.2
 
 # The phase per step the curvature cap allows: `adapt.max_mode_phase`, or by default `alg`'s.
 mode_phase(adapt, alg) =

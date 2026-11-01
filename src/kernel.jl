@@ -163,7 +163,7 @@ function integrate(
     g = whitened(inv_mass, state.grad)
     n = traced(0)
     @trace track_numbers = false while n < num_steps
-        state, k, g = isokinetic_step(ISOKINETIC_LEAPFROG, ℓ, inv_mass, state, step, g)
+        state, k, g = isokinetic_step(Leapfrog(), ℓ, inv_mass, state, step, g)
         kinetic_change += k
         n += 1
     end
@@ -171,8 +171,6 @@ function integrate(
     return θ, momentum(inv_mass, u), state.grad, state.logp, unwhitened(inv_mass, u),
         logp + (state.logp - logp_pos) - kinetic_change, copy(state.grad)
 end
-
-const ISOKINETIC_LEAPFROG = (; integrator = :leapfrog)
 
 record_failures(::WALNUTS{T, R}) where {T, R} = R
 
