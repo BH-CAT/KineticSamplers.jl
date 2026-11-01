@@ -51,10 +51,8 @@ alg = WALNUTS()                                # max_error = 0.5, max_depth = 10
 adapt = WalnutsAdaptation(; num_warmup = 1000)  # target_accept = 0.8, ...
 rng = Xoshiro(1)
 
-astate = KineticSamplers.init(rng, ℓ, adapt, alg, ones(3))
-astate, _ = KineticSamplers.run(rng, ℓ, adapt, alg, astate, 1000)
-params = KineticSamplers.parameters(adapt, astate)
-state, trace = KineticSamplers.run(rng, ℓ, alg, params, astate.state, 1000)
+state, params, _ = KineticSamplers.warmup(rng, ℓ, adapt, alg, ones(3))
+state, trace = KineticSamplers.run(rng, ℓ, alg, params, state, 1000)
 ```
 
 `trace.positions` has one column per draw and `trace.logp` the log density at each; the other

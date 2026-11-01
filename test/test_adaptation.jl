@@ -9,7 +9,10 @@
 
     @testset "WalnutsAdaptation" begin
         defaults = WalnutsAdaptation()
-        @test defaults.opening == 75
+        @test defaults.opening == 75 && defaults.num_warmup == 1000
+        @test_throws "num_warmup must be at least 1 and cover the opening (75 iterations), got 50" WalnutsAdaptation(;
+            num_warmup = 50, mass = KineticSamplers.DiagonalMassAdaptation()
+        )
         @test defaults.step_size == KineticSamplers.DualAveraging()
         @test defaults.step_size_update === :transition
         @test defaults.mass == KineticSamplers.LowRankMassAdaptation(925)
@@ -56,6 +59,25 @@
                 mass
             )
         end
+    end
+
+    @testset "KineticSamplers.warmup runs init and all num_warmup iterations" begin
+        target = DiagonalGaussian([0.5, 1.0, 2.0])
+        θ0 = fill(3.0, 3)
+        with_opening = simple(; num_warmup = 120, opening = 20)
+        state, params, trace = KineticSamplers.warmup(
+            Xoshiro(7), target, with_opening, alg, θ0; step_size = 0.3
+        )
+        rng = Xoshiro(7)
+        astate = KineticSamplers.init(rng, target, with_opening, alg, θ0; step_size = 0.3)
+        expected, expected_trace = KineticSamplers.run(rng, target, with_opening, alg, astate, 120)
+        @test state.θ == expected.state.θ
+        expected_params = KineticSamplers.parameters(with_opening, expected)
+        for name in fieldnames(WalnutsParameters)
+            @test getfield(params, name) == getfield(expected_params, name)
+        end
+        @test trace.positions == expected_trace.positions
+        @test size(trace.positions, 2) == 120
     end
 
     @testset "an opening phase moves a chain started far away" begin

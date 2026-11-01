@@ -45,8 +45,8 @@ Base.copy(moments::DiscountedMoments) =
                       divergence_threshold=1000.0,
                       restart_step_size=false)
 
-Adaptation of [`WalnutsParameters`](@ref) over `num_warmup` iterations (the default mass
-adaptation is scheduled for them):
+Adaptation of [`WalnutsParameters`](@ref) over `num_warmup` iterations, the opening included
+(the default mass adaptation is scheduled for the rest):
 
 - the logarithm of the step size by the Optimisers.jl rule `step_size` with gradient
   `target_accept - α`. With `step_size_update = :macro_step`,
@@ -83,10 +83,12 @@ settles early, the shorter average tends to give a smaller step size than needed
 walnutpie's adaptation is `WalnutsAdaptation(; opening = 0, step_size =
 walnutpie_step_size_rule(), mass = DiagonalMassAdaptation(; skip_unmoved = false))`.
 
-Run it with [`KineticSamplers.init`](@ref), [`KineticSamplers.step`](@ref) or
-[`KineticSamplers.run`](@ref), and read the result with [`KineticSamplers.parameters`](@ref).
+Run all `num_warmup` iterations with [`KineticSamplers.warmup`](@ref), or drive them with
+[`KineticSamplers.init`](@ref), [`KineticSamplers.step`](@ref) or [`KineticSamplers.run`](@ref)
+and read the result with [`KineticSamplers.parameters`](@ref).
 """
 struct WalnutsAdaptation{T, R, M}
+    num_warmup::Int
     target_accept::T
     step_size::R
     step_size_update::Symbol
@@ -99,7 +101,7 @@ struct WalnutsAdaptation{T, R, M}
     divergence_threshold::T
     restart_step_size::Bool
     function WalnutsAdaptation{T, R, M}(
-            target_accept, step_size, step_size_update, mass, max_macro_steps_target,
+            num_warmup, target_accept, step_size, step_size_update, mass, max_macro_steps_target,
             adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
             divergence_threshold, restart_step_size
         ) where {T, R, M}
@@ -126,13 +128,19 @@ struct WalnutsAdaptation{T, R, M}
             )
         )
         opening >= 0 || throw(ArgumentError("opening must be nonnegative, got $opening"))
+        num_warmup >= max(opening, 1) || throw(
+            ArgumentError(
+                "num_warmup must be at least 1 and cover the opening ($opening iterations), " *
+                    "got $num_warmup"
+            )
+        )
         isfinite(divergence_threshold) && divergence_threshold > 0 || throw(
             ArgumentError(
                 "divergence_threshold must be finite and positive, got $divergence_threshold"
             )
         )
         return new{T, R, M}(
-            target_accept, step_size, step_size_update, mass, max_macro_steps_target,
+            num_warmup, target_accept, step_size, step_size_update, mass, max_macro_steps_target,
             adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
             divergence_threshold, restart_step_size
         )
@@ -169,7 +177,7 @@ function WalnutsAdaptation(;
         )
     )
     return WalnutsAdaptation{T, typeof(step_size), typeof(mass)}(
-        target_accept, step_size, step_size_update, mass, max_macro_steps_target,
+        num_warmup, target_accept, step_size, step_size_update, mass, max_macro_steps_target,
         adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
         divergence_threshold, restart_step_size
     )
@@ -602,6 +610,24 @@ end
 # Adaptation iterations with macro steps relaxed by `divergence_threshold` (or not, for `nothing`).
 adaptation_advance(rng, ℓ, adapt, alg, divergence_threshold) =
     astate -> adaptation_step(rng, ℓ, adapt, alg, astate, divergence_threshold)
+
+"""
+    KineticSamplers.warmup(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, θ; step_size=1.0,
+                   inverse_mass=nothing)
+
+The `adapt.num_warmup` iterations of `adapt` from `θ`: [`KineticSamplers.init`](@ref) with
+`step_size` and `inverse_mass`, then one [`KineticSamplers.run`](@ref). Returns
+`(state, params, trace)`: the [`WalnutsState`](@ref) reached, the
+[`WalnutsParameters`](@ref) to sample with, and the trace of the run, whose first
+`adapt.opening` iterations are the opening.
+"""
+function warmup(
+        rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, θ; step_size = 1.0, inverse_mass = nothing
+    )
+    astate = init(rng, ℓ, adapt, alg, θ; step_size, inverse_mass)
+    astate, trace = run(rng, ℓ, adapt, alg, astate, adapt.num_warmup)
+    return astate.state, parameters(adapt, astate), trace
+end
 
 """
     KineticSamplers.converged(adapt::WalnutsAdaptation, astates; step_size_tol=0.1, mass_tol=1.0)

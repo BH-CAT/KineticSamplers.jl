@@ -260,7 +260,7 @@ function init(
 end
 
 """
-    KineticSamplers.step(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, astate)
+    KineticSamplers.step(rng, ℓ, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, astate)
 
 One adaptation iteration: a [`KineticSamplers.step`](@ref) of `alg` with the current parameters,
 then an update of the step size, the mass estimate and (while it is tied to the step size) the
@@ -285,7 +285,7 @@ function step(rng, ℓ, adapt::IsokineticAdaptation, alg::Isokinetic, astate::Is
 end
 
 """
-    KineticSamplers.run(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, astate, n)
+    KineticSamplers.run(rng, ℓ, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, astate, n)
 
 `n` adaptation iterations ([`KineticSamplers.step`](@ref)) in one loop, which is one compiled
 program under Reactant. Returns `(astate′, trace)` as for the sampler's
@@ -322,7 +322,7 @@ trajectory_length(astate::IsokineticAdaptationState, h) = ifelse(
 )
 
 """
-    KineticSamplers.warmup(rng, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, ℓ, θ;
+    KineticSamplers.warmup(rng, ℓ, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, θ;
                    step_size=nothing, inverse_mass=nothing)
 
 All phases of `adapt` from `θ` (see [`IsokineticAdaptation`](@ref)), each a
