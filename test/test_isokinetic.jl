@@ -431,6 +431,8 @@ end
         fixed = IsokineticAdaptation(1000; trajectory = :fixed)
         @test KineticSamplers.trajectory_rule(fixed, MCLMC()) === :fixed
         @test KineticSamplers.mass_adaptation(fixed, MCLMC()).num_warmup == 925
+        @test KineticSamplers.mass_adaptation(adapt, MCLMC()) == scheduled_low_rank(647)
+        @test adapt.mass == KineticSamplers.LowRankMassAdaptation()
         @test KineticSamplers.phase_lengths(IsokineticAdaptation(76; trajectory = :fixed), MAMS()) ==
             (1, 0, 0)
         @test_throws "num_warmup = 75 leaves no main-phase iterations after the opening" IsokineticAdaptation(
@@ -466,16 +468,15 @@ end
 
     @testset "MAMS dual averaging restarts once the estimate stops changing" begin
         ℓ = correlated_target(4)
-        la = KineticSamplers.LowRankMassAdaptation(100)
-        freeze = la.final_start
+        restarting = IsokineticAdaptation(100; restart_step_size = true)
+        keeping = IsokineticAdaptation(100)
+        freeze = KineticSamplers.mass_adaptation(restarting, MAMS()).final_start
         run_for(adapt, n) = first(
             KineticSamplers.run(
                 Xoshiro(22), ℓ, adapt, MAMS(),
                 KineticSamplers.init(Xoshiro(23), ℓ, adapt, MAMS(), ones(4)), n
             )
         )
-        restarting = IsokineticAdaptation(100; mass = la, restart_step_size = true)
-        keeping = IsokineticAdaptation(100; mass = la)
         @test !keeping.restart_step_size
         restarted, kept = run_for(restarting, freeze), run_for(keeping, freeze)
         @test restarted.step_size.state.t == 0 && kept.step_size.state.t == freeze

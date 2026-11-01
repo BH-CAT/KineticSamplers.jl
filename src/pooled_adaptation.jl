@@ -72,8 +72,8 @@ so a record's draws are kept or dropped together. A fit uses evenly spaced recor
 `max_fit_draws ÷ K`, by the estimate of `mass` (its `stiff` directions included, which
 without `hvp` take the Hessian-vector product of the target; see
 [`KineticSamplers.warmup`](@ref)), and its inverse mass has the same number of columns at every
-fit. The schedule settings of `mass` are not used, and `mass.num_warmup` must equal
-`num_warmup`, which `mass.stiff.from` refers to.
+fit. The schedule settings of `mass` are not used; its schedule is set for `num_warmup`, which
+`mass.stiff.from` refers to.
 
 The trajectory length is `trajectory_steps` times the step size for MAMS, and `√d` for MCLMC
 during adaptation. For MAMS and MCLMC, `window_iterations` windows of `window` gradients per
@@ -150,14 +150,10 @@ function PooledAdaptation(
         throw(ArgumentError("block must be at least 1 or nothing, got $block"))
     all(f -> 0 < f < 1, refits) && issorted(refits) ||
         throw(ArgumentError("refits must be increasing fractions in (0, 1), got $refits"))
-    mass = something(mass, HistoryMassAdaptation(num_warmup; max_rank = 100, max_wide = 80))
+    mass = something(mass, HistoryMassAdaptation(; max_rank = 100, max_wide = 80))
     mass isa HistoryMassAdaptation ||
         throw(ArgumentError("mass must be a HistoryMassAdaptation, got $mass"))
-    mass.num_warmup == num_warmup || throw(
-        ArgumentError(
-            "mass.num_warmup must equal num_warmup = $num_warmup, got $(mass.num_warmup)"
-        )
-    )
+    mass = scheduled_mass(mass, num_warmup)
     isnothing(step_size_rule) || step_size_rule isa EnergyNewton || check_step_size_rule(step_size_rule)
     isnothing(target_accept) || 0 < target_accept < 1 || throw(
         ArgumentError("target_accept must be in (0, 1) or nothing, got $target_accept")

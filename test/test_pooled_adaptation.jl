@@ -6,7 +6,7 @@ using OffsetArrays: OffsetArray
 
 @testset "pooled adaptation" begin
     @testset "the store keeps or drops a record's chains together: K = $K" for K in (1, 4)
-        ha = KineticSamplers.HistoryMassAdaptation(
+        ha = scheduled_history(
             10_000; min_draws = 12, max_fit_draws = 24, capacity = 32
         )
         n = 300
@@ -212,11 +212,7 @@ using OffsetArrays: OffsetArray
             (MCLMC(), 10, 40.0), (MAMS(), 1, 20.0),
         ]
         for record_length in (nothing, length)
-            mass =
-                KineticSamplers.HistoryMassAdaptation(
-                4000; max_rank = 100, max_wide = 80,
-                min_draws = 4
-            )
+            mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
             adapt = KineticSamplers.PooledAdaptation(
                 4000; block, record_length, mass, window = 0, curvature_cap = false
             )
@@ -674,7 +670,7 @@ using OffsetArrays: OffsetArray
         given = KineticSamplers.StiffDirections(explicit; settings...)
         @test KineticSamplers.stiff_with_products(given, target) === given
         function stiff_warmup(stiff, ℓ)
-            mass = KineticSamplers.HistoryMassAdaptation(6000; max_rank = 100, max_wide = 80, stiff)
+            mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, stiff)
             adapt = KineticSamplers.PooledAdaptation(6000; block = 10, mass, window = 0)
             return KineticSamplers.warmup(
                 rngs(), ℓ, adapt, MCLMC(), start;
@@ -834,9 +830,11 @@ using OffsetArrays: OffsetArray
         @test_throws "refits must be increasing fractions" KineticSamplers.PooledAdaptation(
             100; refits = (0.5, 0.2)
         )
-        @test_throws "mass.num_warmup must equal num_warmup = 100" KineticSamplers.PooledAdaptation(
-            100; mass = KineticSamplers.HistoryMassAdaptation(50)
-        )
+        @test KineticSamplers.PooledAdaptation(100).mass ==
+            scheduled_history(100; max_rank = 100, max_wide = 80)
+        @test KineticSamplers.PooledAdaptation(
+            100; mass = KineticSamplers.HistoryMassAdaptation(; first_fit = 7)
+        ).mass == scheduled_history(100; first_fit = 7)
         @test_throws "burn_in_factor must be at least 1" KineticSamplers.PooledAdaptation(
             100; burn_in_factor = 0.5
         )
@@ -857,7 +855,7 @@ using OffsetArrays: OffsetArray
         )
         @test_throws "fewer than one per chain for 13 chains" KineticSamplers.init(
             KineticSamplers.PooledAdaptation(
-                100; mass = KineticSamplers.HistoryMassAdaptation(100; max_fit_draws = 12)
+                100; mass = KineticSamplers.HistoryMassAdaptation(; max_fit_draws = 12)
             ),
             MCLMC(), zeros(3, 13)
         )

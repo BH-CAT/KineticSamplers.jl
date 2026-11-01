@@ -39,14 +39,15 @@ Base.copy(moments::DiscountedMoments) =
     WalnutsAdaptation(num_warmup; opening=75, target_accept=0.8,
                       step_size_rule=DualAveraging(),
                       step_size_update=default_step_size_update(step_size_rule),
-                      mass=LowRankMassAdaptation(num_warmup - opening),
+                      mass=LowRankMassAdaptation(),
                       max_macro_steps_target=15.0, adapt_min_micro_steps=true,
                       min_micro_steps=1, max_min_micro_steps=typemax(Int),
                       opening_logp_drop=1000.0,
                       restart_step_size=false)
 
-Adaptation of [`WalnutsParameters`](@ref) over `num_warmup` iterations, the opening included
-(the default mass adaptation is scheduled for the rest):
+Adaptation of [`WalnutsParameters`](@ref) over `num_warmup` iterations, the opening included;
+a [`LowRankMassAdaptation`](@ref) or [`HistoryMassAdaptation`](@ref) `mass` is scheduled for the
+`num_warmup - opening` iterations after it:
 
 - the logarithm of the step size by the Optimisers.jl rule `step_size_rule` with gradient
   `target_accept - α`. With `step_size_update = :macro_step`,
@@ -139,6 +140,7 @@ struct WalnutsAdaptation{T, R, M}
                 "opening_logp_drop must be finite and positive, got $opening_logp_drop"
             )
         )
+        mass = scheduled_mass(mass, num_warmup - opening)
         return new{T, R, M}(
             num_warmup, target_accept, step_size_rule, step_size_update, mass, max_macro_steps_target,
             adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
@@ -167,7 +169,7 @@ default_step_size_update(::DualAveraging) = :transition
 function WalnutsAdaptation(
         num_warmup::Integer; opening = 75, target_accept = 0.8, step_size_rule = DualAveraging(),
         step_size_update = default_step_size_update(step_size_rule),
-        mass = LowRankMassAdaptation(num_warmup - opening), max_macro_steps_target = 15.0,
+        mass = LowRankMassAdaptation(), max_macro_steps_target = 15.0,
         adapt_min_micro_steps = true, min_micro_steps = 1, max_min_micro_steps = typemax(Int),
         opening_logp_drop = 1000.0, restart_step_size = false
     )
@@ -346,6 +348,32 @@ function check_mass(mass)
     mass isa InverseMass && check_inverse_mass(mass)
     return mass
 end
+
+"""
+    scheduled_mass(mass, num_warmup)
+
+`mass` with its schedule set for `num_warmup` warmup iterations; a mass without a schedule (a
+fixed inverse mass or a [`DiagonalMassAdaptation`](@ref)) as is.
+"""
+scheduled_mass(mass, num_warmup) = mass
+
+check_schedule_length(mass, num_warmup) = num_warmup >= 1 || throw(
+    ArgumentError(
+        "the adaptation leaves $num_warmup warmup iterations for its " *
+            "$(nameof(typeof(mass))), which needs at least 1"
+    )
+)
+
+check_scheduled(mass) = mass.num_warmup >= 1 || throw(
+    ArgumentError(
+        "this $(nameof(typeof(mass))) has no schedule; pass it as the mass of a " *
+            "WalnutsAdaptation, IsokineticAdaptation or PooledAdaptation, which sets it"
+    )
+)
+
+# `x` with the fields named in `changes` replaced.
+with_fields(x::T, changes::NamedTuple) where {T} =
+    T(map(name -> get(changes, name, getfield(x, name)), fieldnames(T))...)
 
 """
 The inverse mass an adaptation with `mass` starts from: `mass` if it is fixed (then

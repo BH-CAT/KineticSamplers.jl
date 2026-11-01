@@ -23,6 +23,9 @@ struct HostMassState{L}
     inverse_mass::L
 end
 
+scheduled_mass(hm::HostMassAdaptation, num_warmup) =
+    HostMassAdaptation(scheduled_mass(hm.history, num_warmup))
+
 fresh_mass(hm::HostMassAdaptation, θ, inverse_mass) =
     HostMassState(initial_low_rank(hm.history, inverse_mass, θ))
 

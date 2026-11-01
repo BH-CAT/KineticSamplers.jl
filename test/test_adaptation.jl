@@ -17,9 +17,9 @@
         )
         @test defaults.step_size_rule == KineticSamplers.DualAveraging()
         @test defaults.step_size_update === :transition
-        @test defaults.mass == KineticSamplers.LowRankMassAdaptation(925)
+        @test defaults.mass == scheduled_low_rank(925)
         @test WalnutsAdaptation(500).mass ==
-            KineticSamplers.LowRankMassAdaptation(425)
+            scheduled_low_rank(425)
         @test defaults.max_macro_steps_target == 15.0
         @test defaults.target_accept == 0.8
         @test defaults.adapt_min_micro_steps && defaults.min_micro_steps == 1
@@ -262,16 +262,21 @@
 
     @testset "low-rank mass adaptation" begin
         @testset "LowRankMassAdaptation" begin
-            la = KineticSamplers.LowRankMassAdaptation(1000)
+            la = scheduled_low_rank(1000)
             @test (la.early_end, la.final_start) == (300, 850)
-            @test_throws "num_warmup must be at least 1" KineticSamplers.LowRankMassAdaptation(0)
-            @test_throws "eigval_cutoff must be greater than 1" KineticSamplers.LowRankMassAdaptation(
-                100; eigval_cutoff = 1.0
+            @test_throws "the adaptation leaves 0 warmup iterations for its LowRankMassAdaptation, which needs at least 1" scheduled_low_rank(0)
+            @test_throws "the adaptation leaves 0 warmup iterations for its LowRankMassAdaptation" WalnutsAdaptation(75)
+            @test_throws "this LowRankMassAdaptation has no schedule" KineticSamplers.fresh_mass(
+                KineticSamplers.LowRankMassAdaptation(), zeros(2), ones(2)
+            )
+            @test_throws MethodError KineticSamplers.LowRankMassAdaptation(1000)
+            @test_throws "eigval_cutoff must be greater than 1" KineticSamplers.LowRankMassAdaptation(;
+                eigval_cutoff = 1.0
             )
         end
 
         @testset "windows follow nutpie's schedule: $n" for n in (50, 400, 1000, 3000)
-            la = KineticSamplers.LowRankMassAdaptation(n)
+            la = scheduled_low_rank(n)
             expected = nutpie_window_counts(n)
             count, split, window = 0, 0, la.first_window
             counts = map(0:(n - 1)) do draw
@@ -284,7 +289,7 @@
         end
 
         @testset "caps bound the windows and the rank" begin
-            la = KineticSamplers.LowRankMassAdaptation(3000; max_window = 150, max_rank = 20)
+            la = scheduled_low_rank(3000; max_window = 150, max_rank = 20)
             @test la.capacity <= 2 * 150 + 1
             count, split, window = 0, 0, la.first_window
             for draw in 0:2999
@@ -296,9 +301,9 @@
             ms = KineticSamplers.fresh_mass(la, zeros(1000), ones(1000))
             @test size(ms.inverse_mass.vecs) == (1000, 20)
             @test size(ms.draws) == (1000, la.capacity)
-            @test KineticSamplers.LowRankMassAdaptation(3000).capacity == 1270
-            @test_throws "max_rank must be at least 1 or nothing" KineticSamplers.LowRankMassAdaptation(
-                100; max_rank = 0
+            @test scheduled_low_rank(3000).capacity == 1270
+            @test_throws "max_rank must be at least 1 or nothing" KineticSamplers.LowRankMassAdaptation(;
+                max_rank = 0
             )
         end
 
@@ -310,7 +315,7 @@
             ("span of the draws, max_rank = 3", 60, 12, (; max_window = 8, max_rank = 3)),
         ]
         @testset "estimate matches nutpie's: $name" for (name, d, n, caps) in estimate_cases
-            la = KineticSamplers.LowRankMassAdaptation(100; caps...)
+            la = scheduled_low_rank(100; caps...)
             @test KineticSamplers.full_space(la, d) == (d <= 2 * la.capacity)
             rng = Xoshiro(d + n)
             mixing = randn(rng, d, d)
@@ -342,7 +347,7 @@
             # cutoff.
             d, n = 2 * KineticSamplers.FIT_BLOCK_ROWS + 100, 12
             la =
-                KineticSamplers.LowRankMassAdaptation(
+                scheduled_low_rank(
                 100; max_window = 8, max_rank = 6,
                 gamma = 1.0
             )
@@ -422,7 +427,7 @@
             draws = s .* (z .+ U * ((sqrt(10.0) - 1) .* (U' * z)))
             y = draws ./ s
             grads = -(y .+ U * ((1 / 10 - 1) .* (U' * y))) ./ s
-            la = KineticSamplers.LowRankMassAdaptation(200; max_window = 50)
+            la = scheduled_low_rank(200; max_window = 50)
             draw_buffer, grad_buffer = zeros(d, la.capacity), zeros(d, la.capacity)
             draw_buffer[:, 1:n], grad_buffer[:, 1:n] = draws, grads
             previous = KineticSamplers.initial_low_rank(la, ones(d), zeros(d))
@@ -439,7 +444,7 @@
             z = randn(rng, d, n)
             draws = z .+ U * (9 .* (U' * z))
             grads = -(draws .+ U * ((1 / 100 - 1) .* (U' * draws)))
-            la = KineticSamplers.LowRankMassAdaptation(200; max_window = 60)
+            la = scheduled_low_rank(200; max_window = 60)
             estimate(T) = first(
                 KineticSamplers.estimate_low_rank(
                     la, T.(hcat(draws, zeros(d, la.capacity - n))),
@@ -466,16 +471,13 @@
                 iterations = 0
             )
             @test_throws "from must be in [0, 1)" KineticSamplers.StiffDirections(hvp; from = 1)
-            @test_throws "stiff must be nothing or a StiffDirections" KineticSamplers.LowRankMassAdaptation(
-                100; stiff = hvp
+            @test_throws "stiff must be nothing or a StiffDirections" KineticSamplers.LowRankMassAdaptation(;
+                stiff = hvp
             )
-            la = KineticSamplers.LowRankMassAdaptation(100; max_rank = 5, stiff)
+            la = scheduled_low_rank(100; max_rank = 5, stiff)
             @test KineticSamplers.low_rank_dimension(la, 1000) == 5 + 8
             @test isnothing(KineticSamplers.StiffDirections().hvp)
-            for mass in (
-                    KineticSamplers.LowRankMassAdaptation,
-                    KineticSamplers.HistoryMassAdaptation,
-                )
+            for mass in (scheduled_low_rank, scheduled_history)
                 @test_throws "the KineticSamplers.Target of a pooled warmup only" KineticSamplers.fresh_mass(
                     mass(100; stiff = KineticSamplers.StiffDirections()), zeros(3), ones(3)
                 )
@@ -551,7 +553,7 @@
                 λ
             end
             estimate(stiff, draw) = begin
-                la = KineticSamplers.LowRankMassAdaptation(200; max_window = n, stiff)
+                la = scheduled_low_rank(200; max_window = n, stiff)
                 draw_buffer, grad_buffer = zeros(d, la.capacity), zeros(d, la.capacity)
                 draw_buffer[:, 1:n], grad_buffer[:, 1:n] = draws, grads
                 KineticSamplers.estimate_low_rank(
@@ -586,11 +588,7 @@
             stiff = KineticSamplers.StiffDirections((x, v) -> precision(target, v))
             adapted = map((nothing, stiff)) do stiff
                 n = 200
-                mass =
-                    KineticSamplers.LowRankMassAdaptation(
-                    n; update_every = 10, max_window = 20,
-                    stiff
-                )
+                mass = KineticSamplers.LowRankMassAdaptation(; update_every = 10, max_window = 20, stiff)
                 adapt = WalnutsAdaptation(n; opening = 0, mass)
                 astate, _ = KineticSamplers.run(
                     Xoshiro(12), target, adapt, WALNUTS(),
@@ -606,7 +604,7 @@
 
         @testset "a coordinate that does not vary keeps the previous estimate" begin
             d, n = 4, 6
-            la = KineticSamplers.LowRankMassAdaptation(100)
+            la = scheduled_low_rank(100)
             draws, grads = zeros(d, la.capacity), zeros(d, la.capacity)
             draws[:, 1:n] = randn(Xoshiro(1), d, n)
             grads[:, 1:n] = randn(Xoshiro(2), d, n)
@@ -624,7 +622,7 @@
             rng = Xoshiro(9)
             draws, grads = randn(rng, d, n), randn(rng, d, n)
             for update_every in (1, 7, nothing), record_every in (1, 3)
-                la = KineticSamplers.LowRankMassAdaptation(n; update_every, record_every)
+                la = scheduled_low_rank(n; update_every, record_every)
                 ms = KineticSamplers.fresh_mass(la, zeros(d), ones(d))
                 count, split, window, last = 0, 0, la.first_window, 0
                 for draw in 0:(n - 1)
@@ -646,7 +644,7 @@
         @testset "kept draws are the windows' draws, skip_unmoved = $skip" for skip in
             (true, false)
             d, n = 4, 120
-            la = KineticSamplers.LowRankMassAdaptation(n; skip_unmoved = skip)
+            la = scheduled_low_rank(n; skip_unmoved = skip)
             rng = Xoshiro(7)
             draws, grads = randn(rng, d, n), randn(rng, d, n)
             moved = rand(rng, n) .< 0.7
@@ -667,11 +665,11 @@
 
         @testset "record_every keeps every k-th draw" begin
             d, n, k = 2, 600, 3
-            every = KineticSamplers.LowRankMassAdaptation(n; record_every = k, skip_unmoved = false)
-            @test_throws "record_every must be at least 1" KineticSamplers.LowRankMassAdaptation(
-                n; record_every = 0
+            every = scheduled_low_rank(n; record_every = k, skip_unmoved = false)
+            @test_throws "record_every must be at least 1" KineticSamplers.LowRankMassAdaptation(;
+                record_every = 0
             )
-            @test every.capacity < KineticSamplers.LowRankMassAdaptation(n).capacity
+            @test every.capacity < scheduled_low_rank(n).capacity
             ms = KineticSamplers.fresh_mass(every, zeros(d), ones(d))
             for draw in 0:(n - 1)
                 # The first coordinate records the draw number.
@@ -695,7 +693,7 @@
             n = 1000
             low_rank = simple(;
                 step_size_rule = KineticSamplers.DualAveraging(),
-                mass = KineticSamplers.LowRankMassAdaptation(n)
+                mass = KineticSamplers.LowRankMassAdaptation()
             )
             astate, _ = KineticSamplers.run(
                 Xoshiro(13), target, low_rank, alg,
@@ -716,12 +714,13 @@
 
         @testset "dual averaging restarts once the estimate stops changing" begin
             target = DiagonalGaussian([0.5, 1.0, 2.0])
-            la = KineticSamplers.LowRankMassAdaptation(100)
-            freeze = la.final_start
-            restarting = simple(;
+            la = KineticSamplers.LowRankMassAdaptation()
+            restarting = simple(
+                100;
                 step_size_rule = KineticSamplers.DualAveraging(), mass = la, restart_step_size = true
             )
-            keeping = simple(; step_size_rule = KineticSamplers.DualAveraging(), mass = la)
+            keeping = simple(100; step_size_rule = KineticSamplers.DualAveraging(), mass = la)
+            freeze = restarting.mass.final_start
             @test !keeping.restart_step_size
             run_for(adapt, n) = first(
                 KineticSamplers.run(
@@ -741,50 +740,54 @@
 
     @testset "HistoryMassAdaptation" begin
         @testset "construction and schedule" begin
-            ha = KineticSamplers.HistoryMassAdaptation(3000)
+            ha = scheduled_history(3000)
             @test ha.capacity == 512
             @test ha.early_end == 900 && ha.last_fit == 2550
             comrade = sort!(unique(vcat(collect(100:10:900), collect(900:80:2550))))
             @test findall(done -> KineticSamplers.fit_due(ha, done), 1:3000) == comrade
             @test KineticSamplers.mass_freeze_iteration(ha) == 2499
             # The late fits start at round(early_fraction num_warmup) even before first_fit.
-            @test KineticSamplers.mass_freeze_iteration(KineticSamplers.HistoryMassAdaptation(50)) == 14
-            @test isnothing(KineticSamplers.mass_freeze_iteration(KineticSamplers.HistoryMassAdaptation(1)))
+            @test KineticSamplers.mass_freeze_iteration(scheduled_history(50)) == 14
+            @test isnothing(KineticSamplers.mass_freeze_iteration(scheduled_history(1)))
             @test KineticSamplers.low_rank_dimension(ha, 10_000) == 384
             @test KineticSamplers.low_rank_dimension(
-                KineticSamplers.HistoryMassAdaptation(
+                scheduled_history(
                     3000; max_rank = 100,
                     stiff = KineticSamplers.StiffDirections((x, v) -> v)
                 ), 10_000
             ) == 108
-            @test_throws "discard must be in [0, 1)" KineticSamplers.HistoryMassAdaptation(
-                100;
+            @test_throws "discard must be in [0, 1)" KineticSamplers.HistoryMassAdaptation(;
                 discard = 1
             )
-            @test_throws "min_draws must be at least 4" KineticSamplers.HistoryMassAdaptation(
-                100; min_draws = 3
+            @test_throws "min_draws must be at least 4" KineticSamplers.HistoryMassAdaptation(;
+                min_draws = 3
             )
-            @test_throws "max_fit_draws must be at least min_draws" KineticSamplers.HistoryMassAdaptation(
-                100; max_fit_draws = 10
+            @test_throws "max_fit_draws must be at least min_draws" KineticSamplers.HistoryMassAdaptation(;
+                max_fit_draws = 10
             )
-            @test_throws "capacity must be at least max_fit_draws" KineticSamplers.HistoryMassAdaptation(
-                100; capacity = 100
+            @test_throws "capacity must be at least max_fit_draws" KineticSamplers.HistoryMassAdaptation(;
+                capacity = 100
             )
-            @test_throws "max_wide must be nonnegative or nothing" KineticSamplers.HistoryMassAdaptation(
-                100; max_wide = -1
+            @test_throws "max_wide must be nonnegative or nothing" KineticSamplers.HistoryMassAdaptation(;
+                max_wide = -1
             )
-            @test_throws "late_every must be at least 1" KineticSamplers.HistoryMassAdaptation(
-                100; late_every = 0
+            @test_throws "late_every must be at least 1" KineticSamplers.HistoryMassAdaptation(;
+                late_every = 0
             )
             @test_throws "mass must be a DiagonalMassAdaptation" WalnutsAdaptation(
                 1000;
                 mass = :history
             )
-            @test WalnutsAdaptation(1000; mass = ha).mass === ha
-            @test_throws "vecs_eltype must be nothing or a floating-point type" KineticSamplers.HistoryMassAdaptation(
-                100; vecs_eltype = Int
+            @test WalnutsAdaptation(1000; mass = KineticSamplers.HistoryMassAdaptation()).mass ==
+                scheduled_history(925)
+            @test_throws "this HistoryMassAdaptation has no schedule" KineticSamplers.fresh_mass(
+                KineticSamplers.HistoryMassAdaptation(), zeros(2), ones(2)
             )
-            narrow = KineticSamplers.HistoryMassAdaptation(100; max_rank = 2, vecs_eltype = Float32)
+            @test_throws MethodError KineticSamplers.HistoryMassAdaptation(1000)
+            @test_throws "vecs_eltype must be nothing or a floating-point type" KineticSamplers.HistoryMassAdaptation(;
+                vecs_eltype = Int
+            )
+            narrow = scheduled_history(100; max_rank = 2, vecs_eltype = Float32)
             given =
                 KineticSamplers.LowRankInverseMass(ones(3), [1.0 0.0 0.0; 0.0 1.0 0.0]', [2.0, 0.5])
             started = KineticSamplers.initial_low_rank(narrow, given, zeros(3))
@@ -796,7 +799,7 @@
         @testset "the store follows Comrade's, skip_unmoved = $skip" for skip in (true, false)
             d, n = 2, 1500
             settings = (; discard = 0.5, min_draws = 12, capacity = 40)
-            ha = KineticSamplers.HistoryMassAdaptation(
+            ha = scheduled_history(
                 n; settings..., max_fit_draws = 20, record_every = 3, skip_unmoved = skip
             )
             moved = rand(Xoshiro(3), n) .< 0.7
@@ -826,15 +829,14 @@
             opening in (0, 3)
             d, n = 3, 60
             target = DiagonalGaussian([0.5, 1.0, 2.0])
-            history = KineticSamplers.HistoryMassAdaptation(
-                n - opening; record_every = 1, skip_unmoved = false, min_draws = 4,
+            history = KineticSamplers.HistoryMassAdaptation(;
+                record_every = 1, skip_unmoved = false, min_draws = 4,
                 max_fit_draws = 6, capacity = 8, first_fit = 5, early_every = 3, late_every = 4,
                 vecs_eltype = Float32
             )
-            on_device = simple(; opening, mass = history, restart_step_size = true)
-            hosted =
-                simple(;
-                opening, mass = KineticSamplers.HostMassAdaptation(history),
+            on_device = simple(n; opening, mass = history, restart_step_size = true)
+            hosted = simple(
+                n; opening, mass = KineticSamplers.HostMassAdaptation(history),
                 restart_step_size = true
             )
             expected, expected_trace = KineticSamplers.run(
@@ -843,7 +845,7 @@
             )
             astate = KineticSamplers.init(Xoshiro(0), target, hosted, alg, ones(d))
             store = KineticSamplers.HostMassStore(hosted, astate)
-            fits = findall(done -> KineticSamplers.fit_due(history, done), 1:(n - opening))
+            fits = findall(done -> KineticSamplers.fit_due(hosted.mass.history, done), 1:(n - opening))
             ends = unique([0; opening; opening .+ fits; n])
             rng = Xoshiro(3)
             positions = zeros(d, 0)
@@ -867,8 +869,8 @@
         @testset "the host store checks each run" begin
             d = 3
             target = DiagonalGaussian([0.5, 1.0, 2.0])
-            history = KineticSamplers.HistoryMassAdaptation(40; first_fit = 5, early_every = 3)
-            hosted = simple(; mass = KineticSamplers.HostMassAdaptation(history))
+            history = KineticSamplers.HistoryMassAdaptation(; first_fit = 5, early_every = 3)
+            hosted = simple(40; mass = KineticSamplers.HostMassAdaptation(history))
             astate = KineticSamplers.init(Xoshiro(0), target, hosted, alg, ones(d))
             store = KineticSamplers.HostMassStore(hosted, astate)
             astate, trace = KineticSamplers.run(Xoshiro(1), target, hosted, alg, astate, 7)
@@ -890,7 +892,7 @@
 
         @testset "each fit uses the stored draws thinned evenly" begin
             d, n = 3, 400
-            ha = KineticSamplers.HistoryMassAdaptation(
+            ha = scheduled_history(
                 n; max_fit_draws = 25, record_every = 1, skip_unmoved = false, first_fit = 60,
                 early_every = 20, late_every = 50
             )
@@ -927,7 +929,7 @@
             scale = [10.0, 5.0, 3.0, 1.0, 0.1]
             draws = scale .* randn(rng, d, n)
             grads = -draws ./ scale .^ 2
-            la = KineticSamplers.LowRankMassAdaptation(100; max_wide = 1)
+            la = scheduled_low_rank(100; max_wide = 1)
             estimate, _ = KineticSamplers.fit_low_rank(
                 la, draws, grads, collect(1:n), n,
                 KineticSamplers.initial_low_rank(la, ones(d), zeros(d)), 0
@@ -946,7 +948,7 @@
             n = 1000
             history = simple(;
                 step_size_rule = KineticSamplers.DualAveraging(),
-                mass = KineticSamplers.HistoryMassAdaptation(n; vecs_eltype = E),
+                mass = KineticSamplers.HistoryMassAdaptation(; vecs_eltype = E),
                 restart_step_size = true
             )
             astate, _ = KineticSamplers.run(

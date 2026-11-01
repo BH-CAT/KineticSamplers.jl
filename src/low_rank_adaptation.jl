@@ -1,11 +1,13 @@
 """
-    LowRankMassAdaptation(num_warmup; gamma=1e-5, eigval_cutoff=2.0, early_fraction=0.3,
+    LowRankMassAdaptation(; gamma=1e-5, eigval_cutoff=2.0, early_fraction=0.3,
                           final_fraction=0.15, early_switch=10, first_window=80,
                           window_growth=1.5, max_window=nothing, update_every=1,
                           max_rank=nothing, max_wide=nothing, skip_unmoved=true,
                           record_every=1, stiff=nothing, vecs_eltype=nothing)
 
-Adaptation of a [`LowRankInverseMass`](@ref) over `num_warmup` iterations, as in nutpie:
+Adaptation of a [`LowRankInverseMass`](@ref) over the `num_warmup` iterations that the adaptation
+holding it gives it (see [`WalnutsAdaptation`](@ref), [`IsokineticAdaptation`](@ref) and
+[`PooledAdaptation`](@ref)), as in nutpie:
 
 - the draws and their gradients are kept in a foreground and a background window; when the
   background window holds enough draws, the foreground draws are dropped and the background
@@ -44,6 +46,8 @@ struct LowRankMassAdaptation{T, S, E}
     num_warmup::Int
     gamma::T
     eigval_cutoff::T
+    early_fraction::T
+    final_fraction::T
     early_end::Int
     final_start::Int
     early_switch::Int
@@ -59,13 +63,12 @@ struct LowRankMassAdaptation{T, S, E}
     capacity::Int
 end
 
-function LowRankMassAdaptation(
-        num_warmup::Integer; gamma = 1.0e-5, eigval_cutoff = 2.0, early_fraction = 0.3,
+function LowRankMassAdaptation(;
+        gamma = 1.0e-5, eigval_cutoff = 2.0, early_fraction = 0.3,
         final_fraction = 0.15, early_switch = 10, first_window = 80, window_growth = 1.5,
         max_window = nothing, update_every = 1, max_rank = nothing, max_wide = nothing,
         skip_unmoved = true, record_every = 1, stiff = nothing, vecs_eltype = nothing
     )
-    num_warmup >= 1 || throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
     gamma > 0 || throw(ArgumentError("gamma must be positive, got $gamma"))
     eigval_cutoff > 1 ||
         throw(ArgumentError("eigval_cutoff must be greater than 1, got $eigval_cutoff"))
@@ -89,15 +92,22 @@ function LowRankMassAdaptation(
     check_stiff(stiff)
     E = column_eltype_parameter(vecs_eltype)
     T = float(promote_type(typeof(gamma), typeof(eigval_cutoff), typeof(window_growth)))
-    early_end = unsafe_trunc(Int, early_fraction * num_warmup)
-    final_start = num_warmup - unsafe_trunc(Int, final_fraction * num_warmup)
-    settings = (
-        num_warmup, gamma, eigval_cutoff, early_end, final_start, early_switch, first_window,
-        window_growth, unbounded(max_window), unbounded(update_every), unbounded(max_rank),
-        unbounded(max_wide), skip_unmoved, record_every, stiff,
+    return LowRankMassAdaptation{T, typeof(stiff), E}(
+        0, gamma, eigval_cutoff, early_fraction, final_fraction, 0, 0, early_switch,
+        first_window, window_growth, unbounded(max_window), unbounded(update_every),
+        unbounded(max_rank), unbounded(max_wide), skip_unmoved, record_every, stiff, 0
     )
-    capacity = window_capacity(LowRankMassAdaptation{T, typeof(stiff), E}(settings..., 0))
-    return LowRankMassAdaptation{T, typeof(stiff), E}(settings..., capacity)
+end
+
+function scheduled_mass(la::LowRankMassAdaptation, num_warmup)
+    check_schedule_length(la, num_warmup)
+    la = with_fields(
+        la, (;
+            num_warmup, early_end = unsafe_trunc(Int, la.early_fraction * num_warmup),
+            final_start = num_warmup - unsafe_trunc(Int, la.final_fraction * num_warmup),
+        )
+    )
+    return with_fields(la, (; capacity = window_capacity(la)))
 end
 
 unbounded(x) = something(x, typemax(Int))
@@ -202,6 +212,7 @@ low_rank_dimension(la, d) = draw_rank(la, d) + stiff_slots(la.stiff)
 
 function fresh_mass(la::LowRankMassAdaptation, θ, inverse_mass)
     Base.require_one_based_indexing(θ)
+    check_scheduled(la)
     check_stiff_products(la.stiff)
     d, capacity = length(θ), la.capacity
     draws = fill!(similar(θ, (d, capacity)), 0)

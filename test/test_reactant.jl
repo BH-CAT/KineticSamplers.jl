@@ -170,7 +170,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         adapt = KineticSamplers.IsokineticAdaptation(
             100;
             mass = low_rank ?
-                KineticSamplers.LowRankMassAdaptation(10) :
+                KineticSamplers.LowRankMassAdaptation() :
                 KineticSamplers.DiagonalMassAdaptation()
         )
         astate = KineticSamplers.init(Xoshiro(11), ℓ, adapt, alg, θ0; step_size = h)
@@ -281,7 +281,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     @testset "compiled low-rank estimate matches the CPU: $name" for (name, d, caps, rtol) in
         estimate_cases
         n = 12
-        la = KineticSamplers.LowRankMassAdaptation(100; caps...)
+        la = scheduled_low_rank(100; caps...)
         rng = Xoshiro(4)
         mixing = randn(rng, d, d)
         draws = zeros(d, la.capacity)
@@ -300,7 +300,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
 
     @testset "compiled estimate over several row blocks matches the CPU" begin
         d, n = 2 * KineticSamplers.FIT_BLOCK_ROWS + 100, 12
-        la = KineticSamplers.LowRankMassAdaptation(100; max_window = 8, max_rank = 6, gamma = 1.0)
+        la = scheduled_low_rank(100; max_window = 8, max_rank = 6, gamma = 1.0)
         rng = Xoshiro(16)
         scale = exp.(0.5 .* randn(rng, d))
         U = Matrix(qr(randn(rng, d, 2)).Q)
@@ -333,7 +333,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             (x, v) -> precision(v); draws = 4, iterations = 4,
             from = 0.5
         )
-        la = KineticSamplers.LowRankMassAdaptation(100; max_window = n, max_rank = 4, stiff)
+        la = scheduled_low_rank(100; max_window = n, max_rank = 4, stiff)
         draws = zeros(d, la.capacity)
         grads = zeros(d, la.capacity)
         z = randn(rng, d, n)
@@ -373,8 +373,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         d = length(θ0)
         alg = WALNUTS(; uturn = :generalized)
         adapt = WalnutsAdaptation(
-            1000;
-            opening = 0, step_size_rule = rule, mass = KineticSamplers.LowRankMassAdaptation(40)
+            40;
+            opening = 0, step_size_rule = rule, mass = KineticSamplers.LowRankMassAdaptation()
         )
         astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
         expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, astate, n)
@@ -399,12 +399,12 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         d, n = length(θ0), 40
         alg = WALNUTS(; uturn = :generalized)
         # A small store, so that it halves, and frequent fits from few draws.
-        mass = KineticSamplers.HistoryMassAdaptation(
-            n; record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
+        mass = KineticSamplers.HistoryMassAdaptation(;
+            record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
             capacity = 8, first_fit = 5, early_every = 3, late_every = 4, vecs_eltype = E
         )
         adapt = WalnutsAdaptation(
-            1000;
+            n;
             opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(), mass
         )
         astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
@@ -435,12 +435,12 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         (_, ℓ, θ0, h) = first(targets)
         d, n = length(θ0), 40
         alg = WALNUTS(; uturn = :generalized)
-        history = KineticSamplers.HistoryMassAdaptation(
-            n; record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
+        history = KineticSamplers.HistoryMassAdaptation(;
+            record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
             capacity = 8, first_fit = 5, early_every = 3, late_every = 4, vecs_eltype = Float32
         )
         adapt = WalnutsAdaptation(
-            1000;
+            n;
             opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
             mass = KineticSamplers.HostMassAdaptation(history)
         )
@@ -448,7 +448,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         expected_store = KineticSamplers.HostMassStore(adapt, expected_astate)
         astate = traced(expected_astate)
         store = KineticSamplers.HostMassStore(adapt, astate)
-        ends = unique([0; findall(done -> KineticSamplers.fit_due(history, done), 1:n); n])
+        ends = unique([0; findall(done -> KineticSamplers.fit_due(adapt.mass.history, done), 1:n); n])
         compiled = Dict{Int, Any}()
         for len in diff(ends)
             expected_astate, expected = KineticSamplers.run(
@@ -484,12 +484,12 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     @testset "compiled adaptation with an opening matches the CPU: $mname" for (mname, mass) in
         [
             ("diagonal", KineticSamplers.DiagonalMassAdaptation()),
-            ("low-rank", KineticSamplers.LowRankMassAdaptation(20)),
+            ("low-rank", KineticSamplers.LowRankMassAdaptation()),
         ]
         (_, ℓ, θ0, h) = first(targets)
         n, d = 30, length(θ0)
         alg = WALNUTS()
-        adapt = WalnutsAdaptation(1000; opening = 10, mass)
+        adapt = WalnutsAdaptation(n; opening = 10, mass)
         ostate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, 3 .* θ0; step_size = h)
         expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, ostate, n)
         tune(draws, ostate) = KineticSamplers.run(draws, ℓ, adapt, alg, ostate, n)
@@ -829,11 +829,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         scales = collect(range(0.5, 2.0; length = d))
         ℓ = EnzymeTarget(gaussian_logp(scales), d)
         alg = KineticSamplers.MCLMC()
-        mass =
-            KineticSamplers.HistoryMassAdaptation(
-            8000; max_rank = 100, max_wide = 80,
-            min_draws = 4
-        )
+        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
         adapt = KineticSamplers.PooledAdaptation(
             8000; block = n, mass, window = 400, window_coordinates = 3
         )

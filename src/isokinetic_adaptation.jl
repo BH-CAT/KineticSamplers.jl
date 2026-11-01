@@ -4,7 +4,7 @@
                          desired_energy_var=5e-4, warmup_steps=2.0,
                          trajectory_factor=nothing,
                          window_fraction=0.15, final_fraction=0.15,
-                         mass=nothing, step_size_rule=DualAveraging(),
+                         mass=LowRankMassAdaptation(), step_size_rule=DualAveraging(),
                          restart_step_size=false)
 
 Adaptation of [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref) over
@@ -15,7 +15,8 @@ size adapts by
 - for MCLMC, the fit of Robnik et al. (2023) that targets an energy-error variance of
   `desired_energy_var` per dimension.
 The inverse mass adapts by `mass` as for [`WalnutsAdaptation`](@ref), or stays fixed if `mass`
-is an inverse mass. `mass = nothing` is a [`LowRankMassAdaptation`](@ref) over the main phase.
+is an inverse mass. A [`LowRankMassAdaptation`](@ref) or [`HistoryMassAdaptation`](@ref) `mass`
+is scheduled for the main phase, whose length depends on the sampler (see below).
 With `restart_step_size`, the MAMS step-size adapter restarts from the current step size once
 the mass estimate stops changing, as for [`WalnutsAdaptation`](@ref).
 
@@ -62,7 +63,7 @@ struct IsokineticAdaptation{T, R, M, F}
         )
         check_target_accept(target_accept)
         check_step_size_rule(step_size_rule)
-        mass isa NamedTuple ? foreach(check_mass, mass) : check_mass(mass)
+        check_mass(mass)
         isfinite(desired_energy_var) && desired_energy_var > 0 || throw(
             ArgumentError(
                 "desired_energy_var must be finite and positive, got $desired_energy_var"
@@ -101,7 +102,7 @@ end
 function IsokineticAdaptation(
         num_warmup::Integer; opening = 75, trajectory = nothing, target_accept = 0.9,
         desired_energy_var = 5.0e-4, warmup_steps = 2.0, trajectory_factor = nothing,
-        window_fraction = 0.15, final_fraction = 0.15, mass = nothing,
+        window_fraction = 0.15, final_fraction = 0.15, mass = LowRankMassAdaptation(),
         step_size_rule = DualAveraging(), restart_step_size = false
     )
     T = float(
@@ -110,9 +111,6 @@ function IsokineticAdaptation(
             typeof(window_fraction), typeof(final_fraction)
         )
     )
-    if isnothing(mass)
-        mass = default_masses(num_warmup - opening, trajectory, window_fraction, final_fraction)
-    end
     return IsokineticAdaptation{T, typeof(step_size_rule), typeof(mass), typeof(trajectory_factor)}(
         num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
         trajectory_factor, window_fraction, final_fraction, mass, step_size_rule, restart_step_size
@@ -139,18 +137,9 @@ phase_lengths(adapt::IsokineticAdaptation, alg) = phase_lengths(
     adapt.final_fraction
 )
 
-# The default low-rank adaptation over the main phase, for each trajectory rule `trajectory`
-# allows.
-function default_masses(n, trajectory, window_fraction, final_fraction)
-    rules = isnothing(trajectory) ? (:fixed, :autocorrelation) : (trajectory,)
-    lengths = map(rules) do rule
-        max(first(phase_lengths(n, rule, window_fraction, final_fraction)), 1)
-    end
-    return NamedTuple{rules}(map(LowRankMassAdaptation, lengths))
-end
-
+# `adapt.mass` scheduled for the main phase with `alg`.
 mass_adaptation(adapt::IsokineticAdaptation, alg) =
-    adapt.mass isa NamedTuple ? adapt.mass[trajectory_rule(adapt, alg)] : adapt.mass
+    scheduled_mass(adapt.mass, first(phase_lengths(adapt, alg)))
 
 trajectory_factor(adapt::IsokineticAdaptation, alg::MAMS) =
     something(adapt.trajectory_factor, mams_trajectory_factor(alg))
@@ -281,14 +270,17 @@ then an update of the step size, the mass estimate and (while it is tied to the 
 trajectory length. Returns `(astate′, info)`, where `info` adds the `step_size` and
 `trajectory_length` used to the fields of the sampler's `info`.
 """
-function step(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, astate::IsokineticAdaptationState)
+step(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, astate::IsokineticAdaptationState) =
+    step_with_mass(rng, ℓ, adapt, alg, mass_adaptation(adapt, alg), astate)
+
+# `mass_adapt` is `mass_adaptation(adapt, alg)`, which `run` schedules once for all its steps.
+function step_with_mass(rng, ℓ, adapt, alg, mass_adapt, astate)
     h = step_size(astate.step_size)
     L = astate.trajectory_length
     params = IsokineticParameters(h, L, mass_estimate(astate.mass))
     state, info = step(rng, ℓ, alg, params, astate.state)
     adapter = update_step_size(alg, astate.step_size, info, length(state.θ))
     kept = kept_draw(alg, info)
-    mass_adapt = mass_adaptation(adapt, alg)
     mass = observe_mass(mass_adapt, astate.mass, astate.iteration, state.θ, state.grad, kept)
     adapter = restart_at_frozen_mass(adapt, mass_adapt, adapter, astate.iteration)
     astate = IsokineticAdaptationState(
@@ -311,7 +303,8 @@ function run(
         astate::IsokineticAdaptationState, n::Integer
     )
     trace = adaptation_trace(adapt, alg, astate.state.θ, n)
-    advance(astate) = step(rng, ℓ, adapt, alg, astate)
+    mass_adapt = mass_adaptation(adapt, alg)
+    advance(astate) = step_with_mass(rng, ℓ, adapt, alg, mass_adapt, astate)
     astate, _ = record_steps!(trace, advance, working_copy(astate), traced(0), n)
     return astate, trace
 end
@@ -385,8 +378,8 @@ an opening). A fixed inverse mass stays fixed.
 """
 function isokinetic_opening(rng, ℓ, adapt::IsokineticAdaptation, alg, θ, inverse_mass)
     adapt.opening > 0 || return θ, inverse_mass, (;)
-    fixed = mass_adaptation(adapt, alg) isa InverseMass
-    mass = fixed ? mass_adaptation(adapt, alg) : DiagonalMassAdaptation()
+    fixed = adapt.mass isa InverseMass
+    mass = fixed ? adapt.mass : DiagonalMassAdaptation()
     walnuts = WalnutsAdaptation(adapt.opening; adapt.opening, mass)
     sampler = WALNUTS()
     astate = init(rng, ℓ, walnuts, sampler, θ; inverse_mass)

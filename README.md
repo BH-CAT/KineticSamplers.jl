@@ -97,10 +97,11 @@ The defaults are the settings that did best on posteriordb posteriors with refer
   failed macro step counts as acceptance 0). Any Optimisers.jl rule works; walnutpie's is
   `KineticSamplers.walnutpie_step_size_rule()`, Adam with a `1/√t` learning-rate decay, updated
   once per macro step. `step_size_update` (`:macro_step` or `:transition`) overrides how often.
-- `mass = KineticSamplers.LowRankMassAdaptation(num_warmup - opening)`: a `LowRankInverseMass`
-  (a diagonal scaling with a low-rank correction) from nutpie's windowed estimator; `max_rank`,
-  `max_window` and `update_every` bound its cost in high dimensions.
-  `KineticSamplers.HistoryMassAdaptation(num_warmup - opening)` fits the same estimate at fixed
+- `mass = KineticSamplers.LowRankMassAdaptation()`: a `LowRankInverseMass` (a diagonal scaling
+  with a low-rank correction) from nutpie's windowed estimator, scheduled by the adaptation for
+  the `num_warmup - opening` iterations after the opening; `max_rank`, `max_window` and
+  `update_every` bound its cost in high dimensions.
+  `KineticSamplers.HistoryMassAdaptation()` fits the same estimate at fixed
   iterations from the recent warmup history, as Comrade's `FisherLowRank` does;
   `KineticSamplers.HostMassAdaptation(history)` keeps its store and fits on the host between
   compiled runs (see `KineticSamplers.refit!`), so the device holds only the inverse mass.

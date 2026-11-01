@@ -1,12 +1,13 @@
 """
-    HistoryMassAdaptation(num_warmup; gamma=1e-5, eigval_cutoff=2.0, max_rank=nothing,
+    HistoryMassAdaptation(; gamma=1e-5, eigval_cutoff=2.0, max_rank=nothing,
                           max_wide=nothing, record_every=2, discard=0.5, min_draws=12,
                           max_fit_draws=192, capacity=2 ⌈max_fit_draws / 0.75⌉,
                           first_fit=100, early_every=10, early_fraction=0.3,
                           late_every=80, final_fraction=0.15, skip_unmoved=true,
                           stiff=nothing, vecs_eltype=nothing)
 
-Adaptation of a [`LowRankInverseMass`](@ref) over `num_warmup` iterations by the estimate of
+Adaptation of a [`LowRankInverseMass`](@ref) over the `num_warmup` iterations that the adaptation
+holding it gives it (as for [`LowRankMassAdaptation`](@ref)) by the estimate of
 [`LowRankMassAdaptation`](@ref) (with its `gamma`, `eigval_cutoff`, `max_rank`, `max_wide`,
 `stiff` and `vecs_eltype`), refit at fixed iterations from the recent warmup history rather
 than from windows, following the draw selection and `:nutpie` schedule of Comrade's
@@ -35,6 +36,8 @@ struct HistoryMassAdaptation{T, S, E}
     num_warmup::Int
     gamma::T
     eigval_cutoff::T
+    early_fraction::T
+    final_fraction::T
     max_rank::Int
     max_wide::Int
     record_every::Int
@@ -51,14 +54,13 @@ struct HistoryMassAdaptation{T, S, E}
     stiff::S
 end
 
-function HistoryMassAdaptation(
-        num_warmup::Integer; gamma = 1.0e-5, eigval_cutoff = 2.0, max_rank = nothing,
+function HistoryMassAdaptation(;
+        gamma = 1.0e-5, eigval_cutoff = 2.0, max_rank = nothing,
         max_wide = nothing, record_every = 2, discard = 0.5, min_draws = 12,
         max_fit_draws = 192, capacity = 2 * ceil(Int, max_fit_draws / 0.75), first_fit = 100,
         early_every = 10, early_fraction = 0.3, late_every = 80, final_fraction = 0.15,
         skip_unmoved = true, stiff = nothing, vecs_eltype = nothing
     )
-    num_warmup >= 1 || throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
     gamma > 0 || throw(ArgumentError("gamma must be positive, got $gamma"))
     eigval_cutoff > 1 ||
         throw(ArgumentError("eigval_cutoff must be greater than 1, got $eigval_cutoff"))
@@ -88,10 +90,19 @@ function HistoryMassAdaptation(
     E = column_eltype_parameter(vecs_eltype)
     T = float(promote_type(typeof(gamma), typeof(eigval_cutoff), typeof(discard)))
     return HistoryMassAdaptation{T, typeof(stiff), E}(
-        num_warmup, gamma, eigval_cutoff, unbounded(max_rank), unbounded(max_wide),
-        record_every, discard, min_draws, max_fit_draws, capacity, first_fit, early_every,
-        round(Int, early_fraction * num_warmup), late_every,
-        round(Int, (1 - final_fraction) * num_warmup), skip_unmoved, stiff
+        0, gamma, eigval_cutoff, early_fraction, final_fraction, unbounded(max_rank),
+        unbounded(max_wide), record_every, discard, min_draws, max_fit_draws, capacity,
+        first_fit, early_every, 0, late_every, 0, skip_unmoved, stiff
+    )
+end
+
+function scheduled_mass(ha::HistoryMassAdaptation, num_warmup)
+    check_schedule_length(ha, num_warmup)
+    return with_fields(
+        ha, (;
+            num_warmup, early_end = round(Int, ha.early_fraction * num_warmup),
+            last_fit = round(Int, (1 - ha.final_fraction) * num_warmup),
+        )
     )
 end
 
@@ -142,6 +153,7 @@ end
 
 function fresh_mass(ha::HistoryMassAdaptation, θ, inverse_mass)
     Base.require_one_based_indexing(θ)
+    check_scheduled(ha)
     check_stiff_products(ha.stiff)
     d, capacity = length(θ), ha.capacity
     draws = fill!(similar(θ, (d, capacity)), 0)

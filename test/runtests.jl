@@ -8,6 +8,13 @@ using Test
 using Random: Xoshiro, randn, rand, randperm
 
 include("targets.jl")
+
+scheduled_low_rank(num_warmup; kwargs...) = KineticSamplers.scheduled_mass(
+    KineticSamplers.LowRankMassAdaptation(; kwargs...), num_warmup
+)
+scheduled_history(num_warmup; kwargs...) = KineticSamplers.scheduled_mass(
+    KineticSamplers.HistoryMassAdaptation(; kwargs...), num_warmup
+)
 include("reference_walnuts.jl")
 
 @testset "KineticSamplers.jl" begin
