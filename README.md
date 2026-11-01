@@ -1,9 +1,9 @@
 # KineticSamplers
 
-[![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://ptiede.github.io/KineticSamplers.jl/stable/)
-[![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://ptiede.github.io/KineticSamplers.jl/dev/)
-[![Build Status](https://github.com/ptiede/KineticSamplers.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/ptiede/KineticSamplers.jl/actions/workflows/CI.yml?query=branch%3Amain)
-[![Coverage](https://codecov.io/gh/ptiede/KineticSamplers.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/ptiede/KineticSamplers.jl)
+[![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://bh-cat.github.io/KineticSamplers.jl/stable/)
+[![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://bh-cat.github.io/KineticSamplers.jl/dev/)
+[![Build Status](https://github.com/BH-CAT/KineticSamplers.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/BH-CAT/KineticSamplers.jl/actions/workflows/CI.yml?query=branch%3Amain)
+[![Coverage](https://codecov.io/gh/BH-CAT/KineticSamplers.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/BH-CAT/KineticSamplers.jl)
 
 Kinetic samplers, which move the position together with a momentum or velocity, in plain Julia:
 

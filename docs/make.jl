@@ -9,7 +9,7 @@ makedocs(;
     sitename = "KineticSamplers.jl",
     checkdocs = :public,
     format = Documenter.HTML(;
-        canonical = "https://ptiede.github.io/KineticSamplers.jl",
+        canonical = "https://bh-cat.github.io/KineticSamplers.jl",
         edit_link = "main",
         assets = String[],
     ),
@@ -23,6 +23,6 @@ makedocs(;
 )
 
 deploydocs(;
-    repo = "github.com/ptiede/KineticSamplers.jl",
+    repo = "github.com/BH-CAT/KineticSamplers.jl",
     devbranch = "main",
 )
