@@ -557,7 +557,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     end
 
     @testset "MAMS chains integrate in one loop with batched gradients: $refresh" for refresh in
-        (:full, :langevin)
+        (KineticSamplers.FullRefresh(), KineticSamplers.LangevinRefresh())
         d, K = 10, 3
         ℓ = EnzymeTarget(TestLogp(:tagged), d)
         alg = KineticSamplers.MAMS(; refresh)
@@ -603,7 +603,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
                 "MAMS, separate steps", KineticSamplers.MAMS(; thin = 2, shared_steps = false),
                 :diagonal,
             ),
-            ("MAMS, Langevin, low rank", KineticSamplers.MAMS(; refresh = :langevin), :low_rank),
+            ("MAMS, Langevin, low rank", KineticSamplers.MAMS(; refresh = KineticSamplers.LangevinRefresh()), :low_rank),
             ("WALNUTS", WALNUTS(; max_depth = 5), :walnuts),
         ]
         d, K, n = 6, 3, 30
@@ -616,7 +616,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             KineticSamplers.IsokineticParameters(0.4, 1.5, inv_mass)
         chains = KineticSamplers.init_chains(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
         bounds = KineticSamplers.draws_per_step(alg)
-        langevin = alg isa KineticSamplers.MAMS && alg.refresh === :langevin
+        langevin = alg isa KineticSamplers.MAMS && alg.refresh isa KineticSamplers.LangevinRefresh
         shared = alg isa KineticSamplers.MAMS && alg.shared_steps && !langevin
         # Langevin MAMS also draws a noise vector after each step but the last.
         noise = langevin ? n * 8 : 0

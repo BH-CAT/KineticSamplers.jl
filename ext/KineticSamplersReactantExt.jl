@@ -92,7 +92,8 @@ end
 # For Langevin MAMS, a function giving each chain's noise for one pass of the batched loop,
 # drawn from the chains' generators; `nothing` otherwise.
 langevin_noise(rngs, alg, T, d) = nothing
-langevin_noise(rngs, alg::KineticSamplers.MAMS, T, d) = alg.refresh === :langevin ?
+langevin_noise(rngs, alg::KineticSamplers.MAMS, T, d) =
+    KineticSamplers.draws_step_noise(alg.refresh) ?
     () -> stack_traced([randn(rng, T, d) for rng in rngs]) : nothing
 
 function KineticSamplers.step_chains(
@@ -120,7 +121,7 @@ const DRAW_FIELDS = (:normals, :directions, :uniforms, :used)
 shared_steps(sources, alg, T) = (;)
 
 function shared_steps(sources, alg::KineticSamplers.MAMS, T)
-    alg.shared_steps && alg.refresh === :full || return (;)
+    alg.shared_steps && KineticSamplers.random_step_count(alg.refresh) || return (;)
     uniforms = shared_uniforms(first(sources), T, alg.thin)
     return (; steps = stack_traced([uniforms for _ in sources]))
 end

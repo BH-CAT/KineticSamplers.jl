@@ -495,7 +495,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::Unadjust
         @test KineticSamplers.window_trajectory_length(adapt, MAMS(), times, 2.0, 30.0) ≈
             0.3 * 30.0 * length(all_τ) / sum(inv, all_τ)
         @test KineticSamplers.window_trajectory_length(
-            adapt, MAMS(; refresh = :langevin), times, 2.0, 30.0
+            adapt, MAMS(; refresh = KineticSamplers.LangevinRefresh()), times, 2.0, 30.0
         ) ≈ 0.23 * 30.0 * length(all_τ) / sum(inv, all_τ)
         flat = KineticSamplers.window_times(ones(3, 10, 2), zeros(0, 10, 2), ones(10, 2))
         @test isnan(flat.logp)

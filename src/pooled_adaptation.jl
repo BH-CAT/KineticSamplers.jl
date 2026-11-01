@@ -87,7 +87,7 @@ when they are few among many, and the log density. From the integrated autocorre
 the trajectory length is `trajectory_factor h` times the arithmetic
 mean of `τ` in steps for MCLMC (factor 0.4, as in BlackJAX), and `trajectory_factor` times the
 window's trajectory length times the harmonic mean of `τ` in transitions for MAMS (factor 0.3,
-and 0.23 with `refresh = :langevin`, as in Robnik, Cohn-Gordon and Seljak 2025). A final
+and 0.23 with [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak 2025). A final
 phase of `final` gradients per chain (by default 10% of `num_warmup` for MAMS and none for
 MCLMC) then adapts the
 step size again at that trajectory length. The windows and the final phase come after the

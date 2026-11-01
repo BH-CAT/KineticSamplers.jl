@@ -29,7 +29,42 @@ integrator_gradients(::Leapfrog) = 1
 integrator_gradients(::McLachlan) = 2
 
 """
-    MAMS(; integrator=McLachlan(), thin=1, shared_steps=true, refresh=:full)
+    KineticSamplers.MAMSRefresh
+
+The supertype of the ways a [`MAMS`](@ref) transition refreshes the velocity,
+[`FullRefresh`](@ref) and [`LangevinRefresh`](@ref). A refresh `refresh` defines
+`random_step_count(refresh)`, whether each transition draws its number of steps;
+`transition_steps(refresh, rng, params, T, take, j)`, that number;
+`refresh_after_step(refresh, rng, params, state, take)`, the state after an integrator step
+other than the last; `draws_step_noise(refresh)`, whether `refresh_after_step` draws noise (see
+`draw_noise`); and `mams_trajectory_factor(refresh)` for the trajectory length from the
+autocorrelation time (see [`AutocorrelationTrajectory`](@ref)).
+"""
+abstract type MAMSRefresh end
+
+"""
+    FullRefresh()
+
+The [`MAMS`](@ref) refresh that draws a new velocity at the start of each transition only and
+a number of steps `n` independently of the state, so that its mean is
+`trajectory_length / step_size` (see [`IsokineticParameters`](@ref)).
+"""
+struct FullRefresh <: MAMSRefresh end
+
+"""
+    LangevinRefresh()
+
+The [`MAMS`](@ref) refresh that takes `n = round(trajectory_length / step_size)` steps (at
+least 1) and, after each step but the last, refreshes the velocity partially, as
+`(c₁ u + c₂ z / √d)` normalized with `z` standard normal, `c₁ = exp(-step_size / L_partial)`,
+`c₂ = √(1 - c₁²)` and `L_partial = 1.25 trajectory_length`, the ratio of Robnik, Cohn-Gordon and
+Seljak (2025). The refresh leaves the velocity's uniform distribution unchanged, so `ΔE` sums
+the energy changes of the integrator steps only.
+"""
+struct LangevinRefresh <: MAMSRefresh end
+
+"""
+    MAMS(; integrator=McLachlan(), thin=1, shared_steps=true, refresh=FullRefresh())
 
 The Metropolis-adjusted microcanonical sampler (Robnik, Cohn-Gordon and Seljak 2025). Each
 transition draws a velocity uniformly on the unit sphere, takes `n` steps of isokinetic
@@ -37,17 +72,13 @@ dynamics, and accepts the end point with probability `min(1, exp(-ΔE))`, where 
 change in the energy that includes the kinetic term of the isokinetic dynamics; a rejected
 transition stays at its start.
 
-With `refresh = :full`, `n` is drawn independently of the state so that its mean is
-`trajectory_length / step_size` (see [`IsokineticParameters`](@ref)). With
-`refresh = :langevin`, `n = round(trajectory_length / step_size)` (at least 1), and after each
-step but the last the velocity is refreshed partially, as `(c₁ u + c₂ z / √d)` normalized with
-`z` standard normal, `c₁ = exp(-step_size / L_partial)`, `c₂ = √(1 - c₁²)` and
-`L_partial = 1.25 trajectory_length`, the ratio of the paper. The refresh leaves the velocity's
-uniform distribution unchanged, so `ΔE` sums the energy changes of the integrator steps only.
+`refresh` is a [`KineticSamplers.MAMSRefresh`](@ref) that sets `n` and what happens to the
+velocity between steps: [`FullRefresh`](@ref) draws `n` at random and leaves the velocity alone,
+[`LangevinRefresh`](@ref) fixes `n` and refreshes the velocity partially after each step.
 
 `integrator` is a [`KineticSamplers.IsokineticIntegrator`](@ref): [`McLachlan`](@ref) (two
-gradients per step) or [`Leapfrog`](@ref) (one gradient per step). Sample with [`KineticSamplers.init`](@ref),
-[`KineticSamplers.step`](@ref) and [`KineticSamplers.run`](@ref).
+gradients per step) or [`Leapfrog`](@ref) (one gradient per step). Sample with
+[`KineticSamplers.init`](@ref), [`KineticSamplers.step`](@ref) and [`KineticSamplers.run`](@ref).
 
 Each step's `info` has fields `num_steps`, `num_grads`, `energy_error` (`ΔE` of the
 proposal), `accept_prob` and `accepted`. A proposal with a non-finite `ΔE` is rejected.
@@ -64,26 +95,25 @@ the same distribution as without sharing, so each chain on its own is a MAMS cha
 the chains are independent given the shared numbers. Every chain then takes the same number of
 integrator steps, so chains stepped together in one batched program finish their transitions
 together, where with separate numbers each pass runs until the longest transition of any chain
-ends. A single chain draws its own numbers either way. With `refresh = :langevin` every
+ends. A single chain draws its own numbers either way. With `LangevinRefresh()` every
 transition has the same number of steps and `shared_steps` has no effect.
 """
-struct MAMS{I <: IsokineticIntegrator} <: AbstractIsokinetic
+struct MAMS{I <: IsokineticIntegrator, F <: MAMSRefresh} <: AbstractIsokinetic
     integrator::I
     thin::Int
     shared_steps::Bool
-    refresh::Symbol
-    function MAMS{I}(integrator, thin, shared_steps, refresh) where {I}
+    refresh::F
+    function MAMS{I, F}(integrator, thin, shared_steps, refresh) where {I, F}
         thin >= 1 || throw(ArgumentError("thin must be at least 1, got $thin"))
-        refresh in (:full, :langevin) || throw(
-            ArgumentError("refresh must be :full or :langevin, got $(repr(refresh))")
-        )
-        return new{I}(integrator, thin, shared_steps, refresh)
+        return new{I, F}(integrator, thin, shared_steps, refresh)
     end
 end
 
-function MAMS(; integrator = McLachlan(), thin = 1, shared_steps = true, refresh = :full)
-    check_integrator(integrator)
-    return MAMS{typeof(integrator)}(integrator, thin, shared_steps, refresh)
+function MAMS(;
+        integrator::IsokineticIntegrator = McLachlan(), thin = 1, shared_steps = true,
+        refresh::MAMSRefresh = FullRefresh()
+    )
+    return MAMS{typeof(integrator), typeof(refresh)}(integrator, thin, shared_steps, refresh)
 end
 
 # The ratio of the partial refresh's length to the trajectory length for Langevin MAMS.
@@ -120,7 +150,9 @@ struct MCLMC{T, I <: IsokineticIntegrator} <: AbstractIsokinetic
     divergence_threshold::T
     max_error::T
     max_step_halvings::Int
-    function MCLMC{T, I}(integrator, divergence_threshold, max_error, max_step_halvings) where {T, I}
+    function MCLMC{T, I}(
+            integrator, divergence_threshold, max_error, max_step_halvings
+        ) where {T, I}
         divergence_threshold > 0 || throw(
             ArgumentError(
                 "divergence_threshold must be positive, got $divergence_threshold"
@@ -139,27 +171,19 @@ struct MCLMC{T, I <: IsokineticIntegrator} <: AbstractIsokinetic
     end
 end
 
-function MCLMC{T}(integrator, divergence_threshold, max_error, max_step_halvings) where {T}
-    check_integrator(integrator)
-    return MCLMC{T, typeof(integrator)}(
-        integrator, divergence_threshold, max_error, max_step_halvings
-    )
-end
+MCLMC{T}(integrator, divergence_threshold, max_error, max_step_halvings) where {T} =
+    MCLMC{T, typeof(integrator)}(integrator, divergence_threshold, max_error, max_step_halvings)
 
 MCLMC(integrator, divergence_threshold, max_error, max_step_halvings) =
     MCLMC{float(promote_type(typeof(divergence_threshold), typeof(max_error)))}(
     integrator, divergence_threshold, max_error, max_step_halvings
 )
 MCLMC(;
-    integrator = McLachlan(), divergence_threshold = 0.25, max_error = divergence_threshold,
+    integrator::IsokineticIntegrator = McLachlan(), divergence_threshold = 0.25, max_error = divergence_threshold,
     max_step_halvings = 3,
 ) = MCLMC(integrator, divergence_threshold, max_error, max_step_halvings)
 
 metropolis_adjusted(::MCLMC) = false
-
-check_integrator(integrator) = integrator isa IsokineticIntegrator || throw(
-    ArgumentError("integrator must be an IsokineticIntegrator, got $(repr(integrator))")
-)
 
 gradients_per_step(alg::AbstractIsokinetic) = integrator_gradients(alg.integrator)
 
@@ -380,9 +404,7 @@ function advance_step(rng, ℓ, alg::MAMS, params, m)
     kinetic_change = m.kinetic_change + k
     i = m.i + 1
     ends = i == m.n
-    if alg.refresh === :langevin
-        proposal = langevin_refresh(rng, params, proposal, !ends)
-    end
+    proposal = refresh_after_step(alg.refresh, rng, params, proposal, !ends)
     next, info = finish_transition(rng, alg, m.state, proposal, kinetic_change, m.n, ends)
     state = select_state(ends, next, m.state)
     g_state = select(ends & info.accepted, g, m.g_state)
@@ -416,19 +438,28 @@ function start_transition(rng, alg::MAMS, params, state, take, j)
     check_axes(state, inv_mass)
     T = typeof(state.logp)
     u0 = unit_vector(draw_momentum(rng, state.θ, take))
-    n = transition_steps(rng, alg, params, T, take, j)
+    n = transition_steps(alg.refresh, rng, params, T, take, j)
     return IsokineticState(copy(state.θ), u0, copy(state.logp), copy(state.grad)), n
 end
 
-function transition_steps(rng, alg::MAMS, params, T, take, j)
-    mean_steps = params.trajectory_length / params.step_size
-    alg.refresh === :langevin && return max(unsafe_trunc(Int, round(mean_steps)), 1)
-    scale = num_steps_scale(mean_steps)
+function transition_steps(::FullRefresh, rng, params, T, take, j)
+    scale = num_steps_scale(params.trajectory_length / params.step_size)
     return max(unsafe_trunc(Int, ceil(step_count_uniform(rng, T, take, j) * scale)), 1)
 end
 
-# `state` with its velocity refreshed partially for Langevin MAMS, where `take` holds.
-function langevin_refresh(rng, params, state, take)
+transition_steps(::LangevinRefresh, rng, params, T, take, j) =
+    max(unsafe_trunc(Int, round(params.trajectory_length / params.step_size)), 1)
+
+random_step_count(::FullRefresh) = true
+random_step_count(::LangevinRefresh) = false
+
+draws_step_noise(::FullRefresh) = false
+draws_step_noise(::LangevinRefresh) = true
+
+refresh_after_step(::FullRefresh, rng, params, state, take) = state
+
+# `state` with its velocity refreshed partially, where `take` holds.
+function refresh_after_step(::LangevinRefresh, rng, params, state, take)
     noise = draw_noise(rng, state.u, take)
     L_partial = LANGEVIN_PARTIAL * params.trajectory_length
     u = select(take, refreshed(state.u, noise, params.step_size, L_partial), state.u)

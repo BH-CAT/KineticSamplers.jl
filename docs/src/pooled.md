@@ -313,7 +313,7 @@ enter the trajectory length together; the log density's time is reported but not
 the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of ``\tau`` in
 steps, with factor 0.4 as in BlackJAX. For MAMS it is `trajectory_factor` times the window's
 trajectory length times the harmonic mean of ``\tau`` in transitions, with factor 0.3, or 0.23
-for `refresh = :langevin`, as in Robnik, Cohn-Gordon and Seljak (2025). The positions are
+for [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak (2025). The positions are
 recorded at every step or transition because thinning puts a floor under the estimated ``\tau``.
 
 On an ill-conditioned Gaussian with ``d = 500`` and an inverse mass fit by the warmup, the
@@ -336,6 +336,6 @@ transition together, where with separate numbers every pass of the batched loop 
 longest transition of any chain ends: with numbers uniform on ``(0, 2\bar n]``, about 62% of
 the gradients of 4 chains and 50% of many chains do useful work.
 
-With `refresh = :langevin`, MAMS refreshes the velocity partially after every integrator step
-instead of drawing the number of steps, and every transition has `round(L / h)` steps, so the
-chains need no shared numbers.
+With [`LangevinRefresh`](@ref), MAMS refreshes the velocity partially after every integrator
+step instead of drawing the number of steps, and every transition has `round(L / h)` steps, so
+the chains need no shared numbers.

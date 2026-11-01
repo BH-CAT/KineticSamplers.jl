@@ -15,6 +15,9 @@ MCLMC
 IsokineticIntegrator
 Leapfrog
 McLachlan
+MAMSRefresh
+FullRefresh
+LangevinRefresh
 ```
 
 ## Running

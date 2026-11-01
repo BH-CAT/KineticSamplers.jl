@@ -29,7 +29,7 @@ the draws' integrated autocorrelation time `τ`. Of the `n` iterations after the
 window of `window_fraction * n` iterations follows the main phase, at the step size and inverse
 mass reached and trajectory length `√d` (the initial value of Robnik, Cohn-Gordon and Seljak
 2025). The trajectory length is then `factor` times `√d` times `τ` in transitions, harmonically
-averaged over coordinates, for MAMS (factor 0.3, and 0.23 with `refresh = :langevin`, as in
+averaged over coordinates, for MAMS (factor 0.3, and 0.23 with [`LangevinRefresh`](@ref), as in
 Robnik, Cohn-Gordon and Seljak 2025), and `factor` times the step size times `τ` in steps,
 arithmetically averaged, for MCLMC (factor 0.4, as in BlackJAX); `factor = nothing` takes these
 values. A final phase of `final_fraction * n` iterations adapts the step size again at that
@@ -89,7 +89,7 @@ The trajectory length is, during the main phase, `warmup_steps` times the step s
 it and [`AutocorrelationTrajectory`](@ref) measures it from the draws. `trajectory = nothing` is
 `FixedTrajectory()` for MAMS and `AutocorrelationTrajectory()` for MCLMC.
 """
-struct IsokineticAdaptation{T, R, M, J}
+struct IsokineticAdaptation{T, R, M, J <: Union{TrajectoryRule, Nothing}}
     num_warmup::Int
     opening::Int
     trajectory::J
@@ -103,9 +103,6 @@ struct IsokineticAdaptation{T, R, M, J}
             num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
             mass, step_size_rule, restart_step_size
         ) where {T, R, M, J}
-        trajectory isa Union{TrajectoryRule, Nothing} || throw(
-            ArgumentError("trajectory must be a TrajectoryRule or nothing, got $(repr(trajectory))")
-        )
         check_target_accept(target_accept)
         check_step_size_rule(step_size_rule)
         check_mass(mass)
@@ -127,9 +124,10 @@ struct IsokineticAdaptation{T, R, M, J}
 end
 
 function IsokineticAdaptation(
-        num_warmup::Integer; opening = 75, trajectory = nothing, target_accept = 0.9,
-        desired_energy_var = 5.0e-4, warmup_steps = 2.0, mass = LowRankMassAdaptation(),
-        step_size_rule = DualAveraging(), restart_step_size = false
+        num_warmup::Integer; opening = 75, trajectory::Union{TrajectoryRule, Nothing} = nothing,
+        target_accept = 0.9, desired_energy_var = 5.0e-4, warmup_steps = 2.0,
+        mass = LowRankMassAdaptation(), step_size_rule = DualAveraging(),
+        restart_step_size = false
     )
     T = float(promote_type(typeof(target_accept), typeof(desired_energy_var), typeof(warmup_steps)))
     return IsokineticAdaptation{T, typeof(step_size_rule), typeof(mass), typeof(trajectory)}(
@@ -187,7 +185,9 @@ trajectory_factor(rule::AutocorrelationTrajectory, ::MCLMC) = something(rule.fac
 
 # The constant of Robnik, Cohn-Gordon and Seljak (2025) for the trajectory length from the
 # autocorrelation time, for MAMS with and without Langevin noise.
-mams_trajectory_factor(alg::MAMS) = alg.refresh === :langevin ? 0.23 : 0.3
+mams_trajectory_factor(alg::MAMS) = mams_trajectory_factor(alg.refresh)
+mams_trajectory_factor(::FullRefresh) = 0.3
+mams_trajectory_factor(::LangevinRefresh) = 0.23
 
 """
     EnergyVarianceAdapter

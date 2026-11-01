@@ -68,13 +68,13 @@ one_generator_for_chains(rng) =
 
 Upper bounds on the random values one [`KineticSamplers.step`](@ref) of `alg` draws, as
 `(momenta, directions, uniforms)`: momentum vectors, trajectory directions and uniform numbers.
-For [`MAMS`](@ref) with `refresh = :langevin`, the noise of the partial refreshes comes in
+For [`MAMS`](@ref) with [`LangevinRefresh`](@ref), the noise of the partial refreshes comes in
 addition, one momentum vector per integrator step (see `draw_noise`). Under Reactant, each
 step of [`Chains`](@ref) gets exactly this many values drawn before it, and a step that needs
 more repeats the last of them, so the bounds must hold for every step.
 """
 draws_per_step(alg::MCLMC) = (2, 0, 0)
-draws_per_step(alg::MAMS) = (alg.thin, 0, (alg.refresh === :full ? 2 : 1) * alg.thin)
+draws_per_step(alg::MAMS) = (alg.thin, 0, (1 + random_step_count(alg.refresh)) * alg.thin)
 draws_per_step(alg::WALNUTS) = (1, alg.max_depth, 2^(alg.max_depth + 1) + alg.max_depth)
 
 # One step of each chain, with the stacked carry of each (see `Carried`).
@@ -96,7 +96,7 @@ The sources of the chains' draws for one step: `rngs`, or for [`MAMS`](@ref) wit
 step_sources(rngs, alg, T) = rngs
 
 function step_sources(rngs, alg::MAMS, ::Type{T}) where {T}
-    alg.shared_steps && alg.refresh === :full || return rngs
+    alg.shared_steps && random_step_count(alg.refresh) || return rngs
     uniforms = shared_uniforms(rngs[firstindex(rngs)], T, alg.thin)
     return map(rng -> SharedSteps(rng, uniforms), rngs)
 end

@@ -1,5 +1,5 @@
 using KineticSamplers: MAMS, MCLMC, IsokineticAdaptation, IsokineticParameters, IsokineticState,
-    FixedTrajectory, AutocorrelationTrajectory, Leapfrog, McLachlan
+    FixedTrajectory, AutocorrelationTrajectory, Leapfrog, McLachlan, LangevinRefresh
 using LinearAlgebra: Adjoint, dot, norm
 
 @testset "sampler types" begin
@@ -78,10 +78,6 @@ end
             max_error = 0
         )
         @test_throws "max_step_halvings must be nonnegative" MCLMC(; max_step_halvings = -1)
-        @test_throws "integrator must be an IsokineticIntegrator, got :leapfrog" MAMS(;
-            integrator = :leapfrog
-        )
-        @test_throws "integrator must be an IsokineticIntegrator" MCLMC(; integrator = :leapfrog)
         @test_throws "thin must be at least 1" MAMS(; thin = 0)
         @test_throws MethodError MAMS(:mclachlan, 1, true, :full)
         @test_throws "step_size must be finite and positive" IsokineticParameters(0.0, 1.0, ones(2))
@@ -214,7 +210,7 @@ end
         (McLachlan(), Leapfrog())
         ℓ = correlated_target(8)
         Σ = inv(ℓ.precision)
-        alg = MAMS(; integrator, refresh = :langevin)
+        alg = MAMS(; integrator, refresh = LangevinRefresh())
         params = IsokineticParameters(0.5, 3.0, ones(8))
         _, trace =
             KineticSamplers.run(
@@ -237,22 +233,24 @@ end
         state = KineticSamplers.init(Xoshiro(4), ℓ, MAMS(), randn(Xoshiro(3), d))
         # 5 steps: one velocity at the start, a noise draw after each of the first 4 steps.
         draws = ScriptedDraws(randn(Xoshiro(1), d, 5), Bool[], [0.999999])
-        _, info = KineticSamplers.step(draws, ℓ, MAMS(; refresh = :langevin), params, state)
+        _, info = KineticSamplers.step(draws, ℓ, MAMS(; refresh = LangevinRefresh()), params, state)
         @test draws.used == [5, 0, 1]
         @test info.num_steps == 5
         # Without noise the trajectory is that of a full-refresh transition of 5 steps.
         quiet = ScriptedDraws([randn(Xoshiro(1), d, 1) zeros(d, 4)], Bool[], [0.0])
-        refreshed, _ = KineticSamplers.step(quiet, ℓ, MAMS(; refresh = :langevin), params, state)
+        refreshed, _ = KineticSamplers.step(quiet, ℓ, MAMS(; refresh = LangevinRefresh()), params, state)
         full = ScriptedDraws(randn(Xoshiro(1), d, 1), Bool[], [0.5, 0.0])
         expected, full_info = KineticSamplers.step(full, ℓ, MAMS(), params, state)
         @test full_info.num_steps == 5
         @test refreshed.θ ≈ expected.θ
         # A rejection keeps the start.
         reject = ScriptedDraws(randn(Xoshiro(1), d, 5), Bool[], [1.0])
-        stayed, info = KineticSamplers.step(reject, ℓ, MAMS(; refresh = :langevin), params, state)
+        stayed, info = KineticSamplers.step(reject, ℓ, MAMS(; refresh = LangevinRefresh()), params, state)
         @test !info.accepted
         @test stayed.θ == state.θ && stayed.logp == state.logp
-        @test_throws "refresh must be :full or :langevin" MAMS(; refresh = :partial)
+        @test MAMS(; refresh = LangevinRefresh()) isa MAMS{McLachlan, LangevinRefresh}
+        @test KineticSamplers.draws_per_step(MAMS(; thin = 2, refresh = LangevinRefresh())) == (2, 0, 2)
+        @test KineticSamplers.draws_per_step(MAMS(; thin = 2)) == (2, 0, 4)
     end
 
     @testset "thinned MAMS keeps every thin-th transition" begin
@@ -464,10 +462,6 @@ end
         @test KineticSamplers.trajectory_factor(AutocorrelationTrajectory(; factor = 0.5), MAMS()) ==
             0.5
         @test_throws "opening must be nonnegative" IsokineticAdaptation(1000; opening = -1)
-        @test_throws "trajectory must be a TrajectoryRule or nothing, got :fixed" IsokineticAdaptation(
-            1000;
-            trajectory = :fixed
-        )
         @test_throws "target_accept must be in (0, 1)" IsokineticAdaptation(1000; target_accept = 1)
         @test_throws "warmup_steps must be finite and at least 1" IsokineticAdaptation(
             1000;
