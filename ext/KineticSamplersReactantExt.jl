@@ -172,6 +172,9 @@ KineticSamplers.masked_uniform(s::NoiseSource, ::Type{T}, take) where {T} =
 # of `draws`, which are those of a `ScriptedDraws`. Returns the state, info and carry, and the
 # draws each chain used.
 step_scripted(draws, ℓ, alg, params, state, carry; noise = nothing) =
+    step_scripted(KineticSamplers.stepping_style(alg), draws, ℓ, alg, params, state, carry; noise)
+
+step_scripted(::KineticSamplers.OnePieceStep, draws, ℓ, alg, params, state, carry; noise) =
     step_each_chain(draws, ℓ, alg, params, state, carry)
 
 function step_each_chain(draws, ℓ, alg, params, state, carry)
@@ -186,13 +189,11 @@ function step_each_chain(draws, ℓ, alg, params, state, carry)
     return batch_chains(step_chain, size(state.θ, 2), params, draws, state, carry)
 end
 
-# A sampler stepped by the loop of `KineticSamplers.carried_step`: its start, each advance and
-# its finish are batched over the chains, and the advances are one loop over all chains that
-# runs until none is advancing, in which a chain that has stopped keeps its step in progress.
-function step_scripted(
-        draws, ℓ, alg::KineticSamplers.AbstractIsokinetic, params, state, carry;
-        noise = nothing
-    )
+# A sampler with `LoopedStep` stepping (see `KineticSamplers.carried_step`): its start, each
+# advance and its finish are batched over the chains, and the advances are one loop over all
+# chains that runs until none is advancing, in which a chain that has stopped keeps its step in
+# progress.
+function step_scripted(::KineticSamplers.LoopedStep, draws, ℓ, alg, params, state, carry; noise)
     K = size(state.θ, 2)
     start_chain(shared, fields, from, from_carry) = let source = chain_source(fields)
         (

@@ -49,9 +49,9 @@ initial_carry(alg, params, state) = ()
 
 One step of `alg` from `state` and its carry (see `Carried`), returning
 `(state′, info, carry′)`. [`KineticSamplers.step`](@ref), [`KineticSamplers.run`](@ref) and
-[`Chains`](@ref) step every sampler through this function. A sampler defines a method for it,
-or, as the [`KineticSamplers.AbstractIsokinetic`](@ref) samplers do, the five functions of
-the loop
+[`Chains`](@ref) step every sampler through this function. A sampler whose
+[`stepping_style`](@ref) is `OnePieceStep()` defines a method for it. One whose style is
+`LoopedStep()` defines instead the five functions of the loop
 
     m = start_step(rng, ℓ, alg, params, state, carry)
     while advancing(alg, m)
@@ -66,7 +66,10 @@ extension batches each of them over chains and runs one loop for all chains, unt
 advancing, so every pass shares one batched gradient among the chains. A draw that only some
 calls take uses the masked forms such as `draw_uniform(source, T, take)`.
 """
-function carried_step(rng, ℓ, alg::AbstractIsokinetic, params, state, carry)
+carried_step(rng, ℓ, alg::AbstractKineticSampler, params, state, carry) =
+    carried_step(stepping_style(alg), rng, ℓ, alg, params, state, carry)
+
+function carried_step(::LoopedStep, rng, ℓ, alg, params, state, carry)
     m = start_step(rng, ℓ, alg, params, state, carry)
     if may_advance(alg)
         # A traced loop writes its final values into the objects it starts from.

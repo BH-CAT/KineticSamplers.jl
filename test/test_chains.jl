@@ -131,4 +131,10 @@
         other = (; θ = Θ[:, 1], logp = 0.0)
         @test KineticSamplers.chain_state(other) === other
     end
+
+    @testset "stepping style" begin
+        @test KineticSamplers.stepping_style(WALNUTS()) === KineticSamplers.OnePieceStep()
+        @test KineticSamplers.stepping_style(MAMS()) === KineticSamplers.LoopedStep()
+        @test KineticSamplers.stepping_style(MCLMC()) === KineticSamplers.LoopedStep()
+    end
 end

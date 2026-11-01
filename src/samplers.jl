@@ -21,3 +21,16 @@ Whether `alg` corrects its integration error with a Metropolis test, so that its
 adaptation targets an acceptance rate; otherwise it targets the variance of the energy error.
 """
 metropolis_adjusted(::AbstractKineticSampler) = true
+
+"""
+    stepping_style(alg)
+
+How `alg` defines its `carried_step`: `OnePieceStep()`, a method of `carried_step` itself (the
+default), or `LoopedStep()`, the five functions of the loop that `carried_step` runs (the
+[`KineticSamplers.AbstractIsokinetic`](@ref) samplers).
+"""
+stepping_style(::AbstractKineticSampler) = OnePieceStep()
+stepping_style(::AbstractIsokinetic) = LoopedStep()
+
+struct OnePieceStep end
+struct LoopedStep end
