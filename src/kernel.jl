@@ -33,7 +33,11 @@ which are fixed in a compiled sampling loop:
 
 The step size, inverse mass and micro steps per macro step are [`WalnutsParameters`](@ref),
 which [`WalnutsAdaptation`](@ref) tunes. Sample with [`KineticSamplers.init`](@ref),
-[`KineticSamplers.step`](@ref) and [`KineticSamplers.run`](@ref).
+[`KineticSamplers.step`](@ref) and [`KineticSamplers.run`](@ref). Each step is one transition,
+whose `info` has fields `depth` (doublings kept), `trajectory_size` (`2^depth`),
+`num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance statistic over macro steps),
+`leaf_failed` (whether a macro step failed) and `selected_index` (the position of the selected
+point in the orbit, in macro steps from the start).
 """
 struct WALNUTS{T, R, D} <: AbstractKineticSampler
     max_error::T
@@ -799,23 +803,12 @@ function replay_failure(
     return (; ok, num_steps, energy_change)
 end
 
-"""
-    KineticSamplers.step(rng, ℓ, alg::WALNUTS, params::WalnutsParameters, state::WalnutsState)
-
-One WALNUTS transition from `state` for the log density `ℓ` (a LogDensityProblems object with
-gradients). `rng` is an `AbstractRNG` or a `Reactant.ReactantRNG`.
-
-Returns `(state′, info)`; `info` has fields `depth` (doublings kept), `trajectory_size`
-(`2^depth`), `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance statistic over
-macro steps), `leaf_failed` (whether a macro step failed) and `selected_index` (the position
-of the selected point in the orbit, in macro steps from the start).
-"""
-function step(rng, ℓ, alg::WALNUTS, params::WalnutsParameters, state::WalnutsState)
+function carried_step(rng, ℓ, alg::WALNUTS, params, state, ::Tuple{})
     state, _, info = transition(
         rng, ℓ, alg, params.inverse_mass, params.step_size,
         params.min_micro_steps, state, NoAdaptation()
     )
-    return state, info
+    return state, info, ()
 end
 
 info_vectors(alg::WALNUTS, θ, indices) =

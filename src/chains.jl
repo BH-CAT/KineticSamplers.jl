@@ -58,6 +58,11 @@ function step(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, ch
     return Chains(state), info
 end
 
+step(rng, ℓ, alg::AbstractKineticSampler, params, ::Chains) = throw(one_generator_for_chains(rng))
+
+one_generator_for_chains(rng) =
+    ArgumentError("Chains need a vector of generators, one per chain, got a $(typeof(rng))")
+
 """
     KineticSamplers.draws_per_step(alg)
 
@@ -108,6 +113,8 @@ is `d × n × K` and `trace.logp` is `n × K`.
 """
 run(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n::Integer) =
     run_recorded(rngs, ℓ, alg, params, chains, n, RecordPositions())
+run(rng, ℓ, alg::AbstractKineticSampler, params, ::Chains, n::Integer) =
+    throw(one_generator_for_chains(rng))
 
 """
     run_recorded(rngs, ℓ, alg, params, chains::Chains, n, recorder)

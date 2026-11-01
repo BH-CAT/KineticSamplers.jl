@@ -38,6 +38,12 @@
         @test_throws "1 generators for 3 chains" KineticSamplers.init_chains(
             [Xoshiro(1)], ℓ, alg, Θ
         )
+        @test_throws "Chains need a vector of generators" KineticSamplers.step(
+            Xoshiro(1), ℓ, alg, params, chains
+        )
+        @test_throws "Chains need a vector of generators" KineticSamplers.run(
+            Xoshiro(1), ℓ, alg, params, chains, n
+        )
     end
 
     @testset "the sampler follows the log density" begin

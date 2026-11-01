@@ -19,9 +19,13 @@ uniform distribution unchanged, so `ΔE` sums the energy changes of the integrat
 `:leapfrog` (one gradient per step). Sample with [`KineticSamplers.init`](@ref),
 [`KineticSamplers.step`](@ref) and [`KineticSamplers.run`](@ref).
 
+Each step's `info` has fields `num_steps`, `num_grads`, `energy_error` (`ΔE` of the
+proposal), `accept_prob` and `accepted`. A proposal with a non-finite `ΔE` is rejected.
+
 With `thin = K`, each [`KineticSamplers.step`](@ref) is a block of `K` transitions, so
 [`KineticSamplers.run`](@ref) keeps every `K`-th state and an [`IsokineticAdaptation`](@ref)
-updates once per block.
+updates once per block. `num_steps` and `num_grads` are then summed over the transitions,
+`energy_error` and `accept_prob` averaged, and `accepted` is whether any proposal was accepted.
 
 With `shared_steps`, [`Chains`](@ref) share each transition's number of steps: the first
 chain's generator draws them at the start of each step, before its own draws, and every chain
@@ -70,6 +74,10 @@ diverges: it keeps its starting position and draws a new velocity direction. The
 of a step grows as `√d` at a fixed error per dimension, which is what the step-size adaptation
 targets; the default threshold is about 8 standard deviations at `desired_energy_var = 1e-3`.
 [Step halving in MCLMC](@ref) analyzes how halving changes the bias of the draws.
+
+Each step's `info` has fields `num_grads`, `energy_error` (the change in energy across the step
+as taken, which the step-size adaptation uses), `step_halvings` (the `k` of a step taken as
+`2^k` steps) and `diverged`.
 
 `integrator` is as for [`MAMS`](@ref).
 """
@@ -311,20 +319,6 @@ function num_steps_scale(mean_steps)
     return k + k * (μ - (k + 1) / 2) / (k + 1 - μ)
 end
 
-"""
-    KineticSamplers.step(rng, ℓ, alg::MAMS, params::IsokineticParameters, state::IsokineticState)
-
-`alg.thin` MAMS transitions from `state`. Returns `(state′, info)`; `info` has fields
-`num_steps`, `num_grads`, `energy_error` (`ΔE` of the proposal), `accept_prob` and `accepted`.
-A proposal with a non-finite `ΔE` is rejected. For `alg.thin > 1`, `num_steps` and
-`num_grads` are summed over the transitions, `energy_error` and `accept_prob` are averaged,
-and `accepted` is whether any proposal was accepted.
-"""
-function step(rng, ℓ, alg::MAMS, params::IsokineticParameters, state::IsokineticState)
-    next, info, _ = carried_step(rng, ℓ, alg, params, state, initial_carry(alg, params, state))
-    return next, info
-end
-
 may_advance(::MAMS) = true
 
 # The first transition from `state` started, and the sums of the transitions' info. `g_state`
@@ -437,20 +431,6 @@ partial_refresh(rng, u, step, trajectory_length) =
 function refreshed(u, noise, step, trajectory_length)
     ν = sqrt(expm1(2 * step / trajectory_length) / length(u))
     return unit_vector(u .+ ν .* noise)
-end
-
-"""
-    KineticSamplers.step(rng, ℓ, alg::MCLMC, params::IsokineticParameters, state::IsokineticState)
-
-One MCLMC step from `state`. Returns `(state′, info)`; `info` has fields `num_grads`,
-`energy_error` (the change in energy across the step as taken, which the step-size adaptation
-uses), `step_halvings` (the `k` of a step taken as `2^k` steps, see [`MCLMC`](@ref)) and
-`diverged`. A step whose energy error is not finite or exceeds `alg.divergence_threshold * √d`
-in magnitude keeps `state`'s position, draws a new velocity direction and reports `diverged`.
-"""
-function step(rng, ℓ, alg::MCLMC, params::IsokineticParameters, state::IsokineticState)
-    next, info, _ = carried_step(rng, ℓ, alg, params, state, initial_carry(alg, params, state))
-    return next, info
 end
 
 may_advance(alg::MCLMC) = alg.max_step_halvings > 0

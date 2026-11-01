@@ -29,15 +29,29 @@ struct Carried{S, C}
     carry::C
 end
 
+"""
+    KineticSamplers.step(rng, ℓ, alg::AbstractKineticSampler, params, state)
+
+One step of `alg` from `state` for the log density `ℓ` (a LogDensityProblems object with
+gradients). `rng` is an `AbstractRNG` or a `Reactant.ReactantRNG`.
+
+Returns `(state′, info)`. The fields of `info` are listed in the docstring of each sampler.
+"""
+function step(rng, ℓ, alg::AbstractKineticSampler, params, state)
+    next, info, _ = carried_step(rng, ℓ, alg, params, state, initial_carry(alg, params, state))
+    return next, info
+end
+
 initial_carry(alg, params, state) = ()
-carried_step(rng, ℓ, alg::WALNUTS, params, state, ::Tuple{}) =
-    (step(rng, ℓ, alg, params, state)..., ())
 
 """
     carried_step(rng, ℓ, alg, params, state, carry)
 
 One step of `alg` from `state` and its carry (see `Carried`), returning
-`(state′, info, carry′)`, run as
+`(state′, info, carry′)`. [`KineticSamplers.step`](@ref), [`KineticSamplers.run`](@ref) and
+[`Chains`](@ref) step every sampler through this function. A sampler defines a method for it,
+or, as the [`KineticSamplers.AbstractIsokinetic`](@ref) samplers do, the five functions of
+the loop
 
     m = start_step(rng, ℓ, alg, params, state, carry)
     while advancing(alg, m)
@@ -46,12 +60,11 @@ One step of `alg` from `state` and its carry (see `Carried`), returning
     finish_step(rng, alg, params, state, carry, m)
 
 where `m` holds the step in progress and the loop is left out when `may_advance(alg)` is
-false. A sampler implements these five functions. Each `advance_step` takes at most one
-integrator step, and `start_step`, `advance_step` and `finish_step` have no loops or branches
-on traced values: the Reactant extension batches each of them over chains and runs one loop
-for all chains, until none is advancing, so every pass shares one batched gradient among the
-chains. A draw that only some calls take uses the masked forms such as
-`draw_uniform(source, T, take)`.
+false. Each `advance_step` takes at most one integrator step, and `start_step`,
+`advance_step` and `finish_step` have no loops or branches on traced values: the Reactant
+extension batches each of them over chains and runs one loop for all chains, until none is
+advancing, so every pass shares one batched gradient among the chains. A draw that only some
+calls take uses the masked forms such as `draw_uniform(source, T, take)`.
 """
 function carried_step(rng, ℓ, alg::AbstractIsokinetic, params, state, carry)
     m = start_step(rng, ℓ, alg, params, state, carry)
