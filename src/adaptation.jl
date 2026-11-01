@@ -37,18 +37,18 @@ Base.copy(moments::DiscountedMoments) =
 
 """
     WalnutsAdaptation(; num_warmup=1000, opening=75, target_accept=0.8,
-                      step_size=DualAveraging(),
-                      step_size_update=default_step_size_update(step_size),
+                      step_size_rule=DualAveraging(),
+                      step_size_update=default_step_size_update(step_size_rule),
                       mass=LowRankMassAdaptation(num_warmup - opening),
                       max_macro_steps_target=15.0, adapt_min_micro_steps=true,
                       min_micro_steps=1, max_min_micro_steps=typemax(Int),
-                      divergence_threshold=1000.0,
+                      opening_logp_drop=1000.0,
                       restart_step_size=false)
 
 Adaptation of [`WalnutsParameters`](@ref) over `num_warmup` iterations, the opening included
 (the default mass adaptation is scheduled for the rest):
 
-- the logarithm of the step size by the Optimisers.jl rule `step_size` with gradient
+- the logarithm of the step size by the Optimisers.jl rule `step_size_rule` with gradient
   `target_accept - α`. With `step_size_update = :macro_step`,
   `α` is the acceptance statistic of each macro step; with `:transition`, it is the mean over
   a transition's macro steps, or 0 if a macro step failed. The default is Stan's
@@ -66,7 +66,7 @@ Adaptation of [`WalnutsParameters`](@ref) over `num_warmup` iterations, the open
   `max_min_micro_steps`.
 
 The first `opening` iterations are relaxed: a macro step passes unless the joint log density
-drops by more than `divergence_threshold`, without a reversibility check, and the step-size
+drops by more than `opening_logp_drop`, without a reversibility check, and the step-size
 statistic is `min(1, exp(-ΔH))`. This moves a chain started far from the posterior, where no
 step halving meets `max_error`. The opening uses Euclidean dynamics whatever the `dynamics` of
 the [`WALNUTS`](@ref) sampler. After it, the adaptation starts afresh from the position,
@@ -80,7 +80,7 @@ as Stan restarts dual averaging after each metric update, so the adapted step si
 only the final inverse mass. This helps when the estimate changes late in warmup; when it
 settles early, the shorter average tends to give a smaller step size than needed.
 
-walnutpie's adaptation is `WalnutsAdaptation(; opening = 0, step_size =
+walnutpie's adaptation is `WalnutsAdaptation(; opening = 0, step_size_rule =
 walnutpie_step_size_rule(), mass = DiagonalMassAdaptation(; skip_unmoved = false))`.
 
 Run all `num_warmup` iterations with [`KineticSamplers.warmup`](@ref), or drive them with
@@ -90,7 +90,7 @@ and read the result with [`KineticSamplers.parameters`](@ref).
 struct WalnutsAdaptation{T, R, M}
     num_warmup::Int
     target_accept::T
-    step_size::R
+    step_size_rule::R
     step_size_update::Symbol
     mass::M
     max_macro_steps_target::T
@@ -98,15 +98,15 @@ struct WalnutsAdaptation{T, R, M}
     min_micro_steps::Int
     max_min_micro_steps::Int
     opening::Int
-    divergence_threshold::T
+    opening_logp_drop::T
     restart_step_size::Bool
     function WalnutsAdaptation{T, R, M}(
-            num_warmup, target_accept, step_size, step_size_update, mass, max_macro_steps_target,
+            num_warmup, target_accept, step_size_rule, step_size_update, mass, max_macro_steps_target,
             adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
-            divergence_threshold, restart_step_size
+            opening_logp_drop, restart_step_size
         ) where {T, R, M}
         check_target_accept(target_accept)
-        check_step_size_rule(step_size)
+        check_step_size_rule(step_size_rule)
         mass isa HostMassAdaptation || check_mass(mass)
         step_size_update in (:macro_step, :transition) || throw(
             ArgumentError(
@@ -134,15 +134,15 @@ struct WalnutsAdaptation{T, R, M}
                     "got $num_warmup"
             )
         )
-        isfinite(divergence_threshold) && divergence_threshold > 0 || throw(
+        isfinite(opening_logp_drop) && opening_logp_drop > 0 || throw(
             ArgumentError(
-                "divergence_threshold must be finite and positive, got $divergence_threshold"
+                "opening_logp_drop must be finite and positive, got $opening_logp_drop"
             )
         )
         return new{T, R, M}(
-            num_warmup, target_accept, step_size, step_size_update, mass, max_macro_steps_target,
+            num_warmup, target_accept, step_size_rule, step_size_update, mass, max_macro_steps_target,
             adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
-            divergence_threshold, restart_step_size
+            opening_logp_drop, restart_step_size
         )
     end
 end
@@ -165,21 +165,21 @@ default_step_size_update(rule) = :macro_step
 default_step_size_update(::DualAveraging) = :transition
 
 function WalnutsAdaptation(;
-        num_warmup = 1000, opening = 75, target_accept = 0.8, step_size = DualAveraging(),
-        step_size_update = default_step_size_update(step_size),
+        num_warmup = 1000, opening = 75, target_accept = 0.8, step_size_rule = DualAveraging(),
+        step_size_update = default_step_size_update(step_size_rule),
         mass = LowRankMassAdaptation(num_warmup - opening), max_macro_steps_target = 15.0,
         adapt_min_micro_steps = true, min_micro_steps = 1, max_min_micro_steps = typemax(Int),
-        divergence_threshold = 1000.0, restart_step_size = false
+        opening_logp_drop = 1000.0, restart_step_size = false
     )
     T = float(
         promote_type(
-            typeof(target_accept), typeof(max_macro_steps_target), typeof(divergence_threshold)
+            typeof(target_accept), typeof(max_macro_steps_target), typeof(opening_logp_drop)
         )
     )
-    return WalnutsAdaptation{T, typeof(step_size), typeof(mass)}(
-        num_warmup, target_accept, step_size, step_size_update, mass, max_macro_steps_target,
+    return WalnutsAdaptation{T, typeof(step_size_rule), typeof(mass)}(
+        num_warmup, target_accept, step_size_rule, step_size_update, mass, max_macro_steps_target,
         adapt_min_micro_steps, min_micro_steps, max_min_micro_steps, opening,
-        divergence_threshold, restart_step_size
+        opening_logp_drop, restart_step_size
     )
 end
 
@@ -303,10 +303,10 @@ restart(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState) = fresh_adapta
 restart(adapt::WalnutsAdaptation, os::OpeningState) = restart(adapt, os.astate)
 
 fresh_step_size(adapt, step_size::Real) =
-    StepSizeAdapter(step_size, adapt.step_size; adapt.target_accept)
+    StepSizeAdapter(step_size, adapt.step_size_rule; adapt.target_accept)
 
 fresh_step_size(adapt, adapter::StepSizeAdapter) = step_size_adapter(
-    copy(adapter.log_step_size), adapt.step_size,
+    copy(adapter.log_step_size), adapt.step_size_rule,
     convert(eltype(adapter.log_step_size), adapt.target_accept)
 )
 
@@ -490,7 +490,7 @@ step(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, astate::WalnutsAdaptation
 
 function step(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, os::OpeningState)
     astate, info = adaptation_step(
-        rng, ℓ, adapt, opening_algorithm(alg), os.astate, adapt.divergence_threshold
+        rng, ℓ, adapt, opening_algorithm(alg), os.astate, adapt.opening_logp_drop
     )
     remaining = os.remaining - 1
     remaining > 0 && return OpeningState(astate, remaining), info
@@ -528,19 +528,19 @@ function end_opening(adapt, alg::WALNUTS, astate)
     )
 end
 
-function adaptation_step(rng, ℓ, adapt, alg, astate, divergence_threshold)
+function adaptation_step(rng, ℓ, adapt, alg, astate, opening_logp_drop)
     h = step_size(astate)
     micro_steps = min_micro_steps(adapt, astate)
     inv_mass = current_inverse_mass(astate)
     if adapt.step_size_update === :macro_step
         state, step_size_state, info = transition(
             rng, ℓ, alg, inv_mass, h, micro_steps, astate.state, astate.step_size;
-            divergence_threshold
+            opening_logp_drop
         )
     else
         state, _, info = transition(
             rng, ℓ, alg, inv_mass, h, micro_steps, astate.state, NoAdaptation();
-            divergence_threshold
+            opening_logp_drop
         )
         α = ifelse(info.leaf_failed, zero(info.accept_stat), info.accept_stat)
         step_size_state = update(astate.step_size, α)
@@ -597,7 +597,7 @@ function run(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, os::OpeningState,
     )
     trace = adaptation_trace(adapt, alg, os.astate.state.θ, n)
     opening = adaptation_advance(
-        rng, ℓ, adapt, opening_algorithm(alg), adapt.divergence_threshold
+        rng, ℓ, adapt, opening_algorithm(alg), adapt.opening_logp_drop
     )
     astate, i = record_steps!(trace, opening, working_copy(os.astate), traced(0), copy(os.remaining))
     astate, _ = record_steps!(
@@ -607,9 +607,9 @@ function run(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, os::OpeningState,
     return astate, trace
 end
 
-# Adaptation iterations with macro steps relaxed by `divergence_threshold` (or not, for `nothing`).
-adaptation_advance(rng, ℓ, adapt, alg, divergence_threshold) =
-    astate -> adaptation_step(rng, ℓ, adapt, alg, astate, divergence_threshold)
+# Adaptation iterations with macro steps relaxed by `opening_logp_drop` (or not, for `nothing`).
+adaptation_advance(rng, ℓ, adapt, alg, opening_logp_drop) =
+    astate -> adaptation_step(rng, ℓ, adapt, alg, astate, opening_logp_drop)
 
 """
     KineticSamplers.warmup(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, θ; step_size=1.0,

@@ -331,7 +331,7 @@ const SEARCHING, REVERSING, SUCCEEDED, FAILED = 0, 1, 2, 3
 
 """
     macro_step(dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps,
-               max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp, divergence_threshold)
+               max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp, opening_logp_drop)
 
 One macro step of `dynamics` of size `h` from `(θ, ρ)` in direction `forward`, where `v = Σ ρ` is the
 velocity, `w` is `grad_velocity``(dynamics, inv_mass, grad)`, and `logp_pos` and `logp`
@@ -339,8 +339,8 @@ are the log density and the joint log density at the start. Tries
 `min_micro_steps * 2^k` micro steps of size `h / 2^k` for `k = 0, 1, …, max_step_halvings - 1`
 until the joint log density changes by at most `max_error`, then checks from the end state with
 negated momentum that no coarser count would also pass. With a numeric
-`divergence_threshold` (instead of `nothing`) the macro step is relaxed: a count passes unless
-the joint log density drops by more than `divergence_threshold`, and reversibility is not
+`opening_logp_drop` (instead of `nothing`) the macro step is relaxed: a count passes unless
+the joint log density drops by more than `opening_logp_drop`, and reversibility is not
 checked.
 
 Returns `(ok, θ, ρ, v, grad, w, logp_pos, logp, α, num_grads)` where `ok` is false if no count
@@ -350,9 +350,9 @@ relaxed).
 """
 function macro_step(
         dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ,
-        ρ, v, grad, w, logp_pos, logp, divergence_threshold
+        ρ, v, grad, w, logp_pos, logp, opening_logp_drop
     )
-    relaxed = !isnothing(divergence_threshold)
+    relaxed = !isnothing(opening_logp_drop)
     signed_h = ifelse(forward, h, -h)
     max_num_steps = min_micro_steps * 2^(max_step_halvings - 1)
     num_steps = traced(copy(min_micro_steps))
@@ -370,7 +370,7 @@ function macro_step(
         )
         num_grads += num_steps
         energy_error = abs(logp_start - logp_try)
-        within = relaxed ? logp_start - logp_try <= divergence_threshold :
+        within = relaxed ? logp_start - logp_try <= opening_logp_drop :
             energy_error <= max_error
         searching = phase == SEARCHING
         coarser_exists = num_steps > min_micro_steps
@@ -511,14 +511,14 @@ end
 
 """
     transition(draws, ℓ, alg::WALNUTS, inv_mass, h, min_micro_steps, state, adapter;
-               divergence_threshold=nothing)
+               opening_logp_drop=nothing)
 
 One WALNUTS transition from `state` with macro step size `h`, inverse mass `inv_mass` (see
 [`WalnutsParameters`](@ref)) and `min_micro_steps` micro steps in the first attempt of each
 macro step. Random values come from `draws` (an `AbstractRNG` or a `ScriptedDraws`) in the order
 momentum, then per doubling a direction and the point-selection uniforms. The acceptance
 statistic of every macro step is passed to `update(adapter, α)`. A numeric
-`divergence_threshold` relaxes every macro step (see `macro_step`).
+`opening_logp_drop` relaxes every macro step (see `macro_step`).
 
 Returns `(state′, adapter′, info)` with `info` fields `depth` (doublings kept),
 `trajectory_size` (`2^depth`), `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance
@@ -527,7 +527,7 @@ statistic over macro steps), `leaf_failed` (whether a macro step failed) and `se
 """
 function transition(
         draws, ℓ, alg::WALNUTS, inv_mass, h, min_micro_steps, state::WalnutsState,
-        adapter; divergence_threshold = nothing
+        adapter; opening_logp_drop = nothing
     )
     θ0, grad0, logp_pos0 = state.θ, state.grad, state.logp
     axes(θ0) == axes(grad0) == mass_axes(inv_mass) || throw(
@@ -548,7 +548,7 @@ function transition(
     T = typeof(logp0)
     (; max_error, max_step_halvings, max_depth) = alg
     generalized = alg.uturn === :generalized
-    randomized = alg.step_selection === :randomized && isnothing(divergence_threshold)
+    randomized = alg.step_selection === :randomized && isnothing(opening_logp_drop)
 
     # The trajectory's backward and forward ends. The end being extended moves with each leaf.
     θ_bk, ρ_bk, v_bk, grad_bk = copy(θ0), copy(ρ0), copy(v0), copy(grad0)
@@ -612,7 +612,7 @@ function transition(
         else
             ok, θ_new, ρ_new, v_new, grad_new, w_new, logp_pos_new, logp_new, α, n = macro_step(
                 dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
-                start..., divergence_threshold
+                start..., opening_logp_drop
             )
             log_ratio_new = zero(T)
             weight_new = logp_new
@@ -764,11 +764,11 @@ failure_info(failure::NamedTuple, failed) = (;
 
 """
     KineticSamplers.replay_failure(ℓ, alg::WALNUTS, params::WalnutsParameters, θ, ρ, step;
-                           divergence_threshold=nothing)
+                           opening_logp_drop=nothing)
 
 The macro step of signed size `step` from `(θ, ρ)` with `alg`'s deterministic step selection
 and `params`' inverse mass and micro steps, as recorded by `record_failures` (see
-[`WALNUTS`](@ref)); `divergence_threshold` relaxes it as during an adaptation opening.
+[`WALNUTS`](@ref)); `opening_logp_drop` relaxes it as during an adaptation opening.
 
 Returns `(; ok, num_steps, energy_change)`: whether the macro step succeeds, and for each of the
 `max_step_halvings` attempts its number of micro steps and the change in the joint log density
@@ -776,7 +776,7 @@ across it.
 """
 function replay_failure(
         ℓ, alg::WALNUTS, params::WalnutsParameters, θ, ρ, step;
-        divergence_threshold = nothing
+        opening_logp_drop = nothing
     )
     alg.step_selection === :deterministic || throw(
         ArgumentError("replay_failure needs step_selection = :deterministic")
@@ -788,7 +788,7 @@ function replay_failure(
     ok = first(
         macro_step(
             dynamics, ℓ, inv_mass, abs(step), step > 0, alg.max_error, m,
-            alg.max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp, divergence_threshold
+            alg.max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp, opening_logp_drop
         )
     )
     num_steps = [m * 2^k for k in 0:(alg.max_step_halvings - 1)]

@@ -45,7 +45,7 @@ end
 mass from every draw, and no opening.
 """
 walnutpie_adaptation(; kwargs...) = WalnutsAdaptation(;
-    step_size = KineticSamplers.walnutpie_step_size_rule(), step_size_update = :macro_step,
+    step_size_rule = KineticSamplers.walnutpie_step_size_rule(), step_size_update = :macro_step,
     mass = KineticSamplers.DiagonalMassAdaptation(; skip_unmoved = false), opening = 0, kwargs...
 )
 
@@ -53,7 +53,7 @@ function write_problem(
         io, mode, problem; initial_mass = problem.inv_mass,
         adapt = walnutpie_adaptation()
     )
-    rule = adapt.step_size
+    rule = adapt.step_size_rule
     println(io, mode, ' ', problem.target isa Funnel ? "funnel" : "gaussian")
     write_vector(io, problem.target isa Funnel ? Float64[] : problem.target.scales)
     write_vector(io, mode == "warmup" ? initial_mass : problem.inv_mass)

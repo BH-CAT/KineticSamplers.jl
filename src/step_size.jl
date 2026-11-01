@@ -146,7 +146,7 @@ it must be the rule, not part of a `Decayed` rule or an `Optimisers.OptimiserCha
 """
 function check_step_size_rule(rule)
     rule isa Optimisers.AbstractRule ||
-        throw(ArgumentError("step_size must be an Optimisers.jl rule, got $rule"))
+        throw(ArgumentError("step_size_rule must be an Optimisers.jl rule, got $rule"))
     rule isa DualAveraging || !contains_dual_averaging(rule) || throw(
         ArgumentError(
             "DualAveraging sets the log step size itself, so it cannot be part of another rule"

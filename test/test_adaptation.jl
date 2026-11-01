@@ -2,7 +2,7 @@
     alg = WALNUTS()
     # walnutpie's adaptation, without an opening, for the tests of the mechanics.
     simple(; kwargs...) = WalnutsAdaptation(;
-        opening = 0, step_size = KineticSamplers.walnutpie_step_size_rule(),
+        opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
         mass = KineticSamplers.DiagonalMassAdaptation(), kwargs...
     )
     adapt = simple()
@@ -13,7 +13,7 @@
         @test_throws "num_warmup must be at least 1 and cover the opening (75 iterations), got 50" WalnutsAdaptation(;
             num_warmup = 50, mass = KineticSamplers.DiagonalMassAdaptation()
         )
-        @test defaults.step_size == KineticSamplers.DualAveraging()
+        @test defaults.step_size_rule == KineticSamplers.DualAveraging()
         @test defaults.step_size_update === :transition
         @test defaults.mass == KineticSamplers.LowRankMassAdaptation(925)
         @test WalnutsAdaptation(; num_warmup = 500).mass ==
@@ -24,10 +24,10 @@
         @test adapt.step_size_update === :macro_step
         @test WalnutsAdaptation(;
             target_accept = 0.9f0, max_macro_steps_target = 15.0f0,
-            divergence_threshold = 1000.0f0
+            opening_logp_drop = 1000.0f0
         ) isa WalnutsAdaptation{Float32}
-        @test_throws "step_size must be an Optimisers.jl rule" WalnutsAdaptation(;
-            step_size = :adam
+        @test_throws "step_size_rule must be an Optimisers.jl rule" WalnutsAdaptation(;
+            step_size_rule = :adam
         )
         @test_throws "step_size_update must be :macro_step or :transition" WalnutsAdaptation(;
             step_size_update = :draw
@@ -45,12 +45,17 @@
             max_macro_steps_target = Inf
         )
         @test_throws "min_micro_steps must be at least 1" WalnutsAdaptation(; min_micro_steps = 0)
-        @test adapt.opening == 0 && adapt.divergence_threshold == 1000.0
-        @test WalnutsAdaptation(; divergence_threshold = 100).divergence_threshold === 100.0
-        @test_throws "divergence_threshold must be finite and positive" WalnutsAdaptation(;
-            divergence_threshold = 0.0
+        @test adapt.opening == 0 && adapt.opening_logp_drop == 1000.0
+        @test WalnutsAdaptation(; opening_logp_drop = 100).opening_logp_drop === 100.0
+        @test_throws "opening_logp_drop must be finite and positive" WalnutsAdaptation(;
+            opening_logp_drop = 0.0
         )
         @test_throws "opening must be nonnegative" WalnutsAdaptation(; opening = -1)
+        rule = KineticSamplers.DualAveraging()
+        @test_throws MethodError WalnutsAdaptation(; step_size = rule)
+        @test_throws MethodError WalnutsAdaptation(; divergence_threshold = 100.0)
+        @test_throws MethodError KineticSamplers.IsokineticAdaptation(; step_size = rule)
+        @test_throws MethodError KineticSamplers.PooledAdaptation(1000; step_size = rule)
         for mass in (
                 [1.0, 0.0], [1.0, NaN],
                 KineticSamplers.LowRankInverseMass([1.0, 1.0], [1.0 0.0]', [-1.0]),
@@ -89,7 +94,7 @@
         @test strict.state.θ == θ0
 
         # Adam's small steps shrink the step size too slowly to leave the start.
-        with_opening = simple(; opening = 75, step_size = KineticSamplers.DualAveraging())
+        with_opening = simple(; opening = 75, step_size_rule = KineticSamplers.DualAveraging())
         ostate = KineticSamplers.init(Xoshiro(0), target, with_opening, alg, θ0)
         @test ostate isa KineticSamplers.OpeningState && ostate.remaining == 75
         astate, trace = KineticSamplers.run(Xoshiro(5), target, with_opening, alg, ostate, 100)
@@ -224,7 +229,7 @@
     @testset "dual averaging" begin
         scales = [0.1, 1.0, 10.0]
         target = DiagonalGaussian(scales)
-        dual = simple(; step_size = KineticSamplers.DualAveraging())
+        dual = simple(; step_size_rule = KineticSamplers.DualAveraging())
         @test dual.step_size_update === :transition
         astate, _ = KineticSamplers.run(
             Xoshiro(2), target, dual, alg, KineticSamplers.init(Xoshiro(0), target, dual, alg, ones(3)), 500
@@ -678,7 +683,7 @@
             target = CorrelatedGaussian(fill(2.0, d), cov)
             n = 1000
             low_rank = simple(;
-                step_size = KineticSamplers.DualAveraging(),
+                step_size_rule = KineticSamplers.DualAveraging(),
                 mass = KineticSamplers.LowRankMassAdaptation(n)
             )
             astate, _ = KineticSamplers.run(
@@ -703,9 +708,9 @@
             la = KineticSamplers.LowRankMassAdaptation(100)
             freeze = la.final_start
             restarting = simple(;
-                step_size = KineticSamplers.DualAveraging(), mass = la, restart_step_size = true
+                step_size_rule = KineticSamplers.DualAveraging(), mass = la, restart_step_size = true
             )
-            keeping = simple(; step_size = KineticSamplers.DualAveraging(), mass = la)
+            keeping = simple(; step_size_rule = KineticSamplers.DualAveraging(), mass = la)
             @test !keeping.restart_step_size
             run_for(adapt, n) = first(
                 KineticSamplers.run(
@@ -927,7 +932,7 @@
             target = CorrelatedGaussian(fill(2.0, d), cov)
             n = 1000
             history = simple(;
-                step_size = KineticSamplers.DualAveraging(),
+                step_size_rule = KineticSamplers.DualAveraging(),
                 mass = KineticSamplers.HistoryMassAdaptation(n; vecs_eltype = E),
                 restart_step_size = true
             )

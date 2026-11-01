@@ -2,7 +2,7 @@ const DEFAULT_REFITS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
 
 """
     PooledAdaptation(num_warmup; block=nothing, refits=(0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5,
-                     0.6, 0.7), mass=nothing, step_size=nothing, target=nothing,
+                     0.6, 0.7), mass=nothing, step_size_rule=nothing, target=nothing,
                      burn_in_factor=1, burn_in_accept=nothing, trajectory_steps=10,
                      record_length=nothing, min_refit_blocks=10, window=nothing,
                      window_coordinates=1000, window_iterations=1, trajectory_factor=nothing,
@@ -21,7 +21,7 @@ refits must be at least `min_refit_blocks` blocks apart. After each block, the a
   chain diverged, every MAMS transition was rejected, or every WALNUTS draw returned its
   start;
 - updates the step size from the block's steps of the chains that are not stuck (of all
-  chains if every chain is stuck) by `step_size`: by default
+  chains if every chain is stuck) by `step_size_rule`: by default
   [`EnergyNewton`](@ref) for MCLMC, with `target` the energy error variance per dimension
   (`2.6e-4` by default), and for MAMS and WALNUTS [`DualAveraging`](@ref) with `gamma = 0.5`,
   starting at the current step size, with gradient `target - mean(α)` (the acceptance
@@ -113,7 +113,7 @@ struct PooledAdaptation{T, H, R}
     block::Union{Int, Nothing}
     refits::Vector{T}
     mass::H
-    step_size::R
+    step_size_rule::R
     target::Union{T, Nothing}
     burn_in_factor::T
     burn_in_accept::Union{T, Nothing}
@@ -134,7 +134,7 @@ end
 
 function PooledAdaptation(
         num_warmup::Integer; block = nothing, refits = DEFAULT_REFITS, mass = nothing,
-        step_size = nothing, target = nothing, burn_in_factor = BURN_IN_FACTOR,
+        step_size_rule = nothing, target = nothing, burn_in_factor = BURN_IN_FACTOR,
         burn_in_accept = nothing, trajectory_steps = 10, record_length = nothing,
         min_refit_blocks = 10, window = nothing, window_coordinates = 1000,
         window_iterations = 1, trajectory_factor = nothing, final = nothing,
@@ -154,7 +154,7 @@ function PooledAdaptation(
             "mass.num_warmup must equal num_warmup = $num_warmup, got $(mass.num_warmup)"
         )
     )
-    isnothing(step_size) || step_size isa EnergyNewton || check_step_size_rule(step_size)
+    isnothing(step_size_rule) || step_size_rule isa EnergyNewton || check_step_size_rule(step_size_rule)
     isnothing(target) || target > 0 ||
         throw(ArgumentError("target must be positive or nothing, got $target"))
     trajectory_steps > 0 ||
@@ -197,8 +197,8 @@ function PooledAdaptation(
             eltype(refits), typeof(trajectory_steps), typeof(burn_in_factor)
         )
     )
-    return PooledAdaptation{T, typeof(mass), typeof(step_size)}(
-        num_warmup, block, collect(T, refits), mass, step_size, target, burn_in_factor,
+    return PooledAdaptation{T, typeof(mass), typeof(step_size_rule)}(
+        num_warmup, block, collect(T, refits), mass, step_size_rule, target, burn_in_factor,
         burn_in_accept, trajectory_steps, record_length, min_refit_blocks, window,
         window_coordinates, window_iterations, trajectory_factor, final, curvature_cap,
         curvature_positions, curvature_iterations, curvature_quantile, max_mode_phase
@@ -260,7 +260,7 @@ burn_in_target(adapt::PooledAdaptation, alg::MCLMC) =
 burn_in_target(adapt::PooledAdaptation, alg) =
     min(something(adapt.burn_in_accept, block_target(adapt, alg)), block_target(adapt, alg))
 
-step_size_rule(adapt::PooledAdaptation, alg) = something(adapt.step_size, default_rule(alg))
+step_size_rule(adapt::PooledAdaptation, alg) = something(adapt.step_size_rule, default_rule(alg))
 default_rule(::MCLMC) = EnergyNewton()
 default_rule(alg) = DualAveraging(; gamma = 0.5, shift = 0)
 

@@ -75,7 +75,7 @@ end
             )
             @test_throws "DualAveraging sets the log step size itself" StepSizeAdapter(0.5, rule)
             @test_throws "DualAveraging sets the log step size itself" WalnutsAdaptation(;
-                step_size = rule
+                step_size_rule = rule
             )
         end
     end

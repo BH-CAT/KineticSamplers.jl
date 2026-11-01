@@ -250,7 +250,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         alg = WALNUTS()
         # A small target so that min_micro_steps changes during the run.
         adapt = WalnutsAdaptation(;
-            opening = 0, step_size = KineticSamplers.walnutpie_step_size_rule(),
+            opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
             mass = KineticSamplers.DiagonalMassAdaptation(), max_macro_steps_target = 4.0,
             max_min_micro_steps = cap
         )
@@ -372,7 +372,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         d = length(θ0)
         alg = WALNUTS(; uturn = :generalized)
         adapt = WalnutsAdaptation(;
-            opening = 0, step_size = rule, mass = KineticSamplers.LowRankMassAdaptation(40)
+            opening = 0, step_size_rule = rule, mass = KineticSamplers.LowRankMassAdaptation(40)
         )
         astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
         expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, astate, n)
@@ -402,7 +402,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             capacity = 8, first_fit = 5, early_every = 3, late_every = 4, vecs_eltype = E
         )
         adapt = WalnutsAdaptation(;
-            opening = 0, step_size = KineticSamplers.walnutpie_step_size_rule(), mass
+            opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(), mass
         )
         astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
         expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, astate, n)
@@ -437,7 +437,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             capacity = 8, first_fit = 5, early_every = 3, late_every = 4, vecs_eltype = Float32
         )
         adapt = WalnutsAdaptation(;
-            opening = 0, step_size = KineticSamplers.walnutpie_step_size_rule(),
+            opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
             mass = KineticSamplers.HostMassAdaptation(history)
         )
         expected_astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)

@@ -89,12 +89,12 @@ The defaults are the settings that did best on posteriordb posteriors with refer
   than walnutpie's reversibility check. `record_failures = true` adds to the trace the start
   of each failed macro step, which `KineticSamplers.replay_failure` repeats.
 - `WalnutsAdaptation(; opening = 75)`: the first 75 adaptation iterations relax the macro
-  steps (no energy tolerance or reversibility check, only a bound `divergence_threshold` on
+  steps (no energy tolerance or reversibility check, only a bound `opening_logp_drop` on
   the drop in the joint log density), then the adaptation restarts. This moves chains started
   far from the posterior, where a fixed energy tolerance cannot be met.
-- `step_size = KineticSamplers.DualAveraging()`: the Optimisers.jl rule that adapts the log step
-  size, here Stan's dual averaging, updated once per transition (a transition with a failed
-  macro step counts as acceptance 0). Any Optimisers.jl rule works; walnutpie's is
+- `step_size_rule = KineticSamplers.DualAveraging()`: the Optimisers.jl rule that adapts the
+  log step size, here Stan's dual averaging, updated once per transition (a transition with a
+  failed macro step counts as acceptance 0). Any Optimisers.jl rule works; walnutpie's is
   `KineticSamplers.walnutpie_step_size_rule()`, Adam with a `1/√t` learning-rate decay, updated
   once per macro step. `step_size_update` (`:macro_step` or `:transition`) overrides how often.
 - `mass = KineticSamplers.LowRankMassAdaptation(num_warmup - opening)`: a `LowRankInverseMass`
@@ -110,7 +110,7 @@ The defaults are the settings that did best on posteriordb posteriors with refer
   (`skip_unmoved = false` uses every draw, as walnutpie does).
 
 walnutpie's sampler is `WALNUTS(; uturn = :endpoint)` with
-`WalnutsAdaptation(; opening = 0, step_size = KineticSamplers.walnutpie_step_size_rule(),
+`WalnutsAdaptation(; opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
 mass = KineticSamplers.DiagonalMassAdaptation(; skip_unmoved = false))`.
 
 Under Reactant, pass a `Reactant.ReactantRNG`, convert the parameters and states with

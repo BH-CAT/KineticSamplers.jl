@@ -4,12 +4,12 @@
                          desired_energy_var=5e-4, warmup_steps=2.0,
                          trajectory_factor=nothing,
                          window_fraction=0.15, final_fraction=0.15,
-                         mass=nothing, step_size=DualAveraging(),
+                         mass=nothing, step_size_rule=DualAveraging(),
                          restart_step_size=false)
 
 Adaptation of [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref) over
 `num_warmup` iterations, run by [`KineticSamplers.warmup`](@ref). The step size adapts by
-- for MAMS, the Optimisers.jl rule `step_size` with gradient
+- for MAMS, the Optimisers.jl rule `step_size_rule` with gradient
   `target_accept - α`, where `α` is a transition's acceptance probability;
 - for MCLMC, the fit of Robnik et al. (2023) that targets an energy-error variance of
   `desired_energy_var` per dimension.
@@ -46,11 +46,11 @@ struct IsokineticAdaptation{T, R, M, F}
     window_fraction::T
     final_fraction::T
     mass::M
-    step_size::R
+    step_size_rule::R
     restart_step_size::Bool
     function IsokineticAdaptation{T, R, M, F}(
             num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-            trajectory_factor, window_fraction, final_fraction, mass, step_size,
+            trajectory_factor, window_fraction, final_fraction, mass, step_size_rule,
             restart_step_size
         ) where {T, R, M, F}
         isnothing(trajectory) || trajectory in (:autocorrelation, :fixed) || throw(
@@ -59,7 +59,7 @@ struct IsokineticAdaptation{T, R, M, F}
             )
         )
         check_target_accept(target_accept)
-        check_step_size_rule(step_size)
+        check_step_size_rule(step_size_rule)
         mass isa NamedTuple ? foreach(check_mass, mass) : check_mass(mass)
         isfinite(desired_energy_var) && desired_energy_var > 0 || throw(
             ArgumentError(
@@ -84,7 +84,7 @@ struct IsokineticAdaptation{T, R, M, F}
         opening >= 0 || throw(ArgumentError("opening must be nonnegative, got $opening"))
         return new{T, R, M, F}(
             num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-            trajectory_factor, window_fraction, final_fraction, mass, step_size,
+            trajectory_factor, window_fraction, final_fraction, mass, step_size_rule,
             restart_step_size
         )
     end
@@ -94,7 +94,7 @@ function IsokineticAdaptation(;
         num_warmup = 1000, opening = 75, trajectory = nothing, target_accept = 0.9,
         desired_energy_var = 5.0e-4, warmup_steps = 2.0, trajectory_factor = nothing,
         window_fraction = 0.15, final_fraction = 0.15, mass = nothing,
-        step_size = DualAveraging(), restart_step_size = false
+        step_size_rule = DualAveraging(), restart_step_size = false
     )
     T = float(
         promote_type(
@@ -105,9 +105,9 @@ function IsokineticAdaptation(;
     if isnothing(mass)
         mass = default_masses(num_warmup, trajectory, window_fraction, final_fraction)
     end
-    return IsokineticAdaptation{T, typeof(step_size), typeof(mass), typeof(trajectory_factor)}(
+    return IsokineticAdaptation{T, typeof(step_size_rule), typeof(mass), typeof(trajectory_factor)}(
         num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-        trajectory_factor, window_fraction, final_fraction, mass, step_size, restart_step_size
+        trajectory_factor, window_fraction, final_fraction, mass, step_size_rule, restart_step_size
     )
 end
 

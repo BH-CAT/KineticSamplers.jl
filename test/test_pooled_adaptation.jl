@@ -196,7 +196,7 @@ using OffsetArrays: OffsetArray
         @test_throws "EnergyNewton adapts the step size of MCLMC only" KineticSamplers.init(
             KineticSamplers.PooledAdaptation(
                 1000; refits = (),
-                step_size = KineticSamplers.EnergyNewton()
+                step_size_rule = KineticSamplers.EnergyNewton()
             ),
             MAMS(), Θ
         )
@@ -393,7 +393,7 @@ using OffsetArrays: OffsetArray
             # The step size cannot move far enough to reach the target.
             stuck = KineticSamplers.PooledAdaptation(
                 4000; block = 10, window, target = 1.0e-9,
-                step_size = KineticSamplers.EnergyNewton(; max_factor = 1.001)
+                step_size_rule = KineticSamplers.EnergyNewton(; max_factor = 1.001)
             )
             @test_throws "energy error variance per dimension" KineticSamplers.warmup(
                 rngs(), ℓ, stuck, MCLMC(), Θ
