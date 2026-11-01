@@ -57,6 +57,8 @@ end
         @test MCLMC().max_error == 0.25 && MCLMC().max_step_halvings == 3
         @test MCLMC(; divergence_threshold = 0.5).max_error == 0.5
         @test MCLMC(; max_error = 0.1f0).max_error isa Float64
+        @test MCLMC(; divergence_threshold = 1) isa MCLMC{Float64}
+        @test MCLMC(:mclachlan, 1, 1, 3) == MCLMC(; divergence_threshold = 1.0, max_error = 1.0)
         @test_throws "max_error must be positive and at most divergence_threshold" MCLMC(;
             max_error = 0.3
         )

@@ -112,10 +112,14 @@ struct DualAveraging{T} <: Optimisers.AbstractRule
     t0::T
     kappa::T
     shift::T
+    DualAveraging{T}(gamma, t0, kappa, shift) where {T} = new{T}(gamma, t0, kappa, shift)
 end
 
+DualAveraging(gamma, t0, kappa, shift) = DualAveraging{
+    float(promote_type(typeof(gamma), typeof(t0), typeof(kappa), typeof(shift))),
+}(gamma, t0, kappa, shift)
 DualAveraging(; gamma = 0.05, t0 = 10.0, kappa = 0.75, shift = log(10.0)) =
-    DualAveraging(promote(float(gamma), float(t0), float(kappa), float(shift))...)
+    DualAveraging(gamma, t0, kappa, shift)
 
 function Optimisers.init(rule::DualAveraging, x)
     T = eltype(x)

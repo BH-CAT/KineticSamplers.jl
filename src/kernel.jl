@@ -191,15 +191,20 @@ struct WalnutsParameters{T, V, I}
     step_size::T
     inverse_mass::V
     min_micro_steps::I
+    function WalnutsParameters{T, V, I}(step_size, inverse_mass, min_micro_steps) where {T, V, I}
+        step_size isa Real && !(isfinite(step_size) && step_size > 0) &&
+            throw(ArgumentError("step_size must be finite and positive, got $step_size"))
+        min_micro_steps isa Integer && min_micro_steps < 1 &&
+            throw(ArgumentError("min_micro_steps must be at least 1, got $min_micro_steps"))
+        return new{T, V, I}(step_size, inverse_mass, min_micro_steps)
+    end
 end
 
-function WalnutsParameters(step_size, inverse_mass; min_micro_steps = 1)
-    step_size isa Real && !(isfinite(step_size) && step_size > 0) &&
-        throw(ArgumentError("step_size must be finite and positive, got $step_size"))
-    min_micro_steps isa Integer && min_micro_steps < 1 &&
-        throw(ArgumentError("min_micro_steps must be at least 1, got $min_micro_steps"))
-    return WalnutsParameters(step_size, inverse_mass, min_micro_steps)
-end
+WalnutsParameters(step_size, inverse_mass, min_micro_steps) = WalnutsParameters{
+    typeof(step_size), typeof(inverse_mass), typeof(min_micro_steps),
+}(step_size, inverse_mass, min_micro_steps)
+WalnutsParameters(step_size, inverse_mass; min_micro_steps = 1) =
+    WalnutsParameters(step_size, inverse_mass, min_micro_steps)
 
 """
     WalnutsState(θ, logp, grad)

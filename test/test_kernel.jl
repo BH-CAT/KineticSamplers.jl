@@ -79,6 +79,12 @@ scripted_draws(seed, d, num_transitions, cfg) =
             0.3, ones(2);
             min_micro_steps = 0
         )
+        M = ones(2)
+        @test WalnutsParameters(0.3, M, 2) === WalnutsParameters(0.3, M; min_micro_steps = 2)
+        @test WalnutsParameters{Float64, Vector{Float64}, Int}(0.3, M, 2) ===
+            WalnutsParameters(0.3, M, 2)
+        @test_throws "step_size must be finite and positive" WalnutsParameters(0.0, ones(2), 1)
+        @test_throws "min_micro_steps must be at least 1" WalnutsParameters(0.3, ones(2), 0)
     end
 
     @testset "init checks the log density" begin

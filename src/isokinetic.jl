@@ -102,7 +102,7 @@ struct MCLMC{T}
 end
 
 MCLMC(integrator, divergence_threshold, max_error, max_step_halvings) =
-    MCLMC{promote_type(typeof(divergence_threshold), typeof(max_error))}(
+    MCLMC{float(promote_type(typeof(divergence_threshold), typeof(max_error)))}(
     integrator, divergence_threshold, max_error, max_step_halvings
 )
 MCLMC(;

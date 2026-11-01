@@ -61,6 +61,10 @@ end
         @test KineticSamplers.step_size(adapter) ≈ exp(x)
         @test KineticSamplers.adapted_step_size(adapter) ≈ exp(xbar)
         @test KineticSamplers.DualAveraging(; t0 = 5).t0 === 5.0
+        @test KineticSamplers.DualAveraging(0.05, 10, 0.75, log(10)) ==
+            KineticSamplers.DualAveraging()
+        @test KineticSamplers.DualAveraging(1, 1, 1, 1) isa KineticSamplers.DualAveraging{Float64}
+        @test KineticSamplers.DualAveraging{Float32}(0.05, 10, 0.75, log(10)).t0 === 10.0f0
         adapter32 = StepSizeAdapter(0.5f0, KineticSamplers.DualAveraging())
         @test KineticSamplers.update(adapter32, 0.3).log_step_size isa Vector{Float32}
         for rule in (
