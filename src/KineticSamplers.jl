@@ -1,6 +1,7 @@
 module KineticSamplers
 
 using ADTypes: AutoReactant
+using Compat: @compat
 using GPUArraysCore: @allowscalar
 using LinearAlgebra: LinearAlgebra, SymTridiagonal, dot, eigmax, norm, svd
 using LogDensityProblems: LogDensityOrder, capabilities, dimension, logdensity_and_gradient,
@@ -8,6 +9,18 @@ using LogDensityProblems: LogDensityOrder, capabilities, dimension, logdensity_a
 using Optimisers: Optimisers
 using Random: AbstractRNG, Xoshiro, default_rng, randn!
 using ReactantCore: @trace, promote_to_traced, within_compile
+
+@compat public WALNUTS, MAMS, MCLMC
+@compat public WalnutsAdaptation, IsokineticAdaptation, PooledAdaptation
+@compat public DiagonalMassAdaptation, LowRankMassAdaptation, HistoryMassAdaptation,
+    HostMassAdaptation, HostMassStore, StiffDirections
+@compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton
+@compat public WalnutsParameters, IsokineticParameters, LowRankInverseMass
+@compat public WalnutsState, IsokineticState, Chains
+@compat public init, init_chains, run, step, parameters, chain, warmup, refit!, replay_failure
+@compat public check_energy, energy_statistics
+@compat public Target, backend_rngs, has_hessian_vector_product,
+    logdensity_and_hessian_vector_product
 
 include("draws.jl")
 include("step_size.jl")

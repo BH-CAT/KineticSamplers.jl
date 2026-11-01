@@ -49,7 +49,7 @@ Adaptation of [`WalnutsParameters`](@ref) over `num_warmup` iterations (the defa
 adaptation is scheduled for them):
 
 - the logarithm of the step size by the Optimisers.jl rule `step_size` with gradient
-  `target_accept - α` (see [`StepSizeAdapter`](@ref)). With `step_size_update = :macro_step`,
+  `target_accept - α`. With `step_size_update = :macro_step`,
   `α` is the acceptance statistic of each macro step; with `:transition`, it is the mean over
   a transition's macro steps, or 0 if a macro step failed. The default is Stan's
   [`DualAveraging`](@ref), updated per transition; walnutpie's is
@@ -69,10 +69,9 @@ The first `opening` iterations are relaxed: a macro step passes unless the joint
 drops by more than `divergence_threshold`, without a reversibility check, and the step-size
 statistic is `min(1, exp(-ΔH))`. This moves a chain started far from the posterior, where no
 step halving meets `max_error`. The opening uses Euclidean dynamics whatever the `dynamics` of
-the [`WALNUTS`](@ref) sampler. After it, the adaptation restarts (see
-[`KineticSamplers.restart`](@ref)) from the position, step size and inverse mass reached, with
-the step size scaled by `√d` for isokinetic dynamics; the initial step size is therefore a
-Euclidean one when `opening > 0`.
+the [`WALNUTS`](@ref) sampler. After it, the adaptation starts afresh from the position,
+step size and inverse mass reached, with the step size scaled by `√d` for isokinetic dynamics;
+the initial step size is therefore a Euclidean one when `opening > 0`.
 
 With `restart_step_size`, the step-size adapter restarts from the current step size once the
 mass estimate stops changing (the last `final_fraction` of a [`LowRankMassAdaptation`](@ref),
@@ -160,7 +159,8 @@ end
 """
     walnutpie_step_size_rule()
 
-walnutpie's step-size rule, `Decayed(Optimisers.Adam(0.05, (0.8, 0.9), 1e-4); power = 0.5)`.
+walnutpie's step-size rule: `Optimisers.Adam(0.05, (0.8, 0.9), 1e-4)` with its update at
+step `t` scaled by `1/√t`.
 """
 walnutpie_step_size_rule() = Decayed(Optimisers.Adam(0.05, (0.8, 0.9), 1.0e-4); power = 0.5)
 
@@ -237,8 +237,8 @@ Base.copy(ms::DiagonalMassState) =
     WalnutsAdaptationState
 
 State of a [`WalnutsAdaptation`](@ref): the current position (field `state`, a
-[`WalnutsState`](@ref)), the step-size adapter (`step_size`), the mass estimate (`mass`, a
-[`DiagonalMassState`](@ref), a [`LowRankMassState`](@ref), a [`HistoryMassState`](@ref), or
+`WalnutsState`), the step-size adapter (`step_size`), the mass estimate (`mass`, a
+`DiagonalMassState`, a `LowRankMassState`, a `HistoryMassState`, or
 a fixed inverse mass), the
 running total and count of
 trajectory sizes, and the number of iterations.
@@ -265,8 +265,8 @@ initial_mass(grad; smoothing = 1.0e-5) = (1 - smoothing) .* abs.(grad) .+ smooth
 The adaptation state at `θ` of the log density `ℓ` (a LogDensityProblems object with
 gradients), starting from `step_size` and `inverse_mass` (ones by default; a vector holding the
 diagonal, or a [`LowRankInverseMass`](@ref)). When `adapt.mass` is a fixed inverse mass, that
-is the inverse mass and `inverse_mass` must not be given. Returns an [`OpeningState`](@ref)
-when `adapt.opening > 0`, and a [`WalnutsAdaptationState`](@ref) otherwise.
+is the inverse mass and `inverse_mass` must not be given. With `adapt.opening > 0`, the
+state starts in the opening.
 """
 function init(adapt::WalnutsAdaptation, ℓ, θ; step_size = 1.0, inverse_mass = nothing)
     state = log_density_state(ℓ, θ)
@@ -295,7 +295,7 @@ Base.copy(os::OpeningState) = OpeningState(copy(os.astate), copy(os.remaining))
 
 A new adaptation state for `adapt` at `astate`'s position, step size and inverse mass, with
 the step-size adapter, the mass estimate and the trajectory-size statistics started afresh. For
-an [`OpeningState`](@ref), this ends the opening.
+an `OpeningState`, this ends the opening.
 """
 restart(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState) = fresh_adaptation(
     adapt, astate.state, fresh_step_size(adapt, astate.step_size),
@@ -455,10 +455,10 @@ function min_micro_steps(adapt::WalnutsAdaptation, astate::WalnutsAdaptationStat
 end
 
 """
-    KineticSamplers.parameters(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState)
+    KineticSamplers.parameters(adapt::WalnutsAdaptation, astate)
 
-The [`WalnutsParameters`](@ref) of the adaptation's current state, with the adapted step size
-(see [`adapted_step_size`](@ref)).
+The [`WalnutsParameters`](@ref) of the adaptation state `astate`, with the adapted step size:
+the averaged iterate for [`DualAveraging`](@ref), and the current step size for other rules.
 """
 parameters(adapt::WalnutsAdaptation, os::OpeningState) = parameters(adapt, os.astate)
 
@@ -479,7 +479,7 @@ Base.copy(astate::WalnutsAdaptationState) = WalnutsAdaptationState(
 One adaptation iteration: a transition with the current step size, inverse mass and micro
 steps (with `step_size_update = :macro_step`, the step size takes one step per macro step),
 then an update of the step size (with `:transition`), the mass and the trajectory-size
-estimates with the new draw. For an [`OpeningState`](@ref) the transition is relaxed, and
+estimates with the new draw. During the opening the transition is relaxed, and
 after the last opening iteration the adaptation restarts. Returns `(astate′, info)`, where
 `info` adds the `step_size` and `min_micro_steps` used to the fields of
 [`KineticSamplers.step`](@ref). With a [`LowRankMassAdaptation`](@ref), `astate′` shares
@@ -570,8 +570,8 @@ adaptation_vectors(adapt::WalnutsAdaptation, θ, indices) = (;
 """
     KineticSamplers.run(rng, adapt::WalnutsAdaptation, alg::WALNUTS, ℓ, astate, n)
 
-`n` adaptation iterations in one loop (one compiled program under Reactant). For an
-[`OpeningState`](@ref), the remaining opening iterations run in a first loop, the adaptation
+`n` adaptation iterations in one loop (one compiled program under Reactant). During the
+opening, the remaining opening iterations run in a first loop, the adaptation
 restarts, and the rest run in a second loop; `n` must be at least `adapt.opening`. Returns
 `(astate′, trace)` with one column of `trace.positions` and one element of each other field
 per iteration: `trace.logp` holds the log density at each position, and the other fields are

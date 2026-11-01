@@ -103,7 +103,7 @@ struct EuclideanDynamics end
     IsokineticDynamics()
 
 The isokinetic dynamics of [`MAMS`](@ref) in a [`WALNUTS`](@ref) orbit. A state's momentum is
-`L⁻ᵀ u` for its unit velocity `u` in the whitened coordinates (see [`whitened`](@ref)), so the
+`L⁻ᵀ u` for its unit velocity `u` in the whitened coordinates (see `whitened`), so the
 U-turn checks compare whitened velocities, and its joint log density is the log density minus
 the kinetic energy gained since the start of the orbit.
 """
@@ -336,7 +336,7 @@ const SEARCHING, REVERSING, SUCCEEDED, FAILED = 0, 1, 2, 3
                max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp, divergence_threshold)
 
 One macro step of `dynamics` of size `h` from `(θ, ρ)` in direction `forward`, where `v = Σ ρ` is the
-velocity, `w` is [`grad_velocity`](@ref)`(dynamics, inv_mass, grad)`, and `logp_pos` and `logp`
+velocity, `w` is `grad_velocity``(dynamics, inv_mass, grad)`, and `logp_pos` and `logp`
 are the log density and the joint log density at the start. Tries
 `min_micro_steps * 2^k` micro steps of size `h / 2^k` for `k = 0, 1, …, max_step_halvings - 1`
 until the joint log density changes by at most `max_error`, then checks from the end state with
@@ -437,7 +437,7 @@ is at most `min_micro_steps * 2^(max_step_halvings - 1)`, and finds the smallest
 
 Returns `(ok, θ, ρ, v, grad, w, logp_pos, logp, α, num_grads, log_ratio)`, where `log_ratio` is the
 log of the backward over the forward probability of the count used (see
-[`micro_probability`](@ref)), and `ok` is false if no forward count passed or that
+`micro_probability`), and `ok` is false if no forward count passed or that
 probability ratio is 0. `α` is the acceptance statistic of the first attempt.
 """
 function macro_step_randomized(
@@ -517,10 +517,10 @@ end
 
 One WALNUTS transition from `state` with macro step size `h`, inverse mass `inv_mass` (see
 [`WalnutsParameters`](@ref)) and `min_micro_steps` micro steps in the first attempt of each
-macro step. Random values come from `draws` (an `AbstractRNG` or a [`ScriptedDraws`](@ref)) in the order
+macro step. Random values come from `draws` (an `AbstractRNG` or a `ScriptedDraws`) in the order
 momentum, then per doubling a direction and the point-selection uniforms. The acceptance
 statistic of every macro step is passed to `update(adapter, α)`. A numeric
-`divergence_threshold` relaxes every macro step (see [`macro_step`](@ref)).
+`divergence_threshold` relaxes every macro step (see `macro_step`).
 
 Returns `(state′, adapter′, info)` with `info` fields `depth` (doublings kept),
 `trajectory_size` (`2^depth`), `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance
@@ -805,8 +805,7 @@ end
     KineticSamplers.step(rng, alg::WALNUTS, ℓ, params::WalnutsParameters, state::WalnutsState)
 
 One WALNUTS transition from `state` for the log density `ℓ` (a LogDensityProblems object with
-gradients). `rng` is an `AbstractRNG`, a `Reactant.ReactantRNG` or a
-[`ScriptedDraws`](@ref).
+gradients). `rng` is an `AbstractRNG` or a `Reactant.ReactantRNG`.
 
 Returns `(state′, info)`; `info` has fields `depth` (doublings kept), `trajectory_size`
 (`2^depth`), `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance statistic over

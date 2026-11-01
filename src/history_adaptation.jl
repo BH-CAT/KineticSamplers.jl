@@ -127,7 +127,7 @@ The stored draws and gradients of a [`HistoryMassAdaptation`](@ref) (the columns
 and `grads` whose entry in `records`, their record number, is positive; `slots` holds the
 column numbers), the number of records so far, the stride, the current
 [`LowRankInverseMass`](@ref), and in `stiff` the summary of the stiff directions of the latest
-fit (see [`stiff_correction`](@ref) and [`initial_stiff_summary`](@ref)).
+fit (see `stiff_correction` and `initial_stiff_summary`).
 """
 struct HistoryMassState{M, S, I, L, F}
     draws::M
@@ -214,7 +214,7 @@ end
 
 The [`LowRankInverseMass`](@ref) and stiff summary fit at warmup draw `draw` from the stored
 draws and gradients (the columns with a positive record number in `records`), thinned evenly in
-record order to at most `ha.max_fit_draws`; see [`fit_low_rank`](@ref).
+record order to at most `ha.max_fit_draws`; see `fit_low_rank`.
 """
 function fit_from_history(
         ha::HistoryMassAdaptation, draws, grads, slots, records, previous, draw, previous_stiff

@@ -9,7 +9,7 @@
 
 Adaptation of [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref) over
 `num_warmup` iterations, run by [`KineticSamplers.warmup`](@ref). The step size adapts by
-- for MAMS, the Optimisers.jl rule `step_size` (see [`StepSizeAdapter`](@ref)) with gradient
+- for MAMS, the Optimisers.jl rule `step_size` with gradient
   `target_accept - α`, where `α` is a transition's acceptance probability;
 - for MCLMC, the fit of Robnik et al. (2023) that targets an energy-error variance of
   `desired_energy_var` per dimension.
@@ -27,14 +27,13 @@ The trajectory length is, during the main phase, `warmup_steps` times the step s
 `trajectory = :autocorrelation` the main phase is followed by a window of
 `window_fraction * num_warmup` iterations at the step size and inverse mass reached and
 trajectory length `√d` (the initial value of Robnik, Cohn-Gordon and Seljak 2025), which sets
-the trajectory length from the draws' integrated autocorrelation time `τ` (see
-[`autocorrelation_times`](@ref)): `trajectory_factor` times `√d` times `τ` in transitions,
-harmonically averaged over coordinates, for MAMS (factor 0.3, and 0.23 with
-`refresh = :langevin`, as in Robnik, Cohn-Gordon and Seljak 2025), and `trajectory_factor` times
-the step size times `τ` in steps, arithmetically averaged, for MCLMC (factor 0.4, as in
-BlackJAX). A final phase of `final_fraction * num_warmup` iterations adapts the step size again
-at that trajectory length and the inverse mass reached. `trajectory = nothing` is `:fixed` for
-MAMS and `:autocorrelation` for MCLMC.
+the trajectory length from the draws' integrated autocorrelation time `τ`: `trajectory_factor`
+times `√d` times `τ` in transitions, harmonically averaged over coordinates, for MAMS (factor
+0.3, and 0.23 with `refresh = :langevin`, as in Robnik, Cohn-Gordon and Seljak 2025), and
+`trajectory_factor` times the step size times `τ` in steps, arithmetically averaged, for MCLMC
+(factor 0.4, as in BlackJAX). A final phase of `final_fraction * num_warmup` iterations adapts
+the step size again at that trajectory length and the inverse mass reached.
+`trajectory = nothing` is `:fixed` for MAMS and `:autocorrelation` for MCLMC.
 """
 struct IsokineticAdaptation{T, R, M, F}
     num_warmup::Int
@@ -314,7 +313,7 @@ end
 adaptation_vectors(::IsokineticAdaptation, θ, indices) = (; trajectory_length = similar(θ, indices))
 
 """
-    KineticSamplers.parameters(adapt::IsokineticAdaptation, astate::IsokineticAdaptationState)
+    KineticSamplers.parameters(adapt::IsokineticAdaptation, astate)
 
 The [`IsokineticParameters`](@ref) reached: the adapted step size (the averaged iterate for
 [`DualAveraging`](@ref)), the trajectory length (tied to that step size during the main phase
@@ -402,7 +401,7 @@ end
     autocorrelation_times(positions)
 
 The integrated autocorrelation time of each row of `positions` (one column per draw), by
-Geyer's initial monotone sequence estimator (see [`initial_monotone_time`](@ref)); `NaN` for a
+Geyer's initial monotone sequence estimator (see `initial_monotone_time`); `NaN` for a
 row that does not vary.
 """
 function autocorrelation_times(positions)

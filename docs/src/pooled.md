@@ -69,11 +69,11 @@ started far from the typical set take energy errors that exceed any of these tar
 of magnitude, so the largest step the rule takes per block, and the divergences, set the step
 size there; on Gaussian and banana-shaped targets with chains started 10 standard deviations
 out, targets up to ``10^8`` times looser did not reach the typical set in fewer gradients. It
-ends once the mean log density of the blocks stops rising (see [`log_density_settled`](@ref)),
-and at the latest half way to the first refit, so the first fit, which uses the newer half of
-the records, has its records. It does not end after a block in which every chain is stuck, and
-such a block does not count toward the mean log densities. The step-size rule then restarts from
-the current step size.
+ends once the mean log density of the blocks stops rising (the mean over the last 5 blocks is
+at most 2 standard errors above the mean over the 5 before), and at the latest half way to the
+first refit, so the first fit, which uses the newer half of the records, has its records. It
+does not end after a block in which every chain is stuck, and such a block does not count toward
+the mean log densities. The step-size rule then restarts from the current step size.
 
 ## What happens after each block
 
@@ -116,7 +116,7 @@ refit the inverse mass is fixed and only the step size adapts.
 ## Blocks
 
 A block is a number of MCLMC steps, MAMS transitions or WALNUTS draws, fixed when the block run
-is compiled. By default it gives about 300 blocks per warmup (see [`block_length`](@ref)). The
+is compiled. By default it gives about 300 blocks per warmup. The
 step-size rules update once per block, and what they need is a number of blocks, not of steps:
 a longer block only makes each update less noisy. Refits must be at least `min_refit_blocks`
 blocks apart (10 by default), so that the step size settles between them;
@@ -129,10 +129,10 @@ correction from the geometric mean of the draw covariance and the inverse gradie
 with at most `max_rank = 100` directions, at most `max_wide = 80` of them wider than the
 diagonal scale. With `mass.stiff`, the fit also shrinks the inverse mass along stiff directions
 (see [`StiffDirections`](@ref)). Their Hessian-vector products are by default those of the
-target (see [`KineticSamplers.negative_hessian_products`](@ref)): of the log density on the
-host, which must then have them (see [`KineticSamplers.has_hessian_vector_product`](@ref)), and
-with Reactant those of the log density if it has them and otherwise forward-mode differentiation
-by Enzyme of its gradient, compiled. `StiffDirections(hvp)` uses `hvp` instead.
+target: of the log density on the host, which must then have them (see
+[`KineticSamplers.has_hessian_vector_product`](@ref)), and with Reactant those of the log density
+if it has them and otherwise forward-mode differentiation by Enzyme of its gradient, compiled.
+`StiffDirections(hvp)` uses `hvp` instead.
 
 Records are spaced by the time the dynamics advance, not by blocks. With ``r`` the
 `record_length`, by default ``\sqrt d`` (the MCLMC trajectory length during adaptation), and
@@ -229,11 +229,11 @@ positions (200 by default) evenly spaced among the positions of the stored recor
 step size biased the variances of the two curved coordinates up to five-fold, and the cap from
 the 0.99 quantile removed the bias, where a cap from the median did not.
 
-[`cap_step_size!`](@ref) computes the cap once the inverse mass is final: right after the last
+The warmup computes the cap once the inverse mass is final: right after the last
 refit, or without refits at the end of the adaptation, from records stored over the whole
 adaptation after the burn-in. It finds ``\lambda_{\max}`` at each position by
-`curvature_iterations` (12 by default) Lanczos steps with full reorthogonalization (see
-[`lanczos_coefficients`](@ref)), on Hessian-vector products at `K` positions at a time. The
+`curvature_iterations` (12 by default) Lanczos steps with full reorthogonalization, on
+Hessian-vector products at `K` positions at a time. The
 products are, in order of preference:
 
 - the log density's own, if it defines
@@ -241,10 +241,10 @@ products are, in order of preference:
   [`KineticSamplers.has_hessian_vector_product`](@ref), or has the dense Hessian
   (LogDensityProblems capabilities of order 2);
 - with Reactant, forward-mode differentiation by Enzyme of the gradient;
-- on the host, central differences of the gradient (see [`whitened_hessian_products`](@ref)).
+- on the host, central differences of the gradient.
 
-With Reactant the Lanczos steps run on the device in one compiled program per `K` positions
-(see [`curvature_coefficients`](@ref)): the positions and starting vectors move to the device
+With Reactant the Lanczos steps run on the device in one compiled program per `K` positions:
+the positions and starting vectors move to the device
 once, and only the tridiagonal matrices come back. Each product counts as two gradients, so the
 cap costs ``2 \times 12 \times 200 = 4800`` gradients by default, or ``4800/K`` per chain.
 With refits these count toward `num_warmup`; without refits they come after it. With `K = 4`
@@ -285,17 +285,17 @@ MAMS transition:
 
 - `window_coordinates` evenly spaced coordinates;
 - the coordinates of the position, scaled by the diagonal of the inverse mass, along its
-  directions whose eigenvalue is not 1 (see [`window_projections`](@ref)). These are the directions
+  directions whose eigenvalue is not 1. These are the directions
   the fit found to be wide or narrow, and among many coordinates, evenly spaced ones can miss
   them;
 - the log density.
 
 The integrated autocorrelation time ``\tau`` of each recorded row is estimated from all chains
-together, as in Stan (Vehtari et al. 2021), without rank normalization or splitting (see
-[`multichain_times`](@ref) and [`window_times`](@ref); the history holds the times of each
-window). With ``\gamma_t`` the mean over chains of the autocovariance at lag ``t`` of each chain
-about its own mean, ``W`` the mean of the chains' variances and ``B/n`` the variance of the
-chain means over ``n`` steps, the autocorrelation at lag ``t \ge 1`` is
+together, as in Stan (Vehtari et al. 2021), without rank normalization or splitting; the
+history holds the times of each window. With ``\gamma_t`` the mean over chains of the
+autocovariance at lag ``t`` of each chain about its own mean, ``W`` the mean of the chains'
+variances and ``B/n`` the variance of the chain means over ``n`` steps, the autocorrelation at
+lag ``t \ge 1`` is
 
 ```math
 \rho_t = 1 - \frac{W - \gamma_t}{\widehat{\mathrm{var}}^+}, \qquad

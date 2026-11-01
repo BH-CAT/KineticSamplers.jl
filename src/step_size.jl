@@ -2,8 +2,8 @@
     StepSizeAdapter(step_size, rule; target_accept=0.8)
 
 Adaptation of the logarithm of the step size by the Optimisers.jl `rule`: each
-[`update`](@ref) with an acceptance statistic `α` applies `rule` with gradient
-`target_accept - α`. The rule can be any Optimisers.jl rule, a [`Decayed`](@ref) one, or
+`update` with an acceptance statistic `α` applies `rule` with gradient
+`target_accept - α`. The rule can be any Optimisers.jl rule, a `Decayed` one, or
 [`DualAveraging`](@ref).
 """
 struct StepSizeAdapter{V, R, S, T}
@@ -104,8 +104,8 @@ averaged(rule::Decayed, (inner, _), x) = averaged(rule.rule, inner, x)
 Nesterov's dual averaging as in Stan, as an Optimisers.jl rule: at step `t` the parameter
 moves to `μ - sqrt(t) / gamma * H̄ₜ`, where `H̄ₜ` is the running mean of the gradients with
 `t0` pseudo-observations at zero and `μ` is the initial parameter plus `shift`. The state
-keeps the average of these iterates with weights `t^-kappa`, which
-[`adapted_step_size`](@ref) returns for the step size.
+keeps the average of these iterates with weights `t^-kappa`, which gives the step size once
+adaptation ends.
 """
 struct DualAveraging{T} <: Optimisers.AbstractRule
     gamma::T
@@ -138,7 +138,7 @@ averaged(::DualAveraging, state, x) = state.mean
     check_step_size_rule(rule)
 
 `rule`, if it can adapt the step size: [`DualAveraging`](@ref) sets the log step size itself, so
-it must be the rule, not part of a [`Decayed`](@ref) rule or an `Optimisers.OptimiserChain`.
+it must be the rule, not part of a `Decayed` rule or an `Optimisers.OptimiserChain`.
 """
 function check_step_size_rule(rule)
     rule isa Optimisers.AbstractRule ||

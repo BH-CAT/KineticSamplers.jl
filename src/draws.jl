@@ -8,7 +8,7 @@ A source of pre-drawn random values for a sampler, consumed in order:
 - one element of `uniforms` per point selection (uniform on (0, 1)).
 
 Running out of any of the three streams throws an error. Under Reactant compilation the
-check cannot run inside the compiled program; call [`check_draws`](@ref) on the result instead.
+check cannot run inside the compiled program; call `check_draws` on the result instead.
 """
 struct ScriptedDraws{N <: AbstractMatrix, D <: AbstractVector, U <: AbstractVector, C <: AbstractVector}
     normals::N
@@ -124,7 +124,7 @@ end
 
 A source of a chain's draws for one [`MAMS`](@ref) step whose numbers of integrator steps come
 from `uniforms`, which several chains share: the `j`-th transition of the step draws its
-number of steps from `uniforms[j]` (see [`step_count_uniform`](@ref)) and every other value
+number of steps from `uniforms[j]` (see `step_count_uniform`) and every other value
 from `source`.
 """
 struct SharedSteps{S, U <: AbstractVector}
@@ -142,8 +142,8 @@ masked_uniform(s::SharedSteps, ::Type{T}, take) where {T} = masked_uniform(s.sou
     step_count_uniform(source, T, take, j)
 
 The uniform draw of type `T` that sets the number of integrator steps of the `j`-th transition
-of a [`MAMS`](@ref) step, taken only where `take` holds (see [`draw_uniform`](@ref)): from
-`source`, or the shared `uniforms[j]` of a [`SharedSteps`](@ref).
+of a [`MAMS`](@ref) step, taken only where `take` holds (see `draw_uniform`): from
+`source`, or the shared `uniforms[j]` of a `SharedSteps`.
 """
 step_count_uniform(source, ::Type{T}, take, j) where {T} = draw_uniform(source, T, take)
 
@@ -159,6 +159,6 @@ shared_uniform(s::SharedSteps, ::Type{T}, j) where {T} =
     draw_noise(source, θ, take)
 
 The standard normal noise of a partial velocity refresh with the axes of `θ`, taken only where
-`take` holds: a momentum draw from `source` (see [`draw_momentum`](@ref)).
+`take` holds: a momentum draw from `source` (see `draw_momentum`).
 """
 draw_noise(source, θ, take) = draw_momentum(source, θ, take)

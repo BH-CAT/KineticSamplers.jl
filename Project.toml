@@ -5,6 +5,7 @@ authors = ["Paul Tiede <ptiede91@gmail.com> and contributors"]
 
 [deps]
 ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
+Compat = "34da2185-b29b-5c13-b0c7-acf172513d20"
 GPUArraysCore = "46192b85-c4d5-4398-a991-12ede77f4527"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
@@ -20,6 +21,7 @@ KineticSamplersReactantExt = "Reactant"
 
 [compat]
 ADTypes = "1.19"
+Compat = "4.10"
 Enzyme = "0.13"
 GPUArraysCore = "0.2"
 LinearAlgebra = "1"

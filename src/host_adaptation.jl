@@ -4,11 +4,11 @@
 The adaptation of `history` with its store of draws and its fits on the host, between runs of
 [`KineticSamplers.run`](@ref). A run samples with a fixed inverse mass, and its trace adds, for
 each iteration, the draw's gradient (`grads`, one column per iteration), whether the draw moved
-(`kept`, see [`moved`](@ref)), and the warmup iteration it belongs to (`iteration`, from 0; it
-restarts at 0 when the opening ends). [`refit!`](@ref) then passes the run's draws to a
-[`HostMassStore`](@ref) and fits as `history` would. Every fit must fall on the last iteration
-of a run, and the store's arrays and the fit (with the stiff directions' Hessian-vector
-products) live on the host.
+away from the start of its orbit (`kept`), and the warmup iteration it belongs to
+(`iteration`, from 0; it restarts at 0 when the opening ends). [`refit!`](@ref) then passes the
+run's draws to a [`HostMassStore`](@ref) and fits as `history` would. Every fit must fall on
+the last iteration of a run, and the store's arrays and the fit (with the stiff directions'
+Hessian-vector products) live on the host.
 """
 struct HostMassAdaptation{H <: HistoryMassAdaptation}
     history::H
@@ -49,10 +49,9 @@ mass_info(::HostMassAdaptation, iteration, state, info) =
     HostMassStore(adapt::WalnutsAdaptation, astate)
 
 The host side of the [`HostMassAdaptation`](@ref) `adapt.mass` for the adaptation state
-`astate` (from [`KineticSamplers.init`](@ref), on the host): the [`HistoryMassState`](@ref)
-`mass` of the stored draws, the fit inverse mass and its stiff summary, and `next`, the warmup
-iteration of the next draw. It holds plain arrays, so it can be serialized with the adaptation
-state; [`with_store_mass`](@ref) puts its inverse mass back into an adaptation state.
+`astate` (from [`KineticSamplers.init`](@ref), on the host): the stored draws, the fit inverse
+mass and its stiff summary, and `next`, the warmup iteration of the next draw. It holds plain
+arrays, so it can be serialized with the adaptation state.
 """
 mutable struct HostMassStore{M <: HistoryMassState}
     mass::M
@@ -77,11 +76,12 @@ host_copy(inverse_mass::LowRankInverseMass) = LowRankInverseMass(
 )
 
 """
-    refit!(store::HostMassStore, adapt::WalnutsAdaptation, astate, trace; device=identity)
+    KineticSamplers.refit!(store::HostMassStore, adapt::WalnutsAdaptation, astate, trace;
+                           device=identity)
 
 Passes the draws of a run's `trace` (see [`HostMassAdaptation`](@ref)) to `store`, fitting
 when one is due, and returns `astate`, the state the run returned, with the new inverse mass
-(see [`with_store_mass`](@ref)) when a fit happened. Throws if a fit falls before the last
+when a fit happened. Throws if a fit falls before the last
 iteration of the run, or if the run does not continue the store.
 """
 function refit!(store::HostMassStore, adapt, astate, trace; device = identity)

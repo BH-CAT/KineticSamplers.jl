@@ -62,7 +62,7 @@ end
 
 For each column `p` of `start`, an estimate of the largest eigenvalue of a symmetric operator
 `A_p` by `iterations` Lanczos steps with full reorthogonalization started at that column (see
-[`lanczos_coefficients`](@ref)).
+`lanczos_coefficients`).
 """
 largest_eigenvalues(apply, start, iterations) =
     tridiagonal_eigmax(lanczos_coefficients(apply, start, iterations)...)
@@ -81,7 +81,7 @@ mass_scale(inv_mass::LowRankInverseMass) = inv_mass.stds
 
 The function `V ->` the matrix whose column `p` is `Lᵀ H(x_p) L V[:, p]`, for `H` the Hessian
 of the negative log density `ℓ` at the column `x_p` of `X` and `L` the factor of
-`inverse_mass` (see [`whitened`](@ref)), on the host. The products of `H` are
+`inverse_mass` (see `whitened`), on the host. The products of `H` are
 [`KineticSamplers.logdensity_and_hessian_vector_product`](@ref) if `ℓ` has them (see
 [`KineticSamplers.has_hessian_vector_product`](@ref)), and otherwise central differences of the
 gradients of `ℓ`: with `u = L v`, `H u ≈ (∇(x - t u) - ∇(x + t u)) / 2t` for the gradient `∇`
@@ -127,10 +127,10 @@ to_backend(::Nothing, x) = x
 """
     curvature_coefficients(backend, target, inverse_mass, X, start, iterations)
 
-The [`lanczos_coefficients`](@ref) of the whitened Hessians of the negative log density of
+The `lanczos_coefficients` of the whitened Hessians of the negative log density of
 `target` at the columns of `X` (on the host), started at the columns of `start`, on `backend`,
 returned on the host. On the host the products come from
-[`whitened_hessian_products`](@ref); with Reactant the whole Lanczos iteration is one compiled
+`whitened_hessian_products`; with Reactant the whole Lanczos iteration is one compiled
 program, and so are the products: those of the log density if it has them (see
 [`KineticSamplers.has_hessian_vector_product`](@ref)), and otherwise forward-mode
 differentiation with Enzyme of its gradient.
@@ -144,9 +144,9 @@ curvature_coefficients(::Nothing, target, inverse_mass, X, start, iterations) =
 
 The largest eigenvalue `λ_max` of the whitened Hessian `Lᵀ H L` of the negative log density of
 the [`KineticSamplers.Target`](@ref) (or log density) `target` at each column of `X`, with `L`
-the factor of `inverse_mass` (see [`whitened`](@ref)), by `iterations` Lanczos steps from starts
-drawn from `rng` (see [`lanczos_coefficients`](@ref)), on `width` columns at a time (see
-[`curvature_coefficients`](@ref)), the last group padded with copies of the last column. Returns
+the factor of `inverse_mass` (see `whitened`), by `iterations` Lanczos steps from starts
+drawn from `rng` (see `lanczos_coefficients`), on `width` columns at a time (see
+`curvature_coefficients`), the last group padded with copies of the last column. Returns
 `λ_max` and the number of Hessian-vector products, `width` per Lanczos step and group.
 """
 function largest_curvatures(

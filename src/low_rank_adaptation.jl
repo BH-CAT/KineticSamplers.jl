@@ -174,7 +174,7 @@ The kept draws and gradients of a [`LowRankMassAdaptation`](@ref) (columns of `d
 `grads` in a ring starting at column `start + 1`, `count` of them, the first `split` in the
 foreground), the current window size, the draw of the last estimate, the current
 [`LowRankInverseMass`](@ref), and in `stiff` the summary of the stiff directions of the latest
-estimate (see [`stiff_correction`](@ref) and [`initial_stiff_summary`](@ref)).
+estimate (see `stiff_correction` and `initial_stiff_summary`).
 """
 struct LowRankMassState{M, S, I, L, F}
     draws::M
@@ -304,7 +304,7 @@ end
 
 The [`LowRankInverseMass`](@ref) and stiff summary estimated at warmup draw `draw` from the
 `count` draws and gradients held in the ring of columns starting at column `start + 1` (`slots`
-holds the column numbers); see [`fit_low_rank`](@ref).
+holds the column numbers); see `fit_low_rank`.
 """
 function estimate_low_rank(
         la::LowRankMassAdaptation, draws, grads, slots, start, count, previous, draw = 0,
@@ -324,12 +324,11 @@ const FIT_BLOCK_ROWS = 8192
 
 The [`LowRankInverseMass`](@ref) estimated by the adaptation `la` at warmup draw `draw` from
 the columns `columns[1:count]` of `draws` and `grads`, in the order they were drawn, and the
-summary of its `stiff` directions (see [`stiff_correction`](@ref), and `previous_stiff` before
+summary of its `stiff` directions (see `stiff_correction`, and `previous_stiff` before
 `stiff.from`); or `previous` and `previous_stiff` if
 the estimate is not finite, as when a coordinate of the draws does not vary.
-Outside the full space (see [`full_space`](@ref)), `columns` has
-[`estimate_columns`](@ref)`(la)` entries, and the draws are standardized and reduced
-`FIT_BLOCK_ROWS` rows at a time.
+Outside the full space (`full_space(la, d)`), `columns` has `estimate_columns(la)` entries,
+and the draws are standardized and reduced `FIT_BLOCK_ROWS` rows at a time.
 """
 function fit_low_rank(
         la, draws, grads, columns, count, previous, draw,
@@ -436,8 +435,8 @@ end
     span_basis(data, F)
 
 Orthonormal columns spanning the columns of `data`, one per column of `data`, built from its
-Gram matrix (see [`span_coefficients`](@ref)) and orthonormalized once more (see
-[`orthonormalized`](@ref)), with zero columns for directions with singular values below
+Gram matrix (see `span_coefficients`) and orthonormalized once more (see
+`orthonormalized`), with zero columns for directions with singular values below
 `√(size(data, 2) eps(F))` times the largest. The second pass restores orthonormality for
 nearly parallel columns, whose Gram matrix has the square of their condition number.
 """
@@ -510,7 +509,7 @@ end
 
 Coordinates on the span of the columns of `hcat(draws, grads)`, each with `k` columns, from
 their Gram matrix `gram`: the coefficients `C` of the basis `hcat(draws, grads) * C` (see
-[`span_coefficients`](@ref)), and the coordinates of `draws` and `grads` in it.
+`span_coefficients`), and the coordinates of `draws` and `grads` in it.
 """
 function span_coordinates(gram, k, F)
     coefficients = span_coefficients(gram, F)

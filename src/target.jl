@@ -129,7 +129,7 @@ Reactant it runs one compiled program per type and shape of `θ` and `V`, kept i
 the products of the log density if it has them (see
 [`KineticSamplers.has_hessian_vector_product`](@ref)), and otherwise on forward-mode
 differentiation with Enzyme of its gradient, in the mode of
-[`KineticSamplers.forward_mode`](@ref).
+`KineticSamplers.forward_mode`.
 """
 function negative_hessian_products(::Nothing, target)
     ℓ = target.ℓ
@@ -170,7 +170,7 @@ run_chains(::Nothing, target, rngs, alg, params, chains, n) =
 """
     run_block(target::KineticSamplers.Target, rngs, alg, params, chains::Chains, trace, n, recorder)
 
-The [`run_recorded`](@ref) of `chains` for the log density of `target`, on its backend, as
+The `run_recorded` of `chains` for the log density of `target`, on its backend, as
 `(chains′, trace′)`. `trace` is `nothing` or the `trace′` of an earlier call with the same
 `alg`, `n`, `recorder` and shapes. With Reactant the results are written into the memory of
 `chains` and `trace`, which Reactant reuses for them: `chains′` and `trace′` are `chains` and

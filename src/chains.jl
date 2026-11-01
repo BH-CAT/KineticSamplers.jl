@@ -63,7 +63,7 @@ end
 Upper bounds on the random values one [`KineticSamplers.step`](@ref) of `alg` draws, as
 `(momenta, directions, uniforms)`: momentum vectors, trajectory directions and uniform numbers.
 For [`MAMS`](@ref) with `refresh = :langevin`, the noise of the partial refreshes comes in
-addition, one momentum vector per integrator step (see [`draw_noise`](@ref)).
+addition, one momentum vector per integrator step (see `draw_noise`).
 """
 draws_per_step(alg::MCLMC) = (2, 0, 0)
 draws_per_step(alg::MAMS) = (alg.thin, 0, (alg.refresh === :full ? 2 : 1) * alg.thin)
@@ -82,7 +82,7 @@ end
     step_sources(rngs, alg, T)
 
 The sources of the chains' draws for one step: `rngs`, or for [`MAMS`](@ref) with
-`shared_steps` each wrapped as a [`SharedSteps`](@ref) with `alg.thin` uniform draws of type
+`shared_steps` each wrapped as a `SharedSteps` with `alg.thin` uniform draws of type
 `T` from the first generator.
 """
 step_sources(rngs, alg, T) = rngs
@@ -110,7 +110,7 @@ run(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n::Integer)
     run_recorded(rngs, alg, ℓ, params, chains::Chains, n, recorder)
 
 The [`KineticSamplers.run`](@ref) of `chains`, with a trace whose positions are recorded as
-`recorder` says: [`RecordPositions`](@ref), [`NoPositions`](@ref) or [`RecordWindow`](@ref).
+`recorder` says: `RecordPositions`, `NoPositions` or `RecordWindow`.
 """
 function run_recorded(rngs::AbstractVector, alg::Sampler, ℓ, params, chains::Chains, n, recorder)
     length(rngs) == num_chains(chains) || throw(
@@ -148,7 +148,7 @@ struct NoPositions end
 Records in the trace of a run, in place of the positions, the coordinates `rows` of the
 positions as `coordinates`, `length(rows) × n × K`, and their projections on the directions of
 the low-rank inverse mass of the parameters as `projections`, `r × n × K` (see
-[`window_projections`](@ref)).
+`window_projections`).
 """
 struct RecordWindow{R}
     rows::R

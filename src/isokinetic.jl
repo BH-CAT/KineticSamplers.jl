@@ -25,7 +25,7 @@ updates once per block.
 
 With `shared_steps`, [`Chains`](@ref) share each transition's number of steps: the first
 chain's generator draws them at the start of each step, before its own draws, and every chain
-uses them (see [`SharedSteps`](@ref)). The number is drawn independently of the states from
+uses them. The number is drawn independently of the states from
 the same distribution as without sharing, so each chain on its own is a MAMS chain;
 the chains are independent given the shared numbers. Every chain then takes the same number of
 integrator steps, so chains stepped together in one batched program finish their transitions
@@ -214,7 +214,7 @@ end
 """
     unwhitened(inv_mass, u)
 
-`L u` (see [`whitened`](@ref)), which takes a velocity in the whitened coordinates to the
+`L u` (see `whitened`), which takes a velocity in the whitened coordinates to the
 original ones.
 """
 unwhitened(inv_mass::AbstractVector, u) = sqrt.(inv_mass) .* u

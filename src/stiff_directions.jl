@@ -7,8 +7,7 @@ fraction `from` of its warmup on, following the stiff-core correction of Comrade
 `FisherLowRank`. `hvp(θ, V)` returns the Hessian of the negative log density at `θ` times
 each column of the matrix `V`; under Reactant it must trace. Without `hvp`, the
 [`KineticSamplers.warmup`](@ref) of a [`PooledAdaptation`](@ref) takes the product from its
-[`KineticSamplers.Target`](@ref) (see [`KineticSamplers.negative_hessian_products`](@ref)), and
-the other adaptations reject the directions.
+[`KineticSamplers.Target`](@ref), and the other adaptations reject the directions.
 
 In the coordinates whitened by the estimate, a block of `block` orthonormal columns takes
 `iterations` steps of subspace iteration on the Hessians at `draws` of the held draws, evenly
@@ -71,7 +70,7 @@ stiff_slots(stiff::StiffDirections) = stiff.directions
     stiff_with_products(stiff, target::Target)
 
 `stiff`, or for [`StiffDirections`](@ref) without a Hessian-vector product the same directions
-with the product of `target` (see [`KineticSamplers.negative_hessian_products`](@ref)).
+with the product of `target` (see `KineticSamplers.negative_hessian_products`).
 """
 stiff_with_products(stiff, target) = stiff
 
@@ -92,7 +91,7 @@ check_stiff_products(::StiffDirections{Nothing}) = throw(
 """
     initial_stiff_summary(stiff, inverse_mass)
 
-The summary of a fit that applies no stiff directions (see [`stiff_correction`](@ref)) for the
+The summary of a fit that applies no stiff directions (see `stiff_correction`) for the
 [`LowRankInverseMass`](@ref) `inverse_mass`: NaN curvatures, none active and a zero block, or
 `(;)` without `stiff`.
 """
@@ -145,7 +144,7 @@ end
     stiff_draws(stiff, draws, grads, columns, count, T)
 
 The `stiff.draws` draws, and the gradients of `stiff.block` draws, evenly spaced among the
-columns `columns[1:count]` of `draws` and `grads` (see [`fit_low_rank`](@ref)), with element
+columns `columns[1:count]` of `draws` and `grads` (see `fit_low_rank`), with element
 type `T`, or `nothing` without `stiff`.
 """
 stiff_draws(::Nothing, draws, grads, columns, count, T) = nothing
@@ -165,7 +164,7 @@ end
 
 The directions and eigenvalues of `inverse_mass` with the stiff directions of `stiff` (see
 [`StiffDirections`](@ref)) found from the Hessians at the columns of `draws`, starting from
-`previous_basis` and the whitened `grads` (see [`stiff_draws`](@ref)), and their summary
+`previous_basis` and the whitened `grads` (see `stiff_draws`), and their summary
 `(; curvatures, bulk, cap, active, basis)`: the curvatures `ψ` of the `stiff.directions`
 stiffest directions, the bulk curvature `κ`, the cap `level κ`, the number of directions with
 `ψ` above the cap, which are the ones scaled, and the last block, ordered by mean curvature, in
@@ -243,7 +242,7 @@ end
     whiten_on_top(inverse_mass, directions, shrink)
 
 The directions and eigenvalues of `L B Lᵀ`, where `L` is the factor of `inverse_mass` (see
-[`whitened`](@ref)) and `B = I + directions (shrink - 1) directionsᵀ` scales the whitened
+`whitened`) and `B = I + directions (shrink - 1) directionsᵀ` scales the whitened
 coordinates along the orthonormal `directions`. In the scaled coordinates the result is
 `A B A` with `A = I + U (√Λ - 1) Uᵀ`, which is the identity outside the span of `U` and
 `directions` and is diagonalized on it.

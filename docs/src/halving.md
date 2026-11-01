@@ -42,7 +42,7 @@ Each result is a numbered claim with its assumptions and one of four labels:
 
 ## Setting and notation
 
-The sampler is the one in `src/isokinetic.jl` (`start_step`, `advance_step` and `finish_step`).
+The sampler is [`MCLMC`](@ref) with `max_step_halvings > 0`.
 
 - ``z = (x, u) \in \mathbb R^d \times S^{d-1}``. The target is
   ``\mu(dx\,du) \propto e^{-S(x)}\,dx\,\sigma(du)``, with ``\sigma`` uniform on the sphere.
@@ -353,12 +353,13 @@ This is a second modification that is not reversible.
   of macro steps.
   - Each macro step draws its micro-step count from a two-point distribution on the smallest
     passing count and the next finer one. The paper weights the two equally;
-    `macro_step_randomized` in this package uses 2/3 and 1/3.
+    `WALNUTS(; step_selection = :randomized)` in this package uses 2/3 and 1/3.
   - Orbit points are weighted by the ratio of backward to forward probabilities (equations 16–17),
     and reversibility follows from GIST (Theorem 3).
   - By Lemma 1 the backward smallest count is at most the forward one, so the randomization turns
     many reversal mismatches into finite weights instead of rejections. The deterministic variant,
-    `macro_step`, instead fails the macro step when a coarser count passes from the reversed end.
+    `step_selection = :deterministic`, instead fails the macro step when a coarser count passes
+    from the reversed end.
   - Remark 3 of the paper notes that refining within the same macro interval makes reversal
     failures rarer. MCLMC halving has this property, since ``\Psi_k`` always covers time ``h``,
     which is what makes ``\beta_j`` small in Claim 6.1.
