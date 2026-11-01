@@ -33,7 +33,7 @@ together, where with separate numbers each pass runs until the longest transitio
 ends. A single chain draws its own numbers either way. With `refresh = :langevin` every
 transition has the same number of steps and `shared_steps` has no effect.
 """
-struct MAMS
+struct MAMS <: AbstractIsokinetic
     integrator::Symbol
     thin::Int
     shared_steps::Bool
@@ -73,7 +73,7 @@ targets; the default threshold is about 8 standard deviations at `desired_energy
 
 `integrator` is as for [`MAMS`](@ref).
 """
-struct MCLMC{T}
+struct MCLMC{T} <: AbstractIsokinetic
     integrator::Symbol
     divergence_threshold::T
     max_error::T
@@ -107,7 +107,7 @@ MCLMC(;
     max_step_halvings = 3,
 ) = MCLMC(integrator, divergence_threshold, max_error, max_step_halvings)
 
-const Isokinetic = Union{MAMS, MCLMC}
+metropolis_adjusted(::MCLMC) = false
 
 function check_integrator(integrator)
     integrator in (:mclachlan, :leapfrog) || throw(
@@ -116,7 +116,7 @@ function check_integrator(integrator)
     return integrator
 end
 
-gradients_per_step(alg::Isokinetic) = alg.integrator === :mclachlan ? 2 : 1
+gradients_per_step(alg::AbstractIsokinetic) = alg.integrator === :mclachlan ? 2 : 1
 
 """
     IsokineticParameters(step_size, trajectory_length, inverse_mass)
@@ -165,11 +165,11 @@ Base.copy(state::IsokineticState) =
     IsokineticState(copy(state.θ), copy(state.u), copy(state.logp), copy(state.grad))
 
 """
-    KineticSamplers.init(rng, ℓ, alg::Union{MAMS, MCLMC}, θ)
+    KineticSamplers.init(rng, ℓ, alg::AbstractIsokinetic, θ)
 
 The [`IsokineticState`](@ref) at `θ` of the log density `ℓ`, with a velocity drawn from `rng`.
 """
-function init(rng, ℓ, alg::Isokinetic, θ)
+function init(rng, ℓ, alg::AbstractIsokinetic, θ)
     length(θ) >= 2 ||
         throw(ArgumentError("isokinetic dynamics need at least 2 dimensions, got $(length(θ))"))
     state = log_density_state(ℓ, θ)

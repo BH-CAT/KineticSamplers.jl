@@ -234,7 +234,7 @@ Base.copy(astate::IsokineticAdaptationState) = IsokineticAdaptationState(
 )
 
 """
-    KineticSamplers.init(rng, ℓ, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, θ;
+    KineticSamplers.init(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, θ;
                  step_size=nothing, inverse_mass=nothing)
 
 The adaptation state at `θ` for the main phase of `adapt` (see
@@ -243,37 +243,42 @@ The adaptation state at `θ` for the main phase of `adapt` (see
 when the inverse mass is fixed).
 """
 function init(
-        rng, ℓ, adapt::IsokineticAdaptation, alg::Isokinetic, θ; step_size = nothing,
+        rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, θ; step_size = nothing,
         inverse_mass = nothing
     )
     state = init(rng, ℓ, alg, θ)
     d = length(θ)
     mass = mass_adaptation(adapt, alg)
     inverse_mass = initial_inverse_mass(mass, inverse_mass, θ)
-    h = float(something(step_size, sqrt(d) / (alg isa MAMS ? 5 : 4)))
-    steps = alg isa MAMS ? adapt.warmup_steps : zero(adapt.warmup_steps)
-    L = alg isa MAMS ? steps * h : sqrt(oftype(h, d))
+    h = float(something(step_size, default_step_size(alg, d)))
+    steps, L = initial_trajectory(adapt, alg, h, d)
     return IsokineticAdaptationState(
         state, fresh_step_size(adapt, alg, h), fresh_mass(mass, θ, inverse_mass),
         traced(convert(typeof(h), L)), traced(convert(typeof(h), steps)), traced(0)
     )
 end
 
+# The main phase's steps per trajectory length (0: not tied to the step size) and first length.
+initial_trajectory(adapt::IsokineticAdaptation, ::MAMS, h, d) =
+    (adapt.warmup_steps, adapt.warmup_steps * h)
+initial_trajectory(adapt::IsokineticAdaptation, ::MCLMC, h, d) =
+    (zero(adapt.warmup_steps), sqrt(oftype(h, d)))
+
 """
-    KineticSamplers.step(rng, ℓ, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, astate)
+    KineticSamplers.step(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, astate)
 
 One adaptation iteration: a [`KineticSamplers.step`](@ref) of `alg` with the current parameters,
 then an update of the step size, the mass estimate and (while it is tied to the step size) the
 trajectory length. Returns `(astate′, info)`, where `info` adds the `step_size` and
 `trajectory_length` used to the fields of the sampler's `info`.
 """
-function step(rng, ℓ, adapt::IsokineticAdaptation, alg::Isokinetic, astate::IsokineticAdaptationState)
+function step(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, astate::IsokineticAdaptationState)
     h = step_size(astate.step_size)
     L = astate.trajectory_length
     params = IsokineticParameters(h, L, mass_estimate(astate.mass))
     state, info = step(rng, ℓ, alg, params, astate.state)
     adapter = update_step_size(alg, astate.step_size, info, length(state.θ))
-    kept = alg isa MAMS ? info.accepted : !info.diverged
+    kept = kept_draw(alg, info)
     mass_adapt = mass_adaptation(adapt, alg)
     mass = observe_mass(mass_adapt, astate.mass, astate.iteration, state.θ, state.grad, kept)
     adapter = restart_at_frozen_mass(adapt, mass_adapt, adapter, astate.iteration)
@@ -285,7 +290,7 @@ function step(rng, ℓ, adapt::IsokineticAdaptation, alg::Isokinetic, astate::Is
 end
 
 """
-    KineticSamplers.run(rng, ℓ, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, astate, n)
+    KineticSamplers.run(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, astate, n)
 
 `n` adaptation iterations ([`KineticSamplers.step`](@ref)) in one loop, which is one compiled
 program under Reactant. Returns `(astate′, trace)` as for the sampler's
@@ -293,7 +298,7 @@ program under Reactant. Returns `(astate′, trace)` as for the sampler's
 compiled run reuses `astate`'s buffers for `astate′`, so `astate` cannot be used after the call.
 """
 function run(
-        rng, ℓ, adapt::IsokineticAdaptation, alg::Isokinetic,
+        rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic,
         astate::IsokineticAdaptationState, n::Integer
     )
     trace = adaptation_trace(adapt, alg, astate.state.θ, n)
@@ -301,6 +306,10 @@ function run(
     astate, _ = record_steps!(trace, advance, working_copy(astate), traced(0), n)
     return astate, trace
 end
+
+# Whether the mass adaptation observes the step's draw.
+kept_draw(::MAMS, info) = info.accepted
+kept_draw(::MCLMC, info) = !info.diverged
 
 adaptation_vectors(::IsokineticAdaptation, θ, indices) = (; trajectory_length = similar(θ, indices))
 
@@ -322,7 +331,7 @@ trajectory_length(astate::IsokineticAdaptationState, h) = ifelse(
 )
 
 """
-    KineticSamplers.warmup(rng, ℓ, adapt::IsokineticAdaptation, alg::Union{MAMS, MCLMC}, θ;
+    KineticSamplers.warmup(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, θ;
                    step_size=nothing, inverse_mass=nothing)
 
 All phases of `adapt` from `θ` (see [`IsokineticAdaptation`](@ref)), each a
@@ -333,14 +342,12 @@ on the host. Returns `(state, params, traces)`: the [`IsokineticState`](@ref) re
 `final`).
 """
 function warmup(
-        rng, ℓ, adapt::IsokineticAdaptation, alg::Isokinetic, θ; step_size = nothing,
+        rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, θ; step_size = nothing,
         inverse_mass = nothing
     )
     n_main, n_window, n_final = phase_lengths(adapt, alg)
     autocorrelation = trajectory_rule(adapt, alg) === :autocorrelation
-    autocorrelation && alg isa MAMS && alg.thin > 1 && throw(
-        ArgumentError("the autocorrelation window needs MAMS with thin = 1, got $(alg.thin)")
-    )
+    autocorrelation && check_window_thinning(alg)
     θ, inverse_mass, opening = isokinetic_opening(rng, ℓ, adapt, alg, θ, inverse_mass)
     astate = init(rng, ℓ, adapt, alg, θ; step_size, inverse_mass)
     astate, main = run(rng, ℓ, adapt, alg, astate, n_main)
@@ -378,6 +385,10 @@ function isokinetic_opening(rng, ℓ, adapt::IsokineticAdaptation, alg, θ, inve
     estimate = fixed ? nothing : parameters(walnuts, astate).inverse_mass
     return astate.state.θ, estimate, (; opening = trace)
 end
+
+check_window_thinning(::MCLMC) = nothing
+check_window_thinning(alg::MAMS) = alg.thin == 1 ||
+    throw(ArgumentError("the autocorrelation window needs MAMS with thin = 1, got $(alg.thin)"))
 
 function autocorrelation_trajectory_length(adapt, alg::MAMS, params, positions)
     τ = filter(isfinite, autocorrelation_times(positions))

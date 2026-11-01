@@ -42,14 +42,14 @@ The state of chain `k`.
 chain(chains::Chains, k) = unstack_chain(chains.state, k)
 
 """
-    KineticSamplers.step(rngs, ℓ, alg::Union{WALNUTS, MAMS, MCLMC}, params, chains::Chains)
+    KineticSamplers.step(rngs, ℓ, alg::AbstractKineticSampler, params, chains::Chains)
 
 One [`KineticSamplers.step`](@ref) of each chain in `chains`, chain `k` drawing from `rngs[k]`,
 with the shared parameters `params`. Returns `(chains′, info)`, where each field of `info` holds
 the chains' values of that field of a single chain's `info`, as a vector. Under Reactant, the
 chains step together in one batched program.
 """
-function step(rngs::AbstractVector, ℓ, alg::Sampler, params, chains::Chains)
+function step(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )
@@ -97,14 +97,14 @@ end
 shared_uniforms(source, ::Type{T}, n) where {T} = T[draw_uniform(source, T) for _ in 1:n]
 
 """
-    KineticSamplers.run(rngs, ℓ, alg::Union{WALNUTS, MAMS, MCLMC}, params, chains::Chains, n)
+    KineticSamplers.run(rngs, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n)
 
 `n` calls of the [`KineticSamplers.step`](@ref) of `chains` in one loop, which is one compiled
 program under Reactant. Returns `(chains′, trace)`, where each field of `trace` is that of a
 single chain's [`KineticSamplers.run`](@ref) with a trailing chain dimension: `trace.positions`
 is `d × n × K` and `trace.logp` is `n × K`.
 """
-run(rngs::AbstractVector, ℓ, alg::Sampler, params, chains::Chains, n::Integer) =
+run(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n::Integer) =
     run_recorded(rngs, ℓ, alg, params, chains, n, RecordPositions())
 
 """
@@ -113,7 +113,7 @@ run(rngs::AbstractVector, ℓ, alg::Sampler, params, chains::Chains, n::Integer)
 The [`KineticSamplers.run`](@ref) of `chains`, with a trace whose positions are recorded as
 `recorder` says: `RecordPositions`, `NoPositions` or `RecordWindow`.
 """
-function run_recorded(rngs::AbstractVector, ℓ, alg::Sampler, params, chains::Chains, n, recorder)
+function run_recorded(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n, recorder)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )

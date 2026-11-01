@@ -190,7 +190,7 @@ end
 # its finish are batched over the chains, and the advances are one loop over all chains that
 # runs until none is advancing, in which a chain that has stopped keeps its step in progress.
 function step_scripted(
-        draws, ℓ, alg::KineticSamplers.StepMachine, params, state, carry;
+        draws, ℓ, alg::KineticSamplers.AbstractIsokinetic, params, state, carry;
         noise = nothing
     )
     K = size(state.θ, 2)

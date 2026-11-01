@@ -1,6 +1,14 @@
 using KineticSamplers: MAMS, MCLMC, IsokineticAdaptation, IsokineticParameters, IsokineticState
 using LinearAlgebra: Adjoint, dot, norm
 
+@testset "sampler types" begin
+    @test WALNUTS() isa KineticSamplers.AbstractKineticSampler
+    @test !(WALNUTS() isa KineticSamplers.AbstractIsokinetic)
+    @test MAMS() isa KineticSamplers.AbstractIsokinetic
+    @test MCLMC() isa KineticSamplers.AbstractIsokinetic
+    @test KineticSamplers.AbstractIsokinetic <: KineticSamplers.AbstractKineticSampler
+end
+
 function correlated_target(d)
     A = randn(Xoshiro(1), d, d)
     return CorrelatedGaussian(zeros(d), A * A' / d + 0.1I)

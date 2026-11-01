@@ -7,6 +7,8 @@ CurrentModule = KineticSamplers
 ## Samplers
 
 ```@docs
+AbstractKineticSampler
+AbstractIsokinetic
 WALNUTS
 MAMS
 MCLMC

@@ -35,7 +35,7 @@ The step size, inverse mass and micro steps per macro step are [`WalnutsParamete
 which [`WalnutsAdaptation`](@ref) tunes. Sample with [`KineticSamplers.init`](@ref),
 [`KineticSamplers.step`](@ref) and [`KineticSamplers.run`](@ref).
 """
-struct WALNUTS{T, R, D}
+struct WALNUTS{T, R, D} <: AbstractKineticSampler
     max_error::T
     max_step_halvings::Int
     max_depth::Int

@@ -160,7 +160,7 @@ start_chains(::Nothing, rngs, target, alg, Θ) = init_chains(rngs, target.ℓ, a
 The [`KineticSamplers.run`](@ref) of `chains` for the log density of `target`, on its backend
 (see [`KineticSamplers.Target`](@ref)).
 """
-run(rngs::AbstractVector, target::Target, alg::Sampler, params, chains::Chains, n::Integer) =
+run(rngs::AbstractVector, target::Target, alg::AbstractKineticSampler, params, chains::Chains, n::Integer) =
     run_chains(target.backend, rngs, target, alg, params, chains, n)
 
 run_chains(::Nothing, rngs, target, alg, params, chains, n) =

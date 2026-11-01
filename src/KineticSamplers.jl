@@ -10,7 +10,7 @@ using Optimisers: Optimisers
 using Random: AbstractRNG, Xoshiro, randn!
 using ReactantCore: @trace, promote_to_traced, within_compile
 
-@compat public WALNUTS, MAMS, MCLMC
+@compat public AbstractKineticSampler, AbstractIsokinetic, WALNUTS, MAMS, MCLMC
 @compat public WalnutsAdaptation, IsokineticAdaptation, PooledAdaptation
 @compat public DiagonalMassAdaptation, LowRankMassAdaptation, HistoryMassAdaptation,
     HostMassAdaptation, HostMassStore, StiffDirections
@@ -25,6 +25,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 include("draws.jl")
 include("step_size.jl")
 include("inverse_mass.jl")
+include("samplers.jl")
 include("kernel.jl")
 include("isokinetic.jl")
 include("sampling.jl")

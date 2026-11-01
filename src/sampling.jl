@@ -1,7 +1,5 @@
-const Sampler = Union{WALNUTS, MAMS, MCLMC}
-
 """
-    KineticSamplers.run(rng, ℓ, alg::Union{WALNUTS, MAMS, MCLMC}, params, state, n)
+    KineticSamplers.run(rng, ℓ, alg::AbstractKineticSampler, params, state, n)
 
 `n` calls of [`KineticSamplers.step`](@ref) in one loop, which is one compiled program under
 Reactant.
@@ -10,7 +8,7 @@ Returns `(state′, trace)`: `trace.positions` has one column per step, `trace.l
 log density at each of those positions, and the other fields of `trace` are vectors of the
 `info` fields of [`KineticSamplers.step`](@ref).
 """
-function run(rng, ℓ, alg::Sampler, params, state, n::Integer)
+function run(rng, ℓ, alg::AbstractKineticSampler, params, state, n::Integer)
     trace = sampler_trace(alg, state.θ, n)
     function advance(carried)
         next, info, carry = carried_step(rng, ℓ, alg, params, carried.state, carried.carry)
@@ -35,8 +33,6 @@ initial_carry(alg, params, state) = ()
 carried_step(rng, ℓ, alg::WALNUTS, params, state, ::Tuple{}) =
     (step(rng, ℓ, alg, params, state)..., ())
 
-const StepMachine = Union{MAMS, MCLMC}
-
 """
     carried_step(rng, ℓ, alg, params, state, carry)
 
@@ -57,7 +53,7 @@ for all chains, until none is advancing, so every pass shares one batched gradie
 chains. A draw that only some calls take uses the masked forms such as
 `draw_uniform(source, T, take)`.
 """
-function carried_step(rng, ℓ, alg::StepMachine, params, state, carry)
+function carried_step(rng, ℓ, alg::AbstractIsokinetic, params, state, carry)
     m = start_step(rng, ℓ, alg, params, state, carry)
     if may_advance(alg)
         # A traced loop writes its final values into the objects it starts from.

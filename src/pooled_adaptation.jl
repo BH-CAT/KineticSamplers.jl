@@ -264,13 +264,13 @@ block_target(adapt::PooledAdaptation, ::MAMS) = something(adapt.target_accept, 0
 block_target(adapt::PooledAdaptation, ::WALNUTS) = something(adapt.target_accept, 0.8)
 
 function check_targets(adapt::PooledAdaptation, alg)
-    alg isa MCLMC && !isnothing(adapt.target_accept) && throw(
+    !metropolis_adjusted(alg) && !isnothing(adapt.target_accept) && throw(
         ArgumentError(
-            "target_accept sets the acceptance target of MAMS and WALNUTS; MCLMC aims at " *
-                "desired_energy_var"
+            "target_accept sets the acceptance target of MAMS and WALNUTS; " *
+                "$(nameof(typeof(alg))) aims at desired_energy_var"
         )
     )
-    !(alg isa MCLMC) && !isnothing(adapt.desired_energy_var) && throw(
+    metropolis_adjusted(alg) && !isnothing(adapt.desired_energy_var) && throw(
         ArgumentError(
             "desired_energy_var sets the energy error target of MCLMC; $(nameof(typeof(alg))) " *
                 "aims at target_accept"
@@ -682,8 +682,8 @@ The adaptation state for chains at the columns of `Θ` (on the host), starting f
 [`LowRankInverseMass`](@ref) of the rank of the fits), in the burn-in.
 """
 function init(
-        adapt::PooledAdaptation, alg::Sampler, Θ::AbstractMatrix; step_size = nothing,
-        inverse_mass = nothing
+        adapt::PooledAdaptation, alg::AbstractKineticSampler, Θ::AbstractMatrix;
+        step_size = nothing, inverse_mass = nothing
     )
     check_targets(adapt, alg)
     d, K = size(Θ)
@@ -694,9 +694,9 @@ function init(
         )
     )
     rule = step_size_rule(adapt, alg)
-    rule isa EnergyNewton && !(alg isa MCLMC) &&
+    rule isa EnergyNewton && metropolis_adjusted(alg) &&
         throw(ArgumentError("EnergyNewton adapts the step size of MCLMC only, got $alg"))
-    adapt.curvature_cap === true && !(alg isa MCLMC) &&
+    adapt.curvature_cap === true && metropolis_adjusted(alg) &&
         throw(ArgumentError("the curvature cap limits the step size of MCLMC only, got $alg"))
     check_refit_spacing(adapt, alg)
     h = float(something(step_size, default_step_size(alg, d)))
@@ -948,7 +948,8 @@ end
 Whether the warmup caps the step size by the curvature: `adapt.curvature_cap`, by default for
 MCLMC only.
 """
-curvature_capped(adapt::PooledAdaptation, alg) = something(adapt.curvature_cap, alg isa MCLMC)
+curvature_capped(adapt::PooledAdaptation, alg) =
+    something(adapt.curvature_cap, !metropolis_adjusted(alg))
 
 step_size_cap(pstate::PooledState) = isnothing(pstate.curvature) ?
     oftype(pstate.record_length, Inf) : pstate.curvature.step_size_cap
@@ -1122,7 +1123,12 @@ The gradients per chain of the final phase: `adapt.final`, or by default 10% of 
 for MAMS, whose acceptance depends on the trajectory length, and none for MCLMC.
 """
 final_length(adapt::PooledAdaptation, alg) =
-    something(adapt.final, alg isa MAMS ? round(Int, 0.1 * adapt.num_warmup) : 0)
+    something(adapt.final, default_final_length(adapt, alg))
+default_final_length(adapt, ::MAMS) = round(Int, 0.1 * adapt.num_warmup)
+default_final_length(adapt, alg) = 0
+
+has_window(adapt::PooledAdaptation, ::WALNUTS) = false
+has_window(adapt::PooledAdaptation, ::AbstractIsokinetic) = adapt.window > 0
 
 """
     KineticSamplers.warmup(rngs, target, adapt::PooledAdaptation, alg, Θ; step_size=nothing,
@@ -1161,7 +1167,7 @@ autocorrelation times of its recorded coordinates, projections and log density a
 trajectory length it gave.
 """
 function warmup(
-        rngs, ℓ, adapt::PooledAdaptation, alg::Sampler, Θ::AbstractMatrix;
+        rngs, ℓ, adapt::PooledAdaptation, alg::AbstractKineticSampler, Θ::AbstractMatrix;
         step_size = nothing, inverse_mass = nothing, between_blocks = nothing, check = true
     )
     target = as_target(ℓ)
@@ -1190,7 +1196,7 @@ function warmup(
             mass = to_backend(target.backend, pstate.inverse_mass)
             empty!(energies)
         else
-            alg isa MCLMC && push!(energies, host_energy(trace))
+            metropolis_adjusted(alg) || push!(energies, host_energy(trace))
         end
         chains = hook(chains, :adaptation, block, pstate.gradients)
     end
@@ -1203,9 +1209,9 @@ function warmup(
     end
     history = merge(pstate.history, (; pstate.curvature))
     goal = block_target(adapt, alg)
-    if alg isa WALNUTS || adapt.window == 0
+    if !has_window(adapt, alg)
         warn_restarts(pstate.history)
-        alg isa MCLMC && check && check_energy(energies, d; desired_energy_var = goal)
+        !metropolis_adjusted(alg) && check && check_energy(energies, d; desired_energy_var = goal)
         return chains, parameters(adapt, pstate), history
     end
     h = capped_step_size(pstate)
@@ -1253,7 +1259,7 @@ function warmup(
         end
     end
     warn_restarts(pstate.history)
-    alg isa MCLMC && check && check_energy(energies, d; desired_energy_var = goal)
+    !metropolis_adjusted(alg) && check && check_energy(energies, d; desired_energy_var = goal)
     return chains, parameters(adapt, pstate),
         merge(history, (; trajectory_length = L, windows = Tuple(windows)))
 end
