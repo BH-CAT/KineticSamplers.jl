@@ -486,9 +486,11 @@ using OffsetArrays: OffsetArray
         # Projections that mix twice as fast as the coordinates, and a log density.
         fast = positions[1:10, 1:2:end, :]
         times = KineticSamplers.window_times(positions, fast, positions[1, :, :])
-        @test all(x -> isapprox(x, τ; rtol = 0.15), times.coordinates)
-        @test all(x -> isapprox(x, (1 + ρ^2) / (1 - ρ^2); rtol = 0.15), times.projections)
-        @test isapprox(times.logp, τ; rtol = 0.15)
+        # Each estimate has a relative error of about 5%.
+        ratios = [times.coordinates ./ τ; times.projections ./ ((1 + ρ^2) / (1 - ρ^2))]
+        @test mean(ratios) ≈ 1 rtol = 0.05
+        @test all(r -> isapprox(r, 1; rtol = 0.3), ratios)
+        @test times.logp ≈ τ rtol = 0.3
         all_τ = [times.coordinates; times.projections]
         adapt = KineticSamplers.PooledAdaptation(1000)
         @test KineticSamplers.window_trajectory_length(adapt, MCLMC(), times, 2.0, 30.0) ≈

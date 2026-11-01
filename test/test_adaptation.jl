@@ -768,7 +768,7 @@
                 θ = [Float64(done), randn(Xoshiro(done))]
                 ms =
                     KineticSamplers.observe_mass(
-                    ha, ms, done - 1, θ, randn(Xoshiro(-done), d),
+                    ha, ms, done - 1, θ, randn(Xoshiro(n + done), d),
                     moved[done]
                 )
                 stored = ms.records .> 0
