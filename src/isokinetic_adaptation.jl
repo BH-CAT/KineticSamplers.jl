@@ -8,7 +8,8 @@
                          restart_step_size=false)
 
 Adaptation of [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref) over
-`num_warmup` iterations, run by [`KineticSamplers.warmup`](@ref). The step size adapts by
+`num_warmup` iterations, the opening included, run by [`KineticSamplers.warmup`](@ref). The step
+size adapts by
 - for MAMS, the Optimisers.jl rule `step_size_rule` with gradient
   `target_accept - α`, where `α` is a transition's acceptance probability;
 - for MCLMC, the fit of Robnik et al. (2023) that targets an energy-error variance of
@@ -20,19 +21,20 @@ the mass estimate stops changing, as for [`WalnutsAdaptation`](@ref).
 
 First, `opening` iterations of the relaxed WALNUTS opening (see [`WalnutsAdaptation`](@ref))
 move a chain started far away to the posterior and give the initial inverse mass; the
-isokinetic adaptation starts afresh from there. The opening is not counted in `num_warmup`.
+isokinetic adaptation starts afresh from there and runs the other `num_warmup - opening`
+iterations.
 
 The trajectory length is, during the main phase, `warmup_steps` times the step size for MAMS
 (as in BlackJAX) and `√d` for MCLMC. With `trajectory = :fixed` that is the result. With
 `trajectory = :autocorrelation` the main phase is followed by a window of
-`window_fraction * num_warmup` iterations at the step size and inverse mass reached and
-trajectory length `√d` (the initial value of Robnik, Cohn-Gordon and Seljak 2025), which sets
+`window_fraction * (num_warmup - opening)` iterations at the step size and inverse mass reached
+and trajectory length `√d` (the initial value of Robnik, Cohn-Gordon and Seljak 2025), which sets
 the trajectory length from the draws' integrated autocorrelation time `τ`: `trajectory_factor`
 times `√d` times `τ` in transitions, harmonically averaged over coordinates, for MAMS (factor
 0.3, and 0.23 with `refresh = :langevin`, as in Robnik, Cohn-Gordon and Seljak 2025), and
 `trajectory_factor` times the step size times `τ` in steps, arithmetically averaged, for MCLMC
-(factor 0.4, as in BlackJAX). A final phase of `final_fraction * num_warmup` iterations adapts
-the step size again at that trajectory length and the inverse mass reached.
+(factor 0.4, as in BlackJAX). A final phase of `final_fraction * (num_warmup - opening)`
+iterations adapts the step size again at that trajectory length and the inverse mass reached.
 `trajectory = nothing` is `:fixed` for MAMS and `:autocorrelation` for MCLMC.
 """
 struct IsokineticAdaptation{T, R, M, F}
@@ -79,9 +81,15 @@ struct IsokineticAdaptation{T, R, M, F}
                     "got $window_fraction and $final_fraction"
             )
         )
-        num_warmup >= 1 ||
-            throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
         opening >= 0 || throw(ArgumentError("opening must be nonnegative, got $opening"))
+        rule = something(trajectory, :autocorrelation)
+        n_main = first(phase_lengths(num_warmup - opening, rule, window_fraction, final_fraction))
+        n_main >= 1 || throw(
+            ArgumentError(
+                "num_warmup = $num_warmup leaves no main-phase iterations after the opening " *
+                    "($opening iterations) and the $rule phases"
+            )
+        )
         return new{T, R, M, F}(
             num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
             trajectory_factor, window_fraction, final_fraction, mass, step_size_rule,
@@ -103,7 +111,7 @@ function IsokineticAdaptation(
         )
     )
     if isnothing(mass)
-        mass = default_masses(num_warmup, trajectory, window_fraction, final_fraction)
+        mass = default_masses(num_warmup - opening, trajectory, window_fraction, final_fraction)
     end
     return IsokineticAdaptation{T, typeof(step_size_rule), typeof(mass), typeof(trajectory_factor)}(
         num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
@@ -116,26 +124,27 @@ trajectory_rule(adapt::IsokineticAdaptation, ::MCLMC) =
     something(adapt.trajectory, :autocorrelation)
 
 """
-The numbers of main, window and final iterations in `num_warmup` iterations with trajectory
-rule `trajectory`.
+The numbers of main, window and final iterations in the `n` iterations after the opening with
+trajectory rule `trajectory`.
 """
-function phase_lengths(num_warmup, trajectory, window_fraction, final_fraction)
-    trajectory === :fixed && return num_warmup, 0, 0
-    n_window = round(Int, window_fraction * num_warmup)
-    n_final = round(Int, final_fraction * num_warmup)
-    return num_warmup - n_window - n_final, n_window, n_final
+function phase_lengths(n, trajectory, window_fraction, final_fraction)
+    trajectory === :fixed && return n, 0, 0
+    n_window = round(Int, window_fraction * n)
+    n_final = round(Int, final_fraction * n)
+    return n - n_window - n_final, n_window, n_final
 end
 
 phase_lengths(adapt::IsokineticAdaptation, alg) = phase_lengths(
-    adapt.num_warmup, trajectory_rule(adapt, alg), adapt.window_fraction, adapt.final_fraction
+    adapt.num_warmup - adapt.opening, trajectory_rule(adapt, alg), adapt.window_fraction,
+    adapt.final_fraction
 )
 
 # The default low-rank adaptation over the main phase, for each trajectory rule `trajectory`
 # allows.
-function default_masses(num_warmup, trajectory, window_fraction, final_fraction)
+function default_masses(n, trajectory, window_fraction, final_fraction)
     rules = isnothing(trajectory) ? (:fixed, :autocorrelation) : (trajectory,)
     lengths = map(rules) do rule
-        max(first(phase_lengths(num_warmup, rule, window_fraction, final_fraction)), 1)
+        max(first(phase_lengths(n, rule, window_fraction, final_fraction)), 1)
     end
     return NamedTuple{rules}(map(LowRankMassAdaptation, lengths))
 end

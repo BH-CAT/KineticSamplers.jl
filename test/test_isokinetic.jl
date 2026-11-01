@@ -425,11 +425,20 @@ end
         @test adapt.target_accept == 0.9
         @test KineticSamplers.trajectory_rule(adapt, MAMS()) === :fixed
         @test KineticSamplers.trajectory_rule(adapt, MCLMC()) === :autocorrelation
-        @test KineticSamplers.mass_adaptation(adapt, MAMS()).num_warmup == 1000
-        @test KineticSamplers.mass_adaptation(adapt, MCLMC()).num_warmup == 700
+        @test KineticSamplers.mass_adaptation(adapt, MAMS()).num_warmup == 925
+        @test KineticSamplers.mass_adaptation(adapt, MCLMC()).num_warmup == 647
+        @test KineticSamplers.phase_lengths(adapt, MCLMC()) == (647, 139, 139)
         fixed = IsokineticAdaptation(1000; trajectory = :fixed)
         @test KineticSamplers.trajectory_rule(fixed, MCLMC()) === :fixed
-        @test KineticSamplers.mass_adaptation(fixed, MCLMC()).num_warmup == 1000
+        @test KineticSamplers.mass_adaptation(fixed, MCLMC()).num_warmup == 925
+        @test KineticSamplers.phase_lengths(IsokineticAdaptation(76; trajectory = :fixed), MAMS()) ==
+            (1, 0, 0)
+        @test_throws "num_warmup = 75 leaves no main-phase iterations after the opening" IsokineticAdaptation(
+            75; trajectory = :fixed
+        )
+        @test_throws "and the autocorrelation phases" IsokineticAdaptation(
+            79; window_fraction = 0.45, final_fraction = 0.45
+        )
         diagonal = KineticSamplers.DiagonalMassAdaptation()
         @test KineticSamplers.mass_adaptation(IsokineticAdaptation(1000; mass = diagonal), MAMS()) ===
             diagonal
@@ -525,6 +534,7 @@ end
         phases = KineticSamplers.trajectory_rule(adapt, alg) === :fixed ? (:main,) :
             (:main, :window, :final)
         @test keys(traces) == (adapt.opening > 0 ? (:opening, phases...) : phases)
+        @test sum(trace -> length(trace.logp), traces) == num_warmup
         _, trace = KineticSamplers.run(rng, ℓ, alg, params, state, 20_000)
         if alg isa MAMS
             @test 0.8 < mean(trace.accept_prob) < 0.97
