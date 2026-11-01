@@ -116,7 +116,14 @@ function check_integrator(integrator)
     return integrator
 end
 
-gradients_per_step(alg::AbstractIsokinetic) = alg.integrator === :mclachlan ? 2 : 1
+gradients_per_step(alg::MAMS) = integrator_gradients(alg.integrator)
+gradients_per_step(alg::MCLMC) = integrator_gradients(alg.integrator)
+
+# Gradients per step of the integrator named `integrator`.
+integrator_gradients(integrator) = integrator === :mclachlan ? 2 : 1
+
+# The energy error per √d above which a step is redone with half the step size.
+max_energy_error(alg::MCLMC) = alg.max_error
 
 """
     IsokineticParameters(step_size, trajectory_length, inverse_mass)

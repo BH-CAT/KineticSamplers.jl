@@ -827,6 +827,9 @@ using OffsetArrays: OffsetArray
 
     @testset "argument checks" begin
         @test_throws "num_warmup must be at least 1" KineticSamplers.PooledAdaptation(0)
+        # A given max_mode_phase is used without asking the sampler for its default.
+        @test KineticSamplers.mode_phase(KineticSamplers.PooledAdaptation(100; max_mode_phase = 0.5), MAMS()) == 0.5
+        @test KineticSamplers.mode_phase(KineticSamplers.PooledAdaptation(100), MCLMC()) == 1.2
         @test_throws "refits must be increasing fractions" KineticSamplers.PooledAdaptation(
             100; refits = (0.5, 0.2)
         )

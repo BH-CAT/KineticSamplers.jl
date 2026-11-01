@@ -109,8 +109,8 @@ function record_steps!(trace, advance, state, i, stop)
     return state, i
 end
 
-chain_state(state::Union{WalnutsState, IsokineticState}) = state
-chain_state(astate) = chain_state(astate.state)
+chain_state(state) = state
+chain_state(carried::Carried) = chain_state(carried.state)
 
 function record!(trace, i, state, info)
     trace.positions[:, i] = state.θ

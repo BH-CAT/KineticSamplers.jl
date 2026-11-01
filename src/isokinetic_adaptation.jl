@@ -226,6 +226,8 @@ struct IsokineticAdaptationState{S, A, M, L, I}
     iteration::I
 end
 
+chain_state(astate::IsokineticAdaptationState) = chain_state(astate.state)
+
 Base.copy(astate::IsokineticAdaptationState) = IsokineticAdaptationState(
     copy(astate.state), copy(astate.step_size), copy(astate.mass),
     copy(astate.trajectory_length), copy(astate.steps_per_length), copy(astate.iteration)

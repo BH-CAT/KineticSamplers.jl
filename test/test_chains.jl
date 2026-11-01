@@ -117,4 +117,12 @@
         end
         @test reached(infos)
     end
+
+    @testset "chain_state takes the sampler state out of what holds it" begin
+        state = KineticSamplers.init(Xoshiro(2), ℓ, MCLMC(), Θ[:, 1])
+        @test KineticSamplers.chain_state(state) === state
+        @test KineticSamplers.chain_state(KineticSamplers.Carried(state, ())) === state
+        other = (; θ = Θ[:, 1], logp = 0.0)
+        @test KineticSamplers.chain_state(other) === other
+    end
 end

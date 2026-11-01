@@ -185,3 +185,7 @@ within 1% of the target's (see [Stiff modes in MCLMC](@ref)): 1.2 for McLachlan'
 0.2 for leapfrog.
 """
 default_mode_phase(alg::MCLMC) = alg.integrator === :mclachlan ? 1.2 : 0.2
+
+# The phase per step the curvature cap allows: `adapt.max_mode_phase`, or by default `alg`'s.
+mode_phase(adapt, alg) =
+    isnothing(adapt.max_mode_phase) ? default_mode_phase(alg) : adapt.max_mode_phase

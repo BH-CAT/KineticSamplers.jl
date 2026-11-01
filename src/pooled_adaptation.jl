@@ -396,7 +396,7 @@ function update_block(
     counted = [
         min.(abs2.(filter(isfinite, errors[.!(diverged .| halved)])) ./ d, largest);
         fill(largest, count(diverged));
-        fill(min(largest, oftype(largest, alg.max_error)^2), count(halved))
+        fill(min(largest, oftype(largest, max_energy_error(alg))^2), count(halved))
     ]
     ξ = isempty(counted) ? oftype(target, NaN) : mean_of(counted)
     current = last(adapter.log_step_sizes)
@@ -1000,7 +1000,7 @@ function cap_step_size!(pstate::PooledState, adapt::PooledAdaptation, target)
     λ, products = largest_curvatures(
         target, pstate.inverse_mass, X; iterations = adapt.curvature_iterations, width = K
     )
-    phase = something(adapt.max_mode_phase, default_mode_phase(pstate.alg))
+    phase = mode_phase(adapt, pstate.alg)
     curvature = quantile_of(λ, adapt.curvature_quantile)
     T = typeof(pstate.record_length)
     gradients = cld(HESSIAN_VECTOR_GRADIENTS * products, K)
@@ -1089,6 +1089,9 @@ function window_times(positions, projected, logp)
         logp = only(multichain_times(logp_rows)),
     )
 end
+
+# The parameters of a window's runs: step size `h`, trajectory length `L`, `inverse_mass`.
+window_parameters(::AbstractIsokinetic, h, L, inverse_mass) = IsokineticParameters(h, L, inverse_mass)
 
 window_factor(adapt::PooledAdaptation, ::MCLMC) = something(adapt.trajectory_factor, 0.4)
 window_factor(adapt::PooledAdaptation, alg::MAMS) =
@@ -1218,7 +1221,7 @@ function warmup(
     window_trace = nothing
     windows = []
     for _ in 1:adapt.window_iterations
-        params = IsokineticParameters(h, L, mass)
+        params = window_parameters(alg, h, L, mass)
         positions, projected, logps = Array{eltype(Θ), 3}[], Array{eltype(Θ), 3}[], Matrix{eltype(Θ)}[]
         empty!(energies)
         gradients = 0

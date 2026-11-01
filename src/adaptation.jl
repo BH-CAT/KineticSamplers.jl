@@ -250,6 +250,8 @@ struct WalnutsAdaptationState{S <: WalnutsState, A, M, T, I}
     iteration::I
 end
 
+chain_state(astate::WalnutsAdaptationState) = chain_state(astate.state)
+
 """
     initial_mass(grad; smoothing=1e-5)
 
