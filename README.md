@@ -24,6 +24,26 @@ The same code runs on ordinary arrays and compiles with
 [Reactant](https://github.com/EnzymeAD/Reactant.jl) into one XLA program per chunk of
 transitions: all loops are written with `ReactantCore.@trace`, with fixed-size buffers.
 
+## Installation
+
+KineticSamplers is registered in the private BH-CAT registry. With read access to this
+repository and to [BHCATRegistry](https://github.com/BH-CAT/BHCATRegistry), add the registry
+once and then install the package by name:
+
+```julia-repl
+pkg> registry add https://github.com/BH-CAT/BHCATRegistry.git
+pkg> add KineticSamplers
+```
+
+Pkg needs Git credentials for both private repositories. One way is the GitHub CLI as Git's
+credential helper, with Pkg running the system `git`:
+
+```bash
+gh auth login
+gh auth setup-git
+export JULIA_PKG_USE_CLI_GIT=true
+```
+
 ## Usage
 
 The target is a [LogDensityProblems](https://github.com/tpapp/LogDensityProblems.jl) object
@@ -121,6 +141,13 @@ Under Reactant, pass a `Reactant.ReactantRNG`, convert the parameters and states
 gradient from `Enzyme.gradient(Reverse, Const(logp), θ)`; `test/test_reactant.jl` has complete
 examples. A compiled adaptation `KineticSamplers.run` reuses the buffers of the adaptation state
 passed to it, so only the state it returns can be used afterwards.
+
+## Releasing
+
+Bump `version` in `Project.toml` and merge it. Then comment `/register` on the commit to
+release, or on any issue or pull request to release the head of `main`. The Register
+workflow checks that the commenter has write access, registers the version in BHCATRegistry,
+creates the `vX.Y.Z` release and replies with the result.
 
 ## Tests
 
