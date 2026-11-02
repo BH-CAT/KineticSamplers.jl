@@ -1,0 +1,30 @@
+[deps]
+AbstractMCMC = "80f14c24-f653-4e6a-9b94-39d6b0f70001"
+AdvancedHMC = "0bf59076-c3b1-5ca4-86bd-e02cd72cde3d"
+BridgeStan = "c88b6f0a-829e-4b0b-94b7-f06ab5908f5a"
+KineticSamplers = "2fa3abcd-f354-4857-91b5-59f9e3d45319"
+LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
+MCMCDiagnosticTools = "be115224-59cd-429b-ad48-344e309966f0"
+NPZ = "15e1cf62-19b3-5cfa-8e77-841668bca605"
+PosteriorDB = "1c4bc282-d2f5-44f9-b6d1-8c4424a23ad4"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+StanLogDensityProblems = "a545de4d-8dba-46db-9d34-4e41d3f07807"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+
+[sources]
+KineticSamplers = {path = "../.."}
+
+[compat]
+AbstractMCMC = "5"
+AdvancedHMC = "0.8"
+BridgeStan = "2.9"
+LogDensityProblems = "2"
+MCMCDiagnosticTools = "0.3.4"
+NPZ = "0.4"
+PosteriorDB = "0.7"
+Printf = "1"
+Random = "1"
+StanLogDensityProblems = "0.1.15"
+Statistics = "1"
+julia = "1.10"
