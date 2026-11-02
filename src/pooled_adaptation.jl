@@ -255,11 +255,31 @@ block_target(adapt::PooledAdaptation, ::MCLMC) = something(adapt.desired_energy_
 block_target(adapt::PooledAdaptation, ::MAMS) = something(adapt.target_accept, 0.9)
 block_target(adapt::PooledAdaptation, ::WALNUTS) = something(adapt.target_accept, 0.8)
 
+# The window and the curvature cap start partway through the warmup, so check their methods
+# up front.
+function check_sampler_methods(adapt::PooledAdaptation, alg)
+    A, S = typeof(adapt), typeof(alg)
+    if has_window(adapt, alg)
+        require_method("the window", alg, window_parameters, S, Any, Any, Any)
+        require_method("the window", alg, window_factor, A, S)
+        require_method("the window", alg, window_trajectory_length, A, S, Any, Any, Any, Any)
+    end
+    curvature_capped(adapt, alg) && isnothing(adapt.max_mode_phase) &&
+        require_method("the curvature cap", alg, default_mode_phase, S)
+    return nothing
+end
+
 function check_targets(adapt::PooledAdaptation, alg)
     !metropolis_adjusted(alg) && !isnothing(adapt.target_accept) && throw(
         ArgumentError(
             "target_accept sets the acceptance target of MAMS and WALNUTS; " *
                 "$(nameof(typeof(alg))) aims at desired_energy_var"
+        )
+    )
+    !metropolis_adjusted(alg) && !isnothing(adapt.burn_in_accept) && throw(
+        ArgumentError(
+            "burn_in_accept sets the burn-in acceptance target of MAMS and WALNUTS; " *
+                "$(nameof(typeof(alg))) uses burn_in_factor"
         )
     )
     metropolis_adjusted(alg) && !isnothing(adapt.desired_energy_var) && throw(
@@ -692,8 +712,9 @@ function init(
         throw(ArgumentError("EnergyNewton adapts the step size of MCLMC only, got $alg"))
     adapt.curvature_cap === true && metropolis_adjusted(alg) &&
         throw(ArgumentError("the curvature cap limits the step size of MCLMC only, got $alg"))
+    check_sampler_methods(adapt, alg)
     check_refit_spacing(adapt, alg)
-    h = float(something(step_size, default_step_size(alg, d)))
+    h = float(isnothing(step_size) ? default_step_size(alg, d) : step_size)
     θ = Θ[:, begin]
     low_rank = initial_low_rank(adapt.mass, something(inverse_mass, ones(eltype(θ), d)), θ)
     T = typeof(h)

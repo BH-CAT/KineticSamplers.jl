@@ -147,7 +147,7 @@ function check_main_phase(num_warmup, opening, rule)
 end
 
 trajectory_rule(adapt::IsokineticAdaptation, alg) =
-    something(adapt.trajectory, default_trajectory(alg))
+    isnothing(adapt.trajectory) ? default_trajectory(alg) : adapt.trajectory
 default_trajectory(::MAMS) = FixedTrajectory()
 default_trajectory(::MCLMC) = AutocorrelationTrajectory()
 
@@ -289,16 +289,28 @@ function init(
         rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, θ; step_size = nothing,
         inverse_mass = nothing
     )
+    check_sampler_methods(adapt, alg)
     state = init(rng, ℓ, alg, θ)
     d = length(θ)
     mass = mass_adaptation(adapt, alg)
     inverse_mass = initial_inverse_mass(mass, inverse_mass, θ)
-    h = float(something(step_size, default_step_size(alg, d)))
+    h = float(isnothing(step_size) ? default_step_size(alg, d) : step_size)
     steps, L = initial_trajectory(adapt, alg, h, d)
     return IsokineticAdaptationState(
         state, fresh_step_size(adapt, alg, h), fresh_mass(mass, θ, inverse_mass),
         traced(convert(typeof(h), L)), traced(convert(typeof(h), steps)), traced(0)
     )
+end
+
+# The trajectory length from the autocorrelation window is computed after the main phase, so
+# check its method up front.
+function check_sampler_methods(adapt::IsokineticAdaptation, alg)
+    rule = trajectory_rule(adapt, alg)
+    rule isa AutocorrelationTrajectory && require_method(
+        "AutocorrelationTrajectory", alg, autocorrelation_trajectory_length, typeof(rule),
+        typeof(alg), Any, Any
+    )
+    return nothing
 end
 
 # The main phase's steps per trajectory length (0: not tied to the step size) and first length.

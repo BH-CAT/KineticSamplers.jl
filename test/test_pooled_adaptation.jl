@@ -10,6 +10,13 @@ KineticSamplers.metropolis_adjusted(::UnadjustedTestSampler) = false
 KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::AdjustedTestSampler) = 0.7
 KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::UnadjustedTestSampler) = 1.0e-3
 
+# Samplers without the methods of the window or the curvature cap.
+struct WindowedTestSampler <: KineticSamplers.AbstractKineticSampler end
+struct CappedTestSampler <: KineticSamplers.AbstractKineticSampler end
+KineticSamplers.metropolis_adjusted(::CappedTestSampler) = false
+KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::WindowedTestSampler) = true
+KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTestSampler) = false
+
 @testset "pooled adaptation" begin
     @testset "the store keeps or drops a record's chains together: K = $K" for K in (1, 4)
         ha = scheduled_history(
@@ -829,6 +836,26 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::Unadjust
         )
         @test params.step_size > 1.5 * cap
         @test abs(ratio - 1) > 0.1
+    end
+
+    @testset "init names a sampler method the window or curvature cap needs" begin
+        adapt = KineticSamplers.PooledAdaptation(1000)
+        Θ = zeros(3, 4)
+        @test_throws "the window needs a method of KineticSamplers.window_parameters for WindowedTestSampler" KineticSamplers.init(
+            adapt, WindowedTestSampler(), Θ
+        )
+        @test_throws "the curvature cap needs a method of KineticSamplers.default_mode_phase for CappedTestSampler" KineticSamplers.init(
+            adapt, CappedTestSampler(), Θ
+        )
+        for given in (
+                KineticSamplers.PooledAdaptation(1000; curvature_cap = false),
+                KineticSamplers.PooledAdaptation(1000; max_mode_phase = 1.0),
+            )
+            @test isnothing(KineticSamplers.check_sampler_methods(given, CappedTestSampler()))
+        end
+        @test_throws "burn_in_accept sets the burn-in acceptance target of MAMS and WALNUTS; MCLMC uses burn_in_factor" KineticSamplers.init(
+            KineticSamplers.PooledAdaptation(1000; burn_in_accept = 0.6), MCLMC(), Θ
+        )
     end
 
     @testset "the adaptation follows metropolis_adjusted" begin

@@ -44,3 +44,13 @@ stepping_style(::AbstractIsokinetic) = LoopedStep()
 
 struct OnePieceStep end
 struct LoopedStep end
+
+# Throws unless a method of `f` may accept arguments of `types`, as `need` requires for `alg`.
+function require_method(need, alg, f, types...)
+    isempty(methods(f, Tuple{types...})) && throw(
+        ArgumentError(
+            "$need needs a method of KineticSamplers.$(nameof(f)) for $(nameof(typeof(alg)))"
+        )
+    )
+    return nothing
+end

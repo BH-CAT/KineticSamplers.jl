@@ -2,6 +2,8 @@ using KineticSamplers: MAMS, MCLMC, IsokineticAdaptation, IsokineticParameters, 
     FixedTrajectory, AutocorrelationTrajectory, Leapfrog, McLachlan, LangevinRefresh
 using LinearAlgebra: Adjoint, dot, norm
 
+struct TrajectoryIsokinetic <: KineticSamplers.AbstractIsokinetic end
+
 @testset "sampler types" begin
     @test WALNUTS() isa KineticSamplers.AbstractKineticSampler
     @test !(WALNUTS() isa KineticSamplers.AbstractIsokinetic)
@@ -54,6 +56,14 @@ function integrate(alg, ℓ, inv_mass, state, h, n)
         kinetic_change += k
     end
     return state, kinetic_change
+end
+
+@testset "init names the method the autocorrelation window needs" begin
+    @test_throws "AutocorrelationTrajectory needs a method of KineticSamplers.autocorrelation_trajectory_length for TrajectoryIsokinetic" KineticSamplers.init(
+        Xoshiro(0), DiagonalGaussian(ones(3)),
+        IsokineticAdaptation(1000; trajectory = AutocorrelationTrajectory()),
+        TrajectoryIsokinetic(), zeros(3)
+    )
 end
 
 @testset "isokinetic samplers" begin
