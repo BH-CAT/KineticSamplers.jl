@@ -187,7 +187,12 @@ metropolis_adjusted(::MCLMC) = false
 
 gradients_per_step(alg::AbstractIsokinetic) = integrator_gradients(alg.integrator)
 
-# The energy error per √d above which a step is redone with half the step size.
+"""
+    max_energy_error(alg)
+
+For an unadjusted sampler that reports `step_halvings`, the energy error per `√d` above which
+it redoes a step with half the step size, which [`EnergyNewton`](@ref) counts for a halved step.
+"""
 max_energy_error(alg::MCLMC) = alg.max_error
 
 """

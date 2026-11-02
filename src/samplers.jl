@@ -15,7 +15,7 @@ The supertype of the samplers of the isokinetic dynamics with a fixed trajectory
 abstract type AbstractIsokinetic <: AbstractKineticSampler end
 
 """
-    metropolis_adjusted(alg)
+    KineticSamplers.metropolis_adjusted(alg)
 
 Whether `alg` corrects its integration error with a Metropolis test, so that its step-size
 adaptation targets an acceptance rate; otherwise it targets the variance of the energy error.
@@ -33,7 +33,7 @@ struct Adjusted end
 struct Unadjusted end
 
 """
-    stepping_style(alg)
+    KineticSamplers.stepping_style(alg)
 
 How `alg` defines its `carried_step`: `OnePieceStep()`, a method of `carried_step` itself (the
 default), or `LoopedStep()`, the five functions of the loop that `carried_step` runs (the
@@ -42,7 +42,20 @@ default), or `LoopedStep()`, the five functions of the loop that `carried_step` 
 stepping_style(::AbstractKineticSampler) = OnePieceStep()
 stepping_style(::AbstractIsokinetic) = LoopedStep()
 
+"""
+    KineticSamplers.OnePieceStep()
+
+The [`stepping_style`](@ref) of a sampler that defines a method of [`carried_step`](@ref).
+"""
 struct OnePieceStep end
+
+"""
+    KineticSamplers.LoopedStep()
+
+The [`stepping_style`](@ref) of a sampler that defines the five functions of the loop in
+[`carried_step`](@ref): [`start_step`](@ref), [`may_advance`](@ref), [`advancing`](@ref),
+[`advance_step`](@ref) and [`finish_step`](@ref).
+"""
 struct LoopedStep end
 
 # Throws unless a method of `f` may accept arguments of `types`, as `need` requires for `alg`.

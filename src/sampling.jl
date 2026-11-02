@@ -42,10 +42,16 @@ function step(rng, ℓ, alg::AbstractKineticSampler, params, state)
     return next, info
 end
 
+"""
+    KineticSamplers.initial_carry(alg, params, state)
+
+What a step of `alg` from `state` receives besides it, which [`carried_step`](@ref) returns
+updated for the next step: `()` by default; for [`MCLMC`](@ref), the whitened gradient.
+"""
 initial_carry(alg, params, state) = ()
 
 """
-    carried_step(rng, ℓ, alg, params, state, carry)
+    KineticSamplers.carried_step(rng, ℓ, alg, params, state, carry)
 
 One step of `alg` from `state` and its carry (see `Carried`), returning
 `(state′, info, carry′)`. [`KineticSamplers.step`](@ref), [`KineticSamplers.run`](@ref) and
@@ -68,6 +74,45 @@ calls take uses the masked forms such as `draw_uniform(source, T, take)`.
 """
 carried_step(rng, ℓ, alg::AbstractKineticSampler, params, state, carry) =
     carried_step(stepping_style(alg), rng, ℓ, alg, params, state, carry)
+
+"""
+    KineticSamplers.start_step(rng, ℓ, alg, params, state, carry)
+
+For a `LoopedStep` sampler, the step in progress at the start of a step from `state` and its
+carry (see [`carried_step`](@ref)): a struct, tuple or named tuple of arrays and numbers.
+"""
+function start_step end
+
+"""
+    KineticSamplers.may_advance(alg)
+
+Whether a step of the `LoopedStep` sampler `alg` can take [`advance_step`](@ref)s; when false,
+[`carried_step`](@ref) leaves out the loop.
+"""
+function may_advance end
+
+"""
+    KineticSamplers.advancing(alg, m)
+
+Whether the step in progress `m` of `alg` takes another [`advance_step`](@ref); traced under
+Reactant.
+"""
+function advancing end
+
+"""
+    KineticSamplers.advance_step(rng, ℓ, alg, params, m)
+
+The step in progress `m` of `alg` after at most one more integrator step.
+"""
+function advance_step end
+
+"""
+    KineticSamplers.finish_step(rng, alg, params, state, carry, m)
+
+`(state′, info, carry′)` from the step in progress `m` of the step of `alg` from `state` and
+`carry`.
+"""
+function finish_step end
 
 function carried_step(::LoopedStep, rng, ℓ, alg, params, state, carry)
     m = start_step(rng, ℓ, alg, params, state, carry)
@@ -97,6 +142,16 @@ working_copy(astate) = within_compile() ? astate : copy(astate)
 
 sampler_trace(alg, θ, n) =
     (; positions = similar(θ, (axes(θ, 1), Base.OneTo(n))), step_trace(alg, θ, n)...)
+
+"""
+    KineticSamplers.info_vectors(alg, θ, indices)
+
+A named tuple with one column per field of the `info` of a step of `alg`, for the steps
+`indices`: `similar(θ, T, indices)` for a number of type `T`, `similar(θ, (axes(θ, 1), indices))`
+for a vector with the axes of `θ`. [`KineticSamplers.run`](@ref) records each step's `info` in
+these columns.
+"""
+function info_vectors end
 
 # The trace of `n` steps without the positions.
 function step_trace(alg, θ, n)

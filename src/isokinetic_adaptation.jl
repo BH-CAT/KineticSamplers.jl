@@ -148,6 +148,12 @@ end
 
 trajectory_rule(adapt::IsokineticAdaptation, alg) =
     isnothing(adapt.trajectory) ? default_trajectory(alg) : adapt.trajectory
+"""
+    default_trajectory(alg)
+
+The [`TrajectoryRule`](@ref) of an [`IsokineticAdaptation`](@ref) of `alg` when `trajectory` is
+not given.
+"""
 default_trajectory(::MAMS) = FixedTrajectory()
 default_trajectory(::MCLMC) = AutocorrelationTrajectory()
 
@@ -313,7 +319,12 @@ function check_sampler_methods(adapt::IsokineticAdaptation, alg)
     return nothing
 end
 
-# The main phase's steps per trajectory length (0: not tied to the step size) and first length.
+"""
+    initial_trajectory(adapt::IsokineticAdaptation, alg, h, d)
+
+`(steps, L)`: the main phase's steps per trajectory length (0 if the trajectory length is not
+tied to the step size) and its first trajectory length, at step size `h` in `d` dimensions.
+"""
 initial_trajectory(adapt::IsokineticAdaptation, ::MAMS, h, d) =
     (adapt.warmup_steps, adapt.warmup_steps * h)
 initial_trajectory(adapt::IsokineticAdaptation, ::MCLMC, h, d) =
@@ -452,10 +463,23 @@ function isokinetic_opening(rng, ℓ, adapt::IsokineticAdaptation, alg, θ, inve
     return astate.state.θ, estimate, (; opening = trace)
 end
 
+"""
+    check_window_thinning(alg)
+
+Throws if the autocorrelation window cannot record every transition of `alg`, as for
+[`MAMS`](@ref) with `thin > 1`.
+"""
 check_window_thinning(::MCLMC) = nothing
 check_window_thinning(alg::MAMS) = alg.thin == 1 ||
     throw(ArgumentError("the autocorrelation window needs MAMS with thin = 1, got $(alg.thin)"))
 
+"""
+    autocorrelation_trajectory_length(rule::AutocorrelationTrajectory, alg, params,
+                                      positions)
+
+The trajectory length from the autocorrelation window `positions` (one column per step) run
+with `params`; `params.trajectory_length` if no coordinate has a finite autocorrelation time.
+"""
 function autocorrelation_trajectory_length(rule, alg::MAMS, params, positions)
     τ = filter(isfinite, autocorrelation_times(positions))
     isempty(τ) && return params.trajectory_length

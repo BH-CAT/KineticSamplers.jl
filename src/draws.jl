@@ -43,7 +43,7 @@ function next_index!(source::ScriptedDraws, stream, available, name)
 end
 
 """
-    draw_momentum(source, θ)
+    KineticSamplers.draw_momentum(source, θ)
 
 Return a vector of independent standard normal draws with the same axes as `θ`.
 """
@@ -62,7 +62,7 @@ function draw_momentum(source::ScriptedDraws, θ)
 end
 
 """
-    draw_direction(source)
+    KineticSamplers.draw_direction(source)
 
 Return `true` to extend the trajectory forward in time and `false` to extend it backward,
 each with probability 1/2.
@@ -75,7 +75,7 @@ function draw_direction(source::ScriptedDraws)
 end
 
 """
-    draw_uniform(source, T)
+    KineticSamplers.draw_uniform(source, T)
 
 Return a draw of type `T` from the uniform distribution on (0, 1).
 """
@@ -87,8 +87,8 @@ function draw_uniform(source::ScriptedDraws, ::Type{T}) where {T}
 end
 
 """
-    draw_momentum(source, θ, take)
-    draw_uniform(source, T, take)
+    KineticSamplers.draw_momentum(source, θ, take)
+    KineticSamplers.draw_uniform(source, T, take)
 
 A draw that is taken only where `take` holds: otherwise `source` is unchanged and the value is
 meaningless. `take` is a `Bool`, or traced under Reactant, where the draw is masked rather

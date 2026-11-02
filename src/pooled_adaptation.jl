@@ -229,7 +229,12 @@ default_block_length(adapt, alg) = clamp(
     round(Int, adapt.num_warmup / (BLOCKS_PER_WARMUP * unit_gradients(adapt, alg))), 1, 100
 )
 
-# The gradients per chain of one step, transition or draw, as `block_length` counts them.
+"""
+    unit_gradients(adapt::PooledAdaptation, alg)
+
+The gradients per chain of one step of `alg` (a typical count if it varies), from which `adapt`
+sizes its blocks.
+"""
 unit_gradients(adapt, alg::MCLMC) = gradients_per_step(alg)
 unit_gradients(adapt, alg::MAMS) = adapt.trajectory_steps * gradients_per_step(alg)
 # The gradients of a WALNUTS draw vary with the trajectory; 32 is a typical count.
@@ -251,6 +256,13 @@ function check_refit_spacing(adapt::PooledAdaptation, alg)
     return nothing
 end
 
+"""
+    block_target(adapt::PooledAdaptation, alg)
+
+The target of the step-size rule of `adapt` for `alg`: an acceptance rate for an adjusted
+sampler (see [`metropolis_adjusted`](@ref)), the variance of the energy error per dimension for
+an unadjusted one.
+"""
 block_target(adapt::PooledAdaptation, ::MCLMC) = something(adapt.desired_energy_var, 2.6e-4)
 block_target(adapt::PooledAdaptation, ::MAMS) = something(adapt.target_accept, 0.9)
 block_target(adapt::PooledAdaptation, ::WALNUTS) = something(adapt.target_accept, 0.8)
@@ -731,6 +743,11 @@ function init(
     )
 end
 
+"""
+    default_step_size(alg, d)
+
+The step size an adaptation of `alg` in `d` dimensions starts from when none is given.
+"""
 default_step_size(::MAMS, d) = sqrt(d) / 5
 default_step_size(::MCLMC, d) = sqrt(d) / 4
 default_step_size(::WALNUTS, d) = 1.0
@@ -763,6 +780,13 @@ parameters(adapt::PooledAdaptation, pstate::PooledState) =
 capped_step_size(pstate::PooledState) =
     min(adapted_step_size(pstate.step_size), step_size_cap(pstate))
 
+"""
+    sampler_parameters(adapt::PooledAdaptation, pstate::PooledState, h, inverse_mass)
+
+The parameters of the sampler of `pstate` with step size `h`, inverse mass `inverse_mass` and,
+for a sampler with a trajectory length, that of `pstate`. A sampler's method dispatches on
+`PooledState{<:Sampler}`.
+"""
 sampler_parameters(adapt, pstate::PooledState{<:WALNUTS}, h, inverse_mass) =
     WalnutsParameters(h, inverse_mass)
 sampler_parameters(adapt, pstate::PooledState{<:MAMS}, h, inverse_mass) = IsokineticParameters(
@@ -1047,8 +1071,13 @@ function warn_restarts(history)
     return nothing
 end
 
-# The time the dynamics advance in a block of `n` steps or transitions at step size `h`; a
-# WALNUTS block always completes a record's spacing.
+"""
+    block_time(adapt::PooledAdaptation, alg, h, n)
+
+The time the dynamics advance in `n` steps of `alg` at step size `h`, which spaces the records
+of `adapt`; `Inf` for [`WALNUTS`](@ref), whose steps advance by varying times, so that every
+block completes a record's spacing.
+"""
 block_time(adapt, ::MCLMC, h, n) = n * h
 block_time(adapt, ::MAMS, h, n) = n * adapt.trajectory_steps * h
 block_time(adapt, ::WALNUTS, h, n) = oftype(h, Inf)
@@ -1109,9 +1138,20 @@ function window_times(positions, projected, logp)
     )
 end
 
-# The parameters of a window's runs: step size `h`, trajectory length `L`, `inverse_mass`.
+"""
+    window_parameters(alg, h, L, inverse_mass)
+
+The parameters of the runs of a window: step size `h`, trajectory length `L` and inverse mass
+`inverse_mass`.
+"""
 window_parameters(::AbstractIsokinetic, h, L, inverse_mass) = IsokineticParameters(h, L, inverse_mass)
 
+"""
+    window_factor(adapt::PooledAdaptation, alg)
+
+The factor that [`window_trajectory_length`](@ref) applies to the autocorrelation times of a
+window: `adapt.trajectory_factor`, or a default for `alg`.
+"""
 window_factor(adapt::PooledAdaptation, ::MCLMC) = something(adapt.trajectory_factor, 0.4)
 window_factor(adapt::PooledAdaptation, alg::MAMS) =
     something(adapt.trajectory_factor, mams_trajectory_factor(alg))
@@ -1131,6 +1171,12 @@ function window_trajectory_length(adapt::PooledAdaptation, alg, times, h, L)
     return window_trajectory_length(adapt, alg, τ, h, L, window_factor(adapt, alg))
 end
 
+"""
+    window_trajectory_length(adapt::PooledAdaptation, alg, τ, h, L, factor)
+
+The trajectory length from the autocorrelation times `τ` of a window at step size `h` and
+trajectory length `L`, scaled by `factor` (see [`window_factor`](@ref)).
+"""
 window_trajectory_length(adapt, ::MCLMC, τ, h, L, factor) = factor * h * mean_of(τ)
 window_trajectory_length(adapt, ::MAMS, τ, h, L, factor) = factor * L * length(τ) / sum(inv, τ)
 
@@ -1142,9 +1188,19 @@ for MAMS, whose acceptance depends on the trajectory length, and none for MCLMC.
 """
 final_length(adapt::PooledAdaptation, alg) =
     something(adapt.final, default_final_length(adapt, alg))
+"""
+    default_final_length(adapt::PooledAdaptation, alg)
+
+The gradients per chain of the final phase when `adapt.final` is not given: 0 by default.
+"""
 default_final_length(adapt, ::MAMS) = round(Int, 0.1 * adapt.num_warmup)
 default_final_length(adapt, alg) = 0
 
+"""
+    has_window(adapt::PooledAdaptation, alg)
+
+Whether the warmup of `alg` sets the trajectory length from an autocorrelation window.
+"""
 has_window(adapt::PooledAdaptation, ::WALNUTS) = false
 has_window(adapt::PooledAdaptation, ::AbstractIsokinetic) = adapt.window > 0
 

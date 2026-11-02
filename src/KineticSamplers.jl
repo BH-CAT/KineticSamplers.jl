@@ -25,6 +25,9 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public WalnutsState, IsokineticState, Chains
 @compat public init, init_chains, run, step, parameters, chain, warmup, refit!, replay_failure
 @compat public check_energy, energy_statistics
+@compat public metropolis_adjusted, stepping_style, OnePieceStep, LoopedStep, carried_step,
+    start_step, may_advance, advancing, advance_step, finish_step, initial_carry, info_vectors,
+    draws_per_step, draw_momentum, draw_direction, draw_uniform
 @compat public Target, backend_rngs, has_hessian_vector_product,
     logdensity_and_hessian_vector_product
 
