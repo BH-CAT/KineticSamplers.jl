@@ -86,10 +86,10 @@ size.
 ## What happens after each block
 
 1. Stuck chains are found. A chain is stuck once its position, compared at the start and end
-   of each block, has stayed the same over consecutive blocks of at least 10 steps,
-   transitions or draws in all; for MCLMC, whose default blocks are at least 10 steps long,
-   that is one block in which every step diverged. For MAMS every transition was rejected, and for
-   WALNUTS every draw returned its start.
+   of each block, has stayed the same over consecutive blocks of at least 10 steps in all; for
+   MCLMC, whose default blocks are at least 10 steps long, that is one block in which every
+   step diverged. For MAMS every transition was rejected, and for WALNUTS every draw returned
+   its start.
 2. The step size is updated from the block's steps of the chains that are not stuck (see
    below), or of all chains if every chain is stuck. A stuck chain's divergences or
    rejections would otherwise keep shrinking the step size for the chains that move, without
@@ -122,12 +122,11 @@ refit the inverse mass is fixed and only the step size adapts.
 
 ## Blocks
 
-A block is a number of MCLMC steps, MAMS transitions or WALNUTS draws, fixed when the block run
-is compiled. By default it gives about 300 blocks per warmup. The
-step-size rules update once per block, and what they need is a number of blocks, not of steps:
-a longer block only makes each update less noisy. Refits must be at least `min_refit_blocks`
-blocks apart (10 by default), so that the step size settles between them;
-[`KineticSamplers.init`](@ref) throws otherwise.
+A block is a number of steps, fixed when the block run is compiled. By default it gives about
+300 blocks per warmup. The step-size rules update once per block, and what they need is a number
+of blocks, not of steps: a longer block only makes each update less noisy. Refits must be at
+least `min_refit_blocks` blocks apart (10 by default), so that the step size settles between
+them; [`KineticSamplers.init`](@ref) throws otherwise.
 
 ## The inverse mass
 
@@ -137,9 +136,9 @@ with at most `max_rank = 100` directions, at most `max_wide = 80` of them wider 
 diagonal scale. With `mass.stiff`, the fit also shrinks the inverse mass along stiff directions
 (see [`StiffDirections`](@ref)). Their Hessian-vector products are by default those of the
 target: of the log density on the host, which must then have them (see
-[`KineticSamplers.has_hessian_vector_product`](@ref)), and with Reactant those of the log density
-if it has them and otherwise forward-mode differentiation by Enzyme of its gradient, compiled.
-`StiffDirections(hvp)` uses `hvp` instead.
+[`KineticSamplers.has_hessian_vector_product`](@ref)), and with Reactant those of the log
+density if it has them and otherwise forward-mode differentiation by Enzyme of its gradient,
+compiled. `StiffDirections(hvp)` uses `hvp` instead.
 
 Records are spaced by the time the dynamics advance, not by blocks. With ``r`` the
 `record_length`, by default ``\sqrt d`` (the MCLMC trajectory length during adaptation), and
@@ -221,9 +220,9 @@ loses that meaning.
 ## The curvature cap
 
 For MCLMC the warmup also caps the step size by the curvature of the target at the positions
-the chains visit. A harmonic mode whose curvature in the coordinates whitened by the inverse mass
-is ``\lambda`` advances by a phase ``x = h\sqrt\lambda/\sqrt d`` per step, and its variance is
-within 1% of the target's for ``x \le x^\star``, with ``x^\star = 1.2`` for McLachlan's
+the chains visit. A harmonic mode whose curvature in the coordinates whitened by the inverse
+mass is ``\lambda`` advances by a phase ``x = h\sqrt\lambda/\sqrt d`` per step, and its variance
+is within 1% of the target's for ``x \le x^\star``, with ``x^\star = 1.2`` for McLachlan's
 integrator and ``0.2`` for leapfrog (see [Stiff modes in MCLMC](@ref)). The cap is
 
 ```math
@@ -232,11 +231,11 @@ h_{\mathrm{cap}} = x^\star \sqrt d / \sqrt{\lambda_q},
 
 where ``\lambda_q`` is the `curvature_quantile` quantile (0.99 by default) of the largest
 eigenvalue ``\lambda_{\max}(x)`` of the whitened Hessian ``L^\top H(x) L``, with ``H`` the
-Hessian of the negative log density and ``L L^\top`` the inverse mass, over `curvature_positions`
-positions (200 by default) evenly spaced among the positions of the stored records.
-`max_mode_phase` sets ``x^\star``. On a banana-shaped target with ``d = 500``, the energy rule's
-step size biased the variances of the two curved coordinates up to five-fold, and the cap from
-the 0.99 quantile removed the bias, where a cap from the median did not.
+Hessian of the negative log density and ``L L^\top`` the inverse mass, over
+`curvature_positions` positions (200 by default) evenly spaced among the positions of the stored
+records. `max_mode_phase` sets ``x^\star``. On a banana-shaped target with ``d = 500``, the
+energy rule's step size biased the variances of the two curved coordinates up to five-fold, and
+the cap from the 0.99 quantile removed the bias, where a cap from the median did not.
 
 The warmup computes the cap once the inverse mass is final: right after the last
 refit, or without refits at the end of the adaptation, from records stored over the whole
@@ -288,8 +287,7 @@ whose Metropolis correction makes their draws exact at any step size, do not use
 During adaptation the trajectory length is `trajectory_steps` times the step size for MAMS and
 ``\sqrt d`` for MCLMC. Then `window_iterations` windows (one by default) of `window` steps
 per chain each run at the adapted step size ``h``, the first at trajectory length ``\sqrt d``
-and each later one at the length the one before gave. A window records at every MCLMC step or
-MAMS transition:
+and each later one at the length the one before gave. A window records at every step:
 
 - `window_coordinates` evenly spaced coordinates;
 - the coordinates of the position, scaled by the diagonal of the inverse mass, along its
@@ -311,16 +309,17 @@ lag ``t \ge 1`` is
 ```
 
 and ``\tau = -1 + 2 \sum_k (\rho_{2k} + \rho_{2k+1})`` with ``\rho_0 = 1``, summed over
-Geyer's initial positive and monotone sequence of pairs. A window spans only a few times ``\tau``
-of the slowest directions, over which each chain's mean along them stays far from the target's.
-Centering each chain on its own mean would remove that variation and give a ``\tau`` several
-times too small; the variance of the chain means keeps it. The coordinates and the projections
-enter the trajectory length together; the log density's time is reported but not used. For MCLMC
-the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of ``\tau`` in
-steps, with factor 0.4 as in BlackJAX. For MAMS it is `trajectory_factor` times the window's
-trajectory length times the harmonic mean of ``\tau`` in transitions, with factor 0.3, or 0.23
-for [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak (2025). The positions are
-recorded at every step or transition because thinning puts a floor under the estimated ``\tau``.
+Geyer's initial positive and monotone sequence of pairs. A window spans only a few times
+``\tau`` of the slowest directions, over which each chain's mean along them stays far from the
+target's. Centering each chain on its own mean would remove that variation and give a ``\tau``
+several times too small; the variance of the chain means keeps it. The coordinates and the
+projections enter the trajectory length together; the log density's time is reported but not
+used. For MCLMC the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of
+``\tau`` in steps, with factor 0.4 as in BlackJAX. For MAMS it is `trajectory_factor` times the
+window's trajectory length times the harmonic mean of ``\tau`` in transitions, with factor 0.3,
+or 0.23 for [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak (2025). The
+positions are recorded at every step because thinning puts a floor under the
+estimated ``\tau``.
 
 On an ill-conditioned Gaussian with ``d = 500`` and an inverse mass fit by the warmup, the
 trajectory length of one window gave 99–100% (MCLMC, at the step size without the curvature
