@@ -44,6 +44,13 @@ const Z_FLAG = 4
 const N_OPENING = 75
 const ISOKINETIC_GRADS = 50_000
 const SEED_OFFSET = parse(Int, get(ENV, "WALNUTS_PDB_SEED_OFFSET", "0"))
+"""
+A sampler that runs all chains together, as `f(problem, inits)`.
+"""
+struct Pooled{F}
+    f::F
+end
+
 const SAMPLERS = (
     "walnuts" => (args...) -> run_walnuts(args...),
     "walnuts_relaxed" => (args...) -> run_walnuts(args...; opening = N_OPENING),
@@ -118,6 +125,21 @@ const SAMPLERS = (
     ),
     "walnuts_adam_macro" => (args...) -> run_walnuts(
         args...; opening = N_OPENING, uturn = KineticSamplers.GeneralizedUTurn(), low_rank = true
+    ),
+    "pooled_mclmc" => Pooled(
+        (args...) -> run_pooled(
+            args...; alg = KineticSamplers.MCLMC(; integrator = KineticSamplers.McLachlan()),
+            num_warmup = 5000
+        )
+    ),
+    "pooled_mams" => Pooled(
+        (args...) -> run_pooled(
+            args...; alg = KineticSamplers.MAMS(; integrator = KineticSamplers.McLachlan()),
+            num_warmup = 1000
+        )
+    ),
+    "pooled_walnuts" => Pooled(
+        (args...) -> run_pooled(args...; alg = KineticSamplers.WALNUTS(), num_warmup = N_WARMUP)
     ),
     "nuts" => (args...) -> run_nuts(args...),
 )
@@ -310,6 +332,54 @@ function run_nuts(problem, θ0, chain)
         mean_accept = mean(s.acceptance_rate for s in sampling),
     )
 end
+
+"""
+MAMS, MCLMC or WALNUTS with one set of parameters for all `N_CHAINS` chains, tuned by
+`KineticSamplers.warmup` with `PooledAdaptation(num_warmup)` steps per chain, then `N_DRAWS`
+WALNUTS draws or about `ISOKINETIC_GRADS` sampling gradients per chain (1000 to 50,000 draws)
+for MAMS and MCLMC. The chains step in turn on one thread, so each chain is given a share of
+the total time.
+"""
+function run_pooled(problem, inits; alg, num_warmup)
+    rngs = [Xoshiro(SEED_OFFSET + chain) for chain in 1:N_CHAINS]
+    adapt = KineticSamplers.PooledAdaptation(num_warmup)
+    ℓ = CountedProblem(problem)
+    warmup_time = @elapsed begin
+        chains, params, history = KineticSamplers.warmup(rngs, ℓ, adapt, alg, reduce(hcat, inits))
+    end
+    warmup_calls = ℓ.num_grads
+    walnuts = alg isa KineticSamplers.WALNUTS
+    n = if walnuts
+        N_DRAWS
+    else
+        grads_per_draw = KineticSamplers.gradients_per_step(alg) *
+            (alg isa KineticSamplers.MAMS ? max(params.trajectory_length / params.step_size, 1) : 1)
+        clamp(round(Int, ISOKINETIC_GRADS / grads_per_draw), 1000, 50_000)
+    end
+    @info "pooled $(nameof(typeof(alg))): step size $(params.step_size), $(count(history.refit)) refits, $n draws"
+    sampling_time = @elapsed begin
+        _, trace = KineticSamplers.run(rngs, ℓ, alg, params, chains, n)
+    end
+    sampling_calls = ℓ.num_grads - warmup_calls
+    failed = walnuts ? trace.leaf_failed :
+        alg isa KineticSamplers.MAMS ? .!trace.accepted : trace.diverged
+    return map(1:N_CHAINS) do k
+        (;
+            positions = trace.positions[:, :, k], warmup_time = warmup_time / N_CHAINS,
+            sampling_time = sampling_time / N_CHAINS, warmup_grads = warmup_calls / N_CHAINS,
+            sampling_grads = sum(trace.num_grads[:, k]), warmup_calls = warmup_calls / N_CHAINS,
+            sampling_calls = sampling_calls / N_CHAINS, num_errors = ℓ.num_errors / N_CHAINS,
+            ℓ.first_error, params.step_size, min_micro_steps = 1,
+            mean_depth = walnuts ? mean(trace.depth[:, k]) : 0.0,
+            divergences = count(failed[:, k]), warmup_divergences = missing,
+            mean_accept = walnuts ? mean(trace.accept_stat[:, k]) :
+                alg isa KineticSamplers.MAMS ? mean(trace.accept_prob[:, k]) :
+                var(trace.energy_error[:, k]) / size(trace.positions, 1),
+        )
+    end
+end
+
+run_chains(sampler::Pooled, problem, inits) = sampler.f(problem, inits)
 
 function run_chains(f, problem, inits)
     tasks = [Threads.@spawn f(problem, inits[chain], chain) for chain in 1:N_CHAINS]
