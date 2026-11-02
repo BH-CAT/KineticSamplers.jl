@@ -178,8 +178,9 @@ refit, which removes the scatter of single blocks. The default `desired_energy_v
 ``s^6``, so this is close to a target of ``10^{-3}`` with a safety factor of 0.8 on the step
 size, where the variance follows ``h^6``.
 
-For MAMS and WALNUTS the statistic is the acceptance probability or acceptance statistic, which
-follows no power law of ``h``, and the rule is [`DualAveraging`](@ref) with `gamma = 0.5`,
+For MAMS and WALNUTS the statistic is the acceptance probability or acceptance statistic (0 for
+a WALNUTS draw whose orbit ended at a failed macro step), which follows no power law of ``h``,
+and the rule is [`DualAveraging`](@ref) with `gamma = 0.5`,
 starting at the current step size, on the gradient `target_accept` minus the block's mean
 (`target_accept` is 0.9 for MAMS and 0.8 for WALNUTS by default). The adapted step size is its
 averaged iterate. Stan's `gamma = 0.05`, which starts at ten times the step size, suits one

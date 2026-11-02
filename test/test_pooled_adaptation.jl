@@ -838,6 +838,12 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test abs(ratio - 1) > 0.1
     end
 
+    @testset "a failed WALNUTS draw counts as zero acceptance" begin
+        adapt = KineticSamplers.PooledAdaptation(300)
+        trace = (; accept_stat = [0.9 0.7; 0.9 0.7], leaf_failed = [false true; false true])
+        @test KineticSamplers.block_error(adapt, KineticSamplers.WALNUTS(), trace, d) ≈ 0.8 - 0.45
+    end
+
     @testset "init names a sampler method the window or curvature cap needs" begin
         adapt = KineticSamplers.PooledAdaptation(1000)
         Θ = zeros(3, 4)

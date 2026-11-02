@@ -26,7 +26,8 @@ refits must be at least `min_refit_blocks` blocks apart. After each block, the a
   `desired_energy_var` (`2.6e-4` by default), and for MAMS and WALNUTS
   [`DualAveraging`](@ref) with `gamma = 0.5`, starting at the current step size, with gradient
   `target_accept - mean(α)` (the acceptance probability with `target_accept = 0.9` for MAMS,
-  the acceptance statistic with `target_accept = 0.8` for WALNUTS). An Optimisers.jl rule for
+  the acceptance statistic with `target_accept = 0.8` for WALNUTS, 0 for a draw whose orbit
+  ended at a failed macro step). An Optimisers.jl rule for
   MCLMC takes the gradient `clamp(log(mean(ΔE²) / (d desired_energy_var)), -5, 5) / 6`, plus
   `1/2` if a step diverged. [`KineticSamplers.init`](@ref) throws if the keyword the sampler
   does not use is set;
@@ -461,8 +462,12 @@ end
 
 block_error(::Adjusted, trace, d, target) = target - mean_of(Array(trace.accept_prob))
 
-block_error(adapt::PooledAdaptation, alg::WALNUTS, trace, d, target = block_target(adapt, alg)) =
-    target - mean_of(Array(trace.accept_stat))
+function block_error(
+        adapt::PooledAdaptation, alg::WALNUTS, trace, d, target = block_target(adapt, alg)
+    )
+    α = Array(trace.accept_stat)
+    return target - mean_of(ifelse.(Array(trace.leaf_failed), zero(α), α))
+end
 
 """
     energy_statistics(trace, d)
