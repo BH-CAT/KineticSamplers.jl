@@ -353,13 +353,13 @@ This is a second modification that is not reversible.
   of macro steps.
   - Each macro step draws its micro-step count from a two-point distribution on the smallest
     passing count and the next finer one. The paper weights the two equally;
-    `WALNUTS(; step_selection = :randomized)` in this package uses 2/3 and 1/3.
+    `WALNUTS(; step_selection = RandomizedSelection())` in this package uses 2/3 and 1/3.
   - Orbit points are weighted by the ratio of backward to forward probabilities (equations 16–17),
     and reversibility follows from GIST (Theorem 3).
   - By Lemma 1 the backward smallest count is at most the forward one, so the randomization turns
     many reversal mismatches into finite weights instead of rejections. The deterministic variant,
-    `step_selection = :deterministic`, instead fails the macro step when a coarser count passes
-    from the reversed end.
+    `step_selection = DeterministicSelection()`, instead fails the macro step when a coarser
+    count passes from the reversed end.
   - Remark 3 of the paper notes that refining within the same macro interval makes reversal
     failures rarer. MCLMC halving has this property, since ``\Psi_k`` always covers time ``h``,
     which is what makes ``\beta_j`` small in Claim 6.1.

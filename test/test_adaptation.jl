@@ -972,7 +972,7 @@
     end
 
     @testset "the defaults adapt from a far start and sample a correlated Gaussian: $dynamics" for
-        dynamics in (:euclidean, :isokinetic)
+        dynamics in (EuclideanDynamics(), IsokineticDynamics())
         d = 6
         rng = Xoshiro(21)
         basis = Matrix(qr(randn(rng, d, d)).Q)
@@ -987,7 +987,7 @@
         params = KineticSamplers.parameters(defaults, astate)
         precision_in_metric = dense_inverse_mass(params.inverse_mass) * inv(cov)
         @test all(x -> 0.5 < x < 2, real.(eigvals(precision_in_metric)))
-        if dynamics === :isokinetic
+        if dynamics === IsokineticDynamics()
             # The Euclidean opening's step size is scaled by √d when the isokinetic phase starts.
             opening_end = KineticSamplers.step_size(
                 first(

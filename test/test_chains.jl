@@ -103,7 +103,7 @@
             ),
             (
                 "WALNUTS, randomized, max_depth = 4",
-                WALNUTS(; max_depth = 4, step_selection = :randomized), walnuts_params(0.01),
+                WALNUTS(; max_depth = 4, step_selection = RandomizedSelection()), walnuts_params(0.01),
                 infos -> any(info -> info.depth == 4, infos),
             ),
             (

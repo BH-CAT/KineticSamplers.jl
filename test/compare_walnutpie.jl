@@ -115,7 +115,7 @@ function run_reference_warmup(problem, initial_mass)
     draws = ScriptedDraws(problem.normals, problem.directions, problem.uniforms)
     alg = WALNUTS(;
         problem.cfg.max_error, problem.cfg.max_step_halvings, problem.cfg.max_depth,
-        uturn = :endpoint
+        uturn = EndpointUTurn()
     )
     adapt = walnutpie_adaptation(; problem.cfg.min_micro_steps)
     astate = KineticSamplers.init(

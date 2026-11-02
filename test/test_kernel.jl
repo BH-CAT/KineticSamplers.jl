@@ -21,10 +21,14 @@ function reference_chain(
     end
 end
 
+# The reference implementation names its settings with symbols.
+const UTURNS = (; endpoint = EndpointUTurn(), generalized = GeneralizedUTurn())
+const STEP_SELECTIONS = (; deterministic = DeterministicSelection(), randomized = RandomizedSelection())
+
 function kernel_chain(draws, target, inv_mass, h, cfg, θ, num_transitions, adapter)
     alg = WALNUTS(;
-        cfg.max_error, cfg.max_step_halvings, cfg.max_depth, cfg.uturn, cfg.min_depth,
-        cfg.step_selection
+        cfg.max_error, cfg.max_step_halvings, cfg.max_depth, uturn = UTURNS[cfg.uturn],
+        cfg.min_depth, step_selection = STEP_SELECTIONS[cfg.step_selection]
     )
     counting = CountingTarget(target)
     state = KineticSamplers.init(Xoshiro(0), counting, alg, θ)
@@ -60,19 +64,17 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test_throws "max_error must be finite and positive" WALNUTS(; max_error = Inf)
         @test_throws "max_step_halvings must be at least 1" WALNUTS(; max_step_halvings = 0)
         @test_throws "max_depth must be at least 1" WALNUTS(; max_depth = 0)
-        @test alg.uturn === :generalized
-        @test WALNUTS(; uturn = :generalized).uturn === :generalized
-        @test_throws "uturn must be :endpoint or :generalized" WALNUTS(; uturn = :stan)
+        @test alg.uturn === GeneralizedUTurn()
+        @test WALNUTS(; uturn = EndpointUTurn()).uturn === EndpointUTurn()
         @test alg.min_depth == 0
         @test_throws "min_depth must be between 0 and max_depth" WALNUTS(; min_depth = 11)
-        @test alg.step_selection === :deterministic
+        @test alg.step_selection === DeterministicSelection()
+        @test WALNUTS(; step_selection = RandomizedSelection()).step_selection ===
+            RandomizedSelection()
         @test !KineticSamplers.record_failures(alg)
         @test KineticSamplers.record_failures(WALNUTS(; record_failures = true))
         @test_throws "record_failures must be a Bool" WALNUTS(; record_failures = 1)
         @test_throws MethodError WALNUTS(0.5, 5, 10)
-        @test_throws "step_selection must be :deterministic or :randomized" WALNUTS(;
-            step_selection = :r2p
-        )
         params = WalnutsParameters(0.3, ones(2))
         @test (params.step_size, params.inverse_mass, params.min_micro_steps) == (0.3, ones(2), 1)
         @test_throws "step_size must be finite and positive" WalnutsParameters(0.0, ones(2))
@@ -223,7 +225,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @testset "samples a correlated Gaussian" begin
             cov = 4 .* dense
             target = CorrelatedGaussian(fill(1.0, d), cov)
-            alg = WALNUTS(; uturn = :generalized)
+            alg = WALNUTS(; uturn = GeneralizedUTurn())
             _, trace = KineticSamplers.run(
                 Xoshiro(11), target, alg, WalnutsParameters(0.5, inv_mass),
                 KineticSamplers.init(Xoshiro(0), target, alg, zeros(d)), 4000
@@ -238,10 +240,9 @@ scripted_draws(seed, d, num_transitions, cfg) =
     end
 
     @testset "isokinetic dynamics" begin
-        @test WALNUTS().dynamics isa KineticSamplers.EuclideanDynamics
-        @test WALNUTS(; dynamics = :isokinetic).dynamics isa KineticSamplers.IsokineticDynamics
-        @test_throws "dynamics must be :euclidean or :isokinetic" WALNUTS(; dynamics = :esh)
-        alg = WALNUTS(; dynamics = :isokinetic)
+        @test WALNUTS().dynamics === EuclideanDynamics()
+        @test WALNUTS(; dynamics = IsokineticDynamics()).dynamics === IsokineticDynamics()
+        alg = WALNUTS(; dynamics = IsokineticDynamics())
         @test_throws "isokinetic dynamics need at least 2 dimensions" KineticSamplers.step(
             Xoshiro(1), DiagonalGaussian([1.0]), alg, WalnutsParameters(0.5, [1.0]),
             KineticSamplers.init(Xoshiro(0), DiagonalGaussian([1.0]), alg, [0.0])
@@ -255,14 +256,14 @@ scripted_draws(seed, d, num_transitions, cfg) =
         sqrt.(diag(cov_iso)), Matrix(qr(randn(Xoshiro(13), d_iso, 2)).Q), [3.0, 0.5]
     )
     iso_cases = [
-        ("generalized U-turn", WALNUTS(; dynamics = :isokinetic), diag(cov_iso)),
-        ("endpoint U-turn", WALNUTS(; dynamics = :isokinetic, uturn = :endpoint), diag(cov_iso)),
+        ("generalized U-turn", WALNUTS(; dynamics = IsokineticDynamics()), diag(cov_iso)),
+        ("endpoint U-turn", WALNUTS(; dynamics = IsokineticDynamics(), uturn = EndpointUTurn()), diag(cov_iso)),
         (
             "randomized step selection",
-            WALNUTS(; dynamics = :isokinetic, step_selection = :randomized), diag(cov_iso),
+            WALNUTS(; dynamics = IsokineticDynamics(), step_selection = RandomizedSelection()), diag(cov_iso),
         ),
-        ("step halvings", WALNUTS(; dynamics = :isokinetic, max_error = 0.05), diag(cov_iso)),
-        ("low-rank inverse mass", WALNUTS(; dynamics = :isokinetic), low_rank_iso),
+        ("step halvings", WALNUTS(; dynamics = IsokineticDynamics(), max_error = 0.05), diag(cov_iso)),
+        ("low-rank inverse mass", WALNUTS(; dynamics = IsokineticDynamics()), low_rank_iso),
     ]
     @testset "isokinetic dynamics sample a correlated Gaussian: $name" for (name, alg, inv_mass) in
         iso_cases
@@ -349,8 +350,8 @@ scripted_draws(seed, d, num_transitions, cfg) =
             Xoshiro(6), target, adapt, alg, KineticSamplers.init(Xoshiro(0), target, adapt, alg, zeros(3)), 40
         )
         @test size(adapt_trace.failure_θ) == (3, 40)
-        @test_throws "replay_failure needs step_selection = :deterministic" KineticSamplers.replay_failure(
-            target, WALNUTS(; step_selection = :randomized), params, zeros(3), ones(3), 0.4
+        @test_throws "replay_failure needs step_selection = DeterministicSelection()" KineticSamplers.replay_failure(
+            target, WALNUTS(; step_selection = RandomizedSelection()), params, zeros(3), ones(3), 0.4
         )
     end
 

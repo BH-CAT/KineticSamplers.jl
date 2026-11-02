@@ -82,16 +82,16 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             "max_error = 0.05, max_step_halvings = 2",
             WALNUTS(; max_error = 0.05, max_step_halvings = 2), 1, 1.0e-10,
         ),
-        ("endpoint U-turn", WALNUTS(; uturn = :endpoint), 1, 1.0e-10),
+        ("endpoint U-turn", WALNUTS(; uturn = EndpointUTurn()), 1, 1.0e-10),
         (
             "randomized step selection, min_depth = 2",
-            WALNUTS(; step_selection = :randomized, uturn = :generalized, min_depth = 2), 1,
+            WALNUTS(; step_selection = RandomizedSelection(), uturn = GeneralizedUTurn(), min_depth = 2), 1,
             1.0e-6,
         ),
-        ("isokinetic", WALNUTS(; dynamics = :isokinetic), 1, 1.0e-10),
+        ("isokinetic", WALNUTS(; dynamics = IsokineticDynamics()), 1, 1.0e-10),
         (
             "isokinetic, randomized step selection",
-            WALNUTS(; dynamics = :isokinetic, step_selection = :randomized), 1, 1.0e-6,
+            WALNUTS(; dynamics = IsokineticDynamics(), step_selection = RandomizedSelection()), 1, 1.0e-6,
         ),
     ]
     @testset "compiled run matches the CPU: $tname, $cname" for (tname, ℓ, θ0, h) in targets,
@@ -221,8 +221,8 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     end
 
     @testset "compiled run with a low-rank inverse mass matches the CPU: $tname, $uturn, $dynamics" for
-        (tname, ℓ, θ0, h) in targets, uturn in (:endpoint, :generalized),
-            dynamics in (:euclidean, :isokinetic)
+        (tname, ℓ, θ0, h) in targets, uturn in (EndpointUTurn(), GeneralizedUTurn()),
+            dynamics in (EuclideanDynamics(), IsokineticDynamics())
         n = 30
         d = length(θ0)
         rng = Xoshiro(8)
@@ -371,7 +371,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         (sname, rule, n, rtol) in low_rank_cases
         (_, ℓ, θ0, h) = first(targets)
         d = length(θ0)
-        alg = WALNUTS(; uturn = :generalized)
+        alg = WALNUTS(; uturn = GeneralizedUTurn())
         adapt = WalnutsAdaptation(
             40;
             opening = 0, step_size_rule = rule, mass = KineticSamplers.LowRankMassAdaptation()
@@ -397,7 +397,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         E in (nothing, Float32)
         (_, ℓ, θ0, h) = first(targets)
         d, n = length(θ0), 40
-        alg = WALNUTS(; uturn = :generalized)
+        alg = WALNUTS(; uturn = GeneralizedUTurn())
         # A small store, so that it halves, and frequent fits from few draws.
         mass = KineticSamplers.HistoryMassAdaptation(;
             record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
@@ -434,7 +434,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
     @testset "compiled runs with the store on the host match the CPU" begin
         (_, ℓ, θ0, h) = first(targets)
         d, n = length(θ0), 40
-        alg = WALNUTS(; uturn = :generalized)
+        alg = WALNUTS(; uturn = GeneralizedUTurn())
         history = KineticSamplers.HistoryMassAdaptation(;
             record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
             capacity = 8, first_fit = 5, early_every = 3, late_every = 4, vecs_eltype = Float32

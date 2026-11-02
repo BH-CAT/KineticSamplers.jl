@@ -10,6 +10,15 @@ CurrentModule = KineticSamplers
 AbstractKineticSampler
 AbstractIsokinetic
 WALNUTS
+UTurnCriterion
+GeneralizedUTurn
+EndpointUTurn
+StepSelection
+DeterministicSelection
+RandomizedSelection
+WalnutsDynamics
+EuclideanDynamics
+IsokineticDynamics
 MAMS
 MCLMC
 IsokineticIntegrator

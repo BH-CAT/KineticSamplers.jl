@@ -11,6 +11,9 @@ using Random: AbstractRNG, Xoshiro, randn!
 using ReactantCore: @trace, promote_to_traced, within_compile
 
 @compat public AbstractKineticSampler, AbstractIsokinetic, WALNUTS, MAMS, MCLMC
+@compat public UTurnCriterion, GeneralizedUTurn, EndpointUTurn
+@compat public StepSelection, DeterministicSelection, RandomizedSelection
+@compat public WalnutsDynamics, EuclideanDynamics, IsokineticDynamics
 @compat public IsokineticIntegrator, Leapfrog, McLachlan
 @compat public MAMSRefresh, FullRefresh, LangevinRefresh
 @compat public WalnutsAdaptation, IsokineticAdaptation, PooledAdaptation

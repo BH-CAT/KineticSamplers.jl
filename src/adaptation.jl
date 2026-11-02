@@ -532,7 +532,8 @@ The opening runs Euclidean dynamics, which move a chain started far from the pos
 isokinetic steps fail: `alg` with Euclidean dynamics.
 """
 opening_algorithm(alg::WALNUTS{T, R, EuclideanDynamics}) where {T, R} = alg
-opening_algorithm(alg::WALNUTS{T, R}) where {T, R} = WALNUTS{T, R, EuclideanDynamics}(
+opening_algorithm(alg::WALNUTS{T, R, D, U, S}) where {T, R, D, U, S} =
+    WALNUTS{T, R, EuclideanDynamics, U, S}(
     alg.max_error, alg.max_step_halvings, alg.max_depth, alg.uturn, alg.min_depth,
     alg.step_selection, EuclideanDynamics()
 )

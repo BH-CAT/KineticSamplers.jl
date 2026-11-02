@@ -1,6 +1,7 @@
 using KineticSamplers
 using KineticSamplers: ScriptedDraws, StepSizeAdapter, WALNUTS, WalnutsParameters, WalnutsState,
-    WalnutsAdaptation, LowRankInverseMass
+    WalnutsAdaptation, LowRankInverseMass, GeneralizedUTurn, EndpointUTurn, DeterministicSelection,
+    RandomizedSelection, EuclideanDynamics, IsokineticDynamics
 using LinearAlgebra: Diagonal, I, Symmetric, diag, dot, eigen, eigvals, normalize, qr, svd
 using MCMCDiagnosticTools: mcse
 using Statistics: mean, std, var

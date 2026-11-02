@@ -81,9 +81,10 @@ program.
 
 The defaults are the settings that did best on posteriordb posteriors with reference draws:
 
-- `WALNUTS(; uturn = :generalized)`: Stan's U-turn criterion (summed momenta, also checked
-  across each merge). `uturn = :endpoint` is walnutpie's end-to-end displacement. `min_depth`
-  skips the criterion for subtrees up to that depth, and `step_selection = :randomized` is
+- `WALNUTS(; uturn = KineticSamplers.GeneralizedUTurn())`: Stan's U-turn criterion (summed
+  momenta, also checked across each merge). `uturn = KineticSamplers.EndpointUTurn()` is
+  walnutpie's end-to-end displacement. `min_depth` skips the criterion for subtrees up to that
+  depth, and `step_selection = KineticSamplers.RandomizedSelection()` is
   the paper's WALNUTS-R2P, which picks the micro-step count at random between the smallest
   that passes and twice that, weights the orbit points accordingly, and so ends fewer orbits
   than walnutpie's reversibility check. `record_failures = true` adds to the trace the start
@@ -110,7 +111,7 @@ The defaults are the settings that did best on posteriordb posteriors with refer
   skip draws that did not move from the start of their orbit, as nutpie does
   (`skip_unmoved = false` uses every draw, as walnutpie does).
 
-walnutpie's sampler is `WALNUTS(; uturn = :endpoint)` with `WalnutsAdaptation(num_warmup;
+walnutpie's sampler is `WALNUTS(; uturn = KineticSamplers.EndpointUTurn())` with `WalnutsAdaptation(num_warmup;
 opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
 mass = KineticSamplers.DiagonalMassAdaptation(; skip_unmoved = false))`.
 

@@ -1,7 +1,88 @@
 """
-    WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10, uturn=:generalized,
-            min_depth=0, step_selection=:deterministic, record_failures=false,
-            dynamics=:euclidean)
+    KineticSamplers.UTurnCriterion
+
+The supertype of the no-U-turn criteria of [`WALNUTS`](@ref), [`GeneralizedUTurn`](@ref) and
+[`EndpointUTurn`](@ref).
+"""
+abstract type UTurnCriterion end
+
+"""
+    GeneralizedUTurn()
+
+Stan's no-U-turn criterion: the momentum at either end of a trajectory points against its
+summed momenta, checked also across the boundary of each merge.
+"""
+struct GeneralizedUTurn <: UTurnCriterion end
+
+"""
+    EndpointUTurn()
+
+walnutpie's no-U-turn criterion: the momentum at either end of a trajectory points against
+the end-to-end displacement.
+"""
+struct EndpointUTurn <: UTurnCriterion end
+
+"""
+    KineticSamplers.StepSelection
+
+The supertype of the ways a [`WALNUTS`](@ref) macro step picks its micro steps,
+[`DeterministicSelection`](@ref) and [`RandomizedSelection`](@ref).
+"""
+abstract type StepSelection end
+
+"""
+    DeterministicSelection()
+
+walnutpie's step selection, the paper's WALNUTS-D: a macro step takes the smallest count of
+micro steps within `max_error` and ends the orbit unless the same count would be chosen
+backward from the end. [`KineticSamplers.replay_failure`](@ref) needs it.
+"""
+struct DeterministicSelection <: StepSelection end
+
+"""
+    RandomizedSelection()
+
+The paper's WALNUTS-R2P: a macro step takes the smallest count of micro steps within
+`max_error` with probability 2/3 or twice it with probability 1/3, and weights each point by
+the ratio of the backward to the forward probabilities of the counts on its path; the orbit
+ends only where that ratio is 0. An adaptation opening, which relaxes each macro step, selects
+deterministically.
+"""
+struct RandomizedSelection <: StepSelection end
+
+"""
+    KineticSamplers.WalnutsDynamics
+
+The supertype of the dynamics of a [`WALNUTS`](@ref) orbit, [`EuclideanDynamics`](@ref) and
+[`IsokineticDynamics`](@ref).
+"""
+abstract type WalnutsDynamics end
+
+"""
+    EuclideanDynamics()
+
+Hamiltonian dynamics with the Gaussian kinetic energy of the inverse mass, integrated by
+leapfrog, in a [`WALNUTS`](@ref) orbit.
+"""
+struct EuclideanDynamics <: WalnutsDynamics end
+
+"""
+    IsokineticDynamics()
+
+The isokinetic dynamics of [`MAMS`](@ref) in a [`WALNUTS`](@ref) orbit, integrated by the
+isokinetic leapfrog: the velocity has unit length in the coordinates whitened by the inverse
+mass. Step sizes are distances in the whitened coordinates, about `√d` times the Euclidean
+ones, and need at least 2 dimensions. A state's momentum is `L⁻ᵀ u` for its unit velocity `u`
+in the whitened coordinates (see `whitened`), so the U-turn checks compare whitened
+velocities, and its joint log density is the log density minus the kinetic energy gained since
+the start of the orbit.
+"""
+struct IsokineticDynamics <: WalnutsDynamics end
+
+"""
+    WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10, uturn=GeneralizedUTurn(),
+            min_depth=0, step_selection=DeterministicSelection(), record_failures=false,
+            dynamics=EuclideanDynamics())
 
 The WALNUTS sampler (within-orbit adaptive leapfrog no-U-turn sampler) with these settings,
 which are fixed in a compiled sampling loop:
@@ -10,26 +91,19 @@ which are fixed in a compiled sampling loop:
 - `max_step_halvings`: number of attempts per macro step, each halving the micro step size and
   doubling the number of micro steps;
 - `max_depth`: largest number of trajectory doublings;
-- `uturn`: the no-U-turn criterion, `:generalized` (Stan's: the momentum at either end points
-  against the summed momenta, checked also across the boundary of each merge) or `:endpoint`
-  (walnutpie's: the momentum at either end points against the end-to-end displacement);
+- `uturn`: the no-U-turn criterion, a [`KineticSamplers.UTurnCriterion`](@ref):
+  [`GeneralizedUTurn`](@ref) or [`EndpointUTurn`](@ref);
 - `min_depth`: the U-turn criterion is not checked for subtrees of depth `min_depth` or less,
   so every orbit that does not fail spans at least `2^min_depth` macro steps;
-- `step_selection`: how a macro step picks its micro steps. `:deterministic` (walnutpie's, the
-  paper's WALNUTS-D) takes the smallest count within `max_error` and ends the orbit unless the
-  same count would be chosen backward from the end. `:randomized` (the paper's WALNUTS-R2P)
-  takes that count with probability 2/3 or twice it with probability 1/3, and weights each
-  point by the ratio of the backward to the forward probabilities of the counts on its path;
-  the orbit ends only where that ratio is 0;
+- `step_selection`: how a macro step picks its micro steps, a
+  [`KineticSamplers.StepSelection`](@ref): [`DeterministicSelection`](@ref) or
+  [`RandomizedSelection`](@ref);
 - `record_failures`: when true, each transition's `info` also holds `failure_θ`, `failure_ρ`
   and `failure_step`, the position, momentum and signed macro step size at the start of the
   macro step that failed, or NaN if none failed. [`KineticSamplers.replay_failure`](@ref)
   repeats that macro step;
-- `dynamics`: `:euclidean` (Hamiltonian dynamics with the Gaussian kinetic energy of the inverse
-  mass, integrated by leapfrog) or `:isokinetic` (the isokinetic dynamics of [`MAMS`](@ref),
-  whose velocity has unit length in the coordinates whitened by the inverse mass, integrated by
-  the isokinetic leapfrog). Isokinetic step sizes are distances in the whitened coordinates,
-  about `√d` times the Euclidean ones, and need at least 2 dimensions.
+- `dynamics`: a [`KineticSamplers.WalnutsDynamics`](@ref), [`EuclideanDynamics`](@ref) or
+  [`IsokineticDynamics`](@ref).
 
 The step size, inverse mass and micro steps per macro step are [`WalnutsParameters`](@ref),
 which [`WalnutsAdaptation`](@ref) tunes. Sample with [`KineticSamplers.init`](@ref),
@@ -39,38 +113,30 @@ whose `info` has fields `depth` (doublings kept), `trajectory_size` (`2^depth`),
 `leaf_failed` (whether a macro step failed) and `selected_index` (the position of the selected
 point in the orbit, in macro steps from the start).
 """
-struct WALNUTS{T, R, D} <: AbstractKineticSampler
+struct WALNUTS{
+        T, R, D <: WalnutsDynamics, U <: UTurnCriterion, S <: StepSelection,
+    } <: AbstractKineticSampler
     max_error::T
     max_step_halvings::Int
     max_depth::Int
-    uturn::Symbol
+    uturn::U
     min_depth::Int
-    step_selection::Symbol
+    step_selection::S
     dynamics::D
-    function WALNUTS{T, R, D}(
+    function WALNUTS{T, R, D, U, S}(
             max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection,
             dynamics
-        ) where {T, R, D}
+        ) where {T, R, D, U, S}
         R isa Bool || throw(ArgumentError("record_failures must be a Bool, got $(repr(R))"))
         isfinite(max_error) && max_error > 0 ||
             throw(ArgumentError("max_error must be finite and positive, got $max_error"))
         max_step_halvings >= 1 ||
             throw(ArgumentError("max_step_halvings must be at least 1, got $max_step_halvings"))
         max_depth >= 1 || throw(ArgumentError("max_depth must be at least 1, got $max_depth"))
-        uturn in (:endpoint, :generalized) ||
-            throw(ArgumentError("uturn must be :endpoint or :generalized, got $(repr(uturn))"))
         0 <= min_depth <= max_depth || throw(
             ArgumentError("min_depth must be between 0 and max_depth = $max_depth, got $min_depth")
         )
-        dynamics isa Union{EuclideanDynamics, IsokineticDynamics} || throw(
-            ArgumentError("dynamics must be EuclideanDynamics or IsokineticDynamics, got $dynamics")
-        )
-        step_selection in (:deterministic, :randomized) || throw(
-            ArgumentError(
-                "step_selection must be :deterministic or :randomized, got $(repr(step_selection))"
-            )
-        )
-        return new{T, R, D}(
+        return new{T, R, D, U, S}(
             max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection,
             dynamics
         )
@@ -78,39 +144,17 @@ struct WALNUTS{T, R, D} <: AbstractKineticSampler
 end
 
 function WALNUTS(;
-        max_error = 0.5, max_step_halvings = 5, max_depth = 10, uturn = :generalized,
-        min_depth = 0, step_selection = :deterministic, record_failures = false,
-        dynamics = :euclidean
+        max_error = 0.5, max_step_halvings = 5, max_depth = 10,
+        uturn::UTurnCriterion = GeneralizedUTurn(), min_depth = 0,
+        step_selection::StepSelection = DeterministicSelection(), record_failures = false,
+        dynamics::WalnutsDynamics = EuclideanDynamics()
     )
-    dynamics = walnuts_dynamics(dynamics)
-    return WALNUTS{typeof(max_error), record_failures, typeof(dynamics)}(
+    return WALNUTS{
+        typeof(max_error), record_failures, typeof(dynamics), typeof(uturn),
+        typeof(step_selection),
+    }(
         max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection, dynamics
     )
-end
-
-"""
-    EuclideanDynamics()
-
-Hamiltonian dynamics with the Gaussian kinetic energy of the inverse mass (see [`WALNUTS`](@ref)).
-"""
-struct EuclideanDynamics end
-
-"""
-    IsokineticDynamics()
-
-The isokinetic dynamics of [`MAMS`](@ref) in a [`WALNUTS`](@ref) orbit. A state's momentum is
-`L⁻ᵀ u` for its unit velocity `u` in the whitened coordinates (see `whitened`), so the
-U-turn checks compare whitened velocities, and its joint log density is the log density minus
-the kinetic energy gained since the start of the orbit.
-"""
-struct IsokineticDynamics end
-
-walnuts_dynamics(dynamics::Union{EuclideanDynamics, IsokineticDynamics}) = dynamics
-
-function walnuts_dynamics(dynamics)
-    dynamics === :euclidean && return EuclideanDynamics()
-    dynamics === :isokinetic && return IsokineticDynamics()
-    throw(ArgumentError("dynamics must be :euclidean or :isokinetic, got $(repr(dynamics))"))
 end
 
 """
@@ -549,8 +593,8 @@ function transition(
     logp0 = logp_pos0 + logp_kinetic(dynamics, ρ0, v0, inv_mass)
     T = typeof(logp0)
     (; max_error, max_step_halvings, max_depth) = alg
-    generalized = alg.uturn === :generalized
-    randomized = alg.step_selection === :randomized && isnothing(opening_logp_drop)
+    generalized = alg.uturn isa GeneralizedUTurn
+    randomized = alg.step_selection isa RandomizedSelection && isnothing(opening_logp_drop)
 
     # The trajectory's backward and forward ends. The end being extended moves with each leaf.
     θ_bk, ρ_bk, v_bk, grad_bk = copy(θ0), copy(ρ0), copy(v0), copy(grad0)
@@ -780,8 +824,8 @@ function replay_failure(
         ℓ, alg::WALNUTS, params::WalnutsParameters, θ, ρ, step;
         opening_logp_drop = nothing
     )
-    alg.step_selection === :deterministic || throw(
-        ArgumentError("replay_failure needs step_selection = :deterministic")
+    alg.step_selection isa DeterministicSelection || throw(
+        ArgumentError("replay_failure needs step_selection = DeterministicSelection()")
     )
     inv_mass, m, dynamics = params.inverse_mass, params.min_micro_steps, alg.dynamics
     logp_pos, grad = logdensity_and_gradient(ℓ, θ)
