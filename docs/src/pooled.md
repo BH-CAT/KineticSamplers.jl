@@ -13,10 +13,16 @@ compiled run, so the gradients of all chains are evaluated together.
 ## Running it
 
 ```julia
-adapt = KineticSamplers.PooledAdaptation(150_000)    # gradients per chain
+adapt = KineticSamplers.PooledAdaptation(75_000)    # MCLMC steps per chain
 rngs = [Random.Xoshiro(k) for k in 1:K]
 chains, params, history = KineticSamplers.warmup(rngs, ℓ, adapt, KineticSamplers.MCLMC(), Θ)
 ```
+
+The budget `num_warmup` and every length of the schedule count steps, calls of
+[`KineticSamplers.step`](@ref) (for MAMS, whole transitions), whatever the number of gradients
+each one takes. Where trajectories run long, each step takes more gradients and the warmup keeps
+its steps. The history holds both the steps and the gradients per chain after each block, so the
+cost of the warmup in gradients can be read from it.
 
 `Θ` holds one starting position per column, on the host. The log density `ℓ` implements
 LogDensityProblems with gradients, and runs on the host. To run the chains with Reactant
@@ -55,10 +61,11 @@ such as `Random.Xoshiro`, from each of which the warmup draws two numbers at its
 `ReactantRNG` for its chain (see [`KineticSamplers.backend_rngs`](@ref)). Equal host generators
 thus give equal warmups.
 
-`between_blocks(chains, (; phase, block, gradients))` is called after every block and returns
+`between_blocks(chains, (; phase, block, steps))` is called after every block and returns
 the chains to continue with. It is where moves specific to a problem go. `phase` is
-`:adaptation`, `:window` or `:final`. With Reactant the next block writes into the memory of the
-chains it returns, so a hook that keeps them must keep a copy.
+`:adaptation`, `:window` or `:final`, and `steps` counts the steps per chain of the
+phase so far. With Reactant the next block writes into the memory of the chains it returns, so a
+hook that keeps them must keep a copy.
 
 ## The burn-in
 
@@ -69,7 +76,7 @@ target. Chains started far from the typical set take energy errors that exceed a
 targets by orders of magnitude, so the largest step the rule takes per block, and the
 divergences, set the step size there; on Gaussian and banana-shaped targets with chains started
 10 standard deviations out, targets up to ``10^8`` times looser did not reach the typical set in
-fewer gradients. It ends once the mean log density of the blocks stops rising (the mean over the
+fewer steps. It ends once the mean log density of the blocks stops rising (the mean over the
 last 5 blocks is at most 2 standard errors above the mean over the 5 before), and at the latest
 half way to the first refit, so the first fit, which uses the newer half of the records, has its
 records. It does not end after a block in which every chain is stuck, and such a block does not
@@ -99,17 +106,16 @@ size.
    the last record, the chains' final positions and gradients are stored as one record. A block
    after which stuck chains restart stores no record, so that no position is in a record twice;
    the next block does. This continues until the last refit.
-5. When the gradients per chain pass a fraction in `refits` of the budget, the inverse mass is
+5. When the steps per chain pass a fraction in `refits` of the budget, the inverse mass is
    refit from the stored records. The step-size rule then restarts from the current step size,
    and the chains restart at their positions with fresh velocities. A due refit waits until
-   the records hold at least `mass.min_draws` draws and at least `min_refit_blocks` blocks of
-   gradients per chain have passed since the last fit; the refits due by then run as one fit.
-   Far from the typical set records can come slowly: a record comes at most once per block,
-   and there the step size can be small or, with step halving, a block can take many times its
-   usual gradients, so the first fit can come after several refits are due. The `refit` column of
-   the history shows the blocks after which a fit ran. If the records hold too few draws when
-   the last refit falls due, no refit runs, a warning says so, and the inverse mass stays the
-   initial one.
+   the records hold at least `mass.min_draws` draws and at least `min_refit_blocks` blocks
+   have run since the last fit; the refits due by then run as one fit. Far from the typical
+   set records can come slowly: a record comes at most once per block, and there the step
+   size can be small, so the first fit can come after several refits are due. The `refit`
+   column of the history shows the blocks after which a fit ran. If the records hold too few
+   draws when the last refit falls due, no refit runs, a warning says so, and the inverse mass
+   stays the initial one.
 
 The default refits are at 5, 10, 15, 20, 30, 40, 50, 60 and 70% of the budget. After the last
 refit the inverse mass is fixed and only the step size adapts.
@@ -250,8 +256,7 @@ With Reactant the Lanczos steps run on the device in one compiled program per `K
 the positions and starting vectors move to the device
 once, and only the tridiagonal matrices come back. Each product counts as two gradients, so the
 cap costs ``2 \times 12 \times 200 = 4800`` gradients by default, or ``4800/K`` per chain.
-With refits these count toward `num_warmup`; without refits they come after it. With `K = 4`
-and `num_warmup = 20000`, that is 6% of the adaptation.
+They are reported in the history and do not count toward `num_warmup`.
 
 Besides the records store, which holds at most `mass.capacity` positions and as many gradients
 (``2 d \times`` `mass.capacity` numbers), the cap gathers its at most `curvature_positions`
@@ -281,7 +286,7 @@ whose Metropolis correction makes their draws exact at any step size, do not use
 ## The trajectory length
 
 During adaptation the trajectory length is `trajectory_steps` times the step size for MAMS and
-``\sqrt d`` for MCLMC. Then `window_iterations` windows (one by default) of `window` gradients
+``\sqrt d`` for MCLMC. Then `window_iterations` windows (one by default) of `window` steps
 per chain each run at the adapted step size ``h``, the first at trajectory length ``\sqrt d``
 and each later one at the length the one before gave. A window records at every MCLMC step or
 MAMS transition:
@@ -322,9 +327,10 @@ trajectory length of one window gave 99–100% (MCLMC, at the step size without 
 cap) and 85–104% (MAMS) of the smallest effective sample size per gradient of the best length on
 a grid from ``0.1\sqrt d`` to ``12.8\sqrt d``. One window is the default.
 
-For MAMS, whose acceptance depends on the trajectory length, a final phase of `final` gradients
-per chain (10% of `num_warmup` by default; none for MCLMC) then adapts the step size again at
-that trajectory length. The windows and the final phase come after the `num_warmup` gradients.
+For MAMS, whose acceptance depends on the trajectory length, a final phase of `final`
+steps per chain (10% of `num_warmup` by default; none for MCLMC) then adapts the step size
+again at that trajectory length. The windows and the final phase come after the `num_warmup`
+steps.
 
 ## MAMS chains
 

@@ -72,16 +72,17 @@ default_step_size
 ### `PooledAdaptation`
 
 [`PooledAdaptation`](@ref) adapts any sampler that defines [`block_target`](@ref),
-[`unit_gradients`](@ref), [`block_time`](@ref), [`has_window`](@ref),
-[`sampler_parameters`](@ref) and, unless `step_size` is given, [`default_step_size`](@ref).
+[`block_time`](@ref), [`has_window`](@ref), [`sampler_parameters`](@ref) and, unless
+`step_size` is given, [`default_step_size`](@ref).
 With a window it also needs [`window_parameters`](@ref), [`window_factor`](@ref) and
 [`window_trajectory_length`](@ref); with the curvature cap (by default for unadjusted samplers)
 and no `max_mode_phase`, [`default_mode_phase`](@ref). `init` checks these, since the warmup
-first calls them partway through. [`default_final_length`](@ref) is optional.
+first calls them partway through. [`default_final_length`](@ref) and [`block_range`](@ref) are
+optional.
 
 ```@docs
 block_target
-unit_gradients
+block_range
 block_time
 has_window
 sampler_parameters

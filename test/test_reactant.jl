@@ -831,7 +831,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         alg = KineticSamplers.MCLMC()
         mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
         adapt = KineticSamplers.PooledAdaptation(
-            8000; block = n, mass, window = 400, window_coordinates = 3
+            4000; block = n, mass, window = 200, window_coordinates = 3
         )
         Θ = randn(Xoshiro(1), d, K)
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
@@ -893,7 +893,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         )
         frozen =
             KineticSamplers.PooledAdaptation(
-            8000; block = n, mass, window = 0,
+            4000; block = n, mass, window = 0,
             curvature_cap = false
         )
         _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
