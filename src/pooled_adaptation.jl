@@ -138,8 +138,7 @@ end
 function PooledAdaptation(
         num_warmup::Integer; block = nothing, refits = DEFAULT_REFITS, mass = nothing,
         step_size_rule = nothing, target_accept = nothing, desired_energy_var = nothing,
-        burn_in_factor = BURN_IN_FACTOR,
-        burn_in_accept = nothing, trajectory_steps = 10, record_length = nothing,
+        burn_in_factor = 1, burn_in_accept = nothing, trajectory_steps = 10, record_length = nothing,
         min_refit_blocks = 10, window = nothing, window_coordinates = 1000,
         window_iterations = 1, trajectory_factor = nothing, final = nothing,
         curvature_cap = nothing, curvature_positions = 200, curvature_iterations = 12,
@@ -210,11 +209,7 @@ function PooledAdaptation(
     )
 end
 
-const BURN_IN_FACTOR = 1
-
 const BLOCKS_PER_WARMUP = 300
-# The gradients of a WALNUTS draw vary with the trajectory; this is a typical count.
-const WALNUTS_GRADIENTS_PER_DRAW = 32
 
 """
     block_length(adapt::PooledAdaptation, alg)
@@ -237,7 +232,8 @@ default_block_length(adapt, alg) = clamp(
 # The gradients per chain of one step, transition or draw, as `block_length` counts them.
 unit_gradients(adapt, alg::MCLMC) = gradients_per_step(alg)
 unit_gradients(adapt, alg::MAMS) = adapt.trajectory_steps * gradients_per_step(alg)
-unit_gradients(adapt, ::WALNUTS) = WALNUTS_GRADIENTS_PER_DRAW
+# The gradients of a WALNUTS draw vary with the trajectory; 32 is a typical count.
+unit_gradients(adapt, ::WALNUTS) = 32
 
 function check_refit_spacing(adapt::PooledAdaptation, alg)
     isempty(adapt.refits) && return nothing
