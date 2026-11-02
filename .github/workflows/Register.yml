@@ -14,9 +14,11 @@ jobs:
           version: '1'
       - name: Give git access to the registry
         run: |
+          token=$(printf '%s' "$REGISTRY_TOKEN" | tr -d '[:space:]')
+          test -n "$token" || { echo "::error::secret REGISTRY_TOKEN is not set"; exit 1; }
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git config --global url."https://x-access-token:${REGISTRY_TOKEN}@github.com/BH-CAT/BHCATRegistry".insteadOf "https://github.com/BH-CAT/BHCATRegistry"
+          git config --global url."https://x-access-token:${token}@github.com/BH-CAT/BHCATRegistry".insteadOf "https://github.com/BH-CAT/BHCATRegistry"
         env:
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
       - name: Register
