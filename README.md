@@ -142,6 +142,13 @@ gradient from `Enzyme.gradient(Reverse, Const(logp), θ)`; `test/test_reactant.j
 examples. A compiled adaptation `KineticSamplers.run` reuses the buffers of the adaptation state
 passed to it, so only the state it returns can be used afterwards.
 
+## Releasing
+
+Bump `version` in `Project.toml` and merge it. Then comment `/register` on the commit to
+release, or on any issue or pull request to release the head of `main`. The Register
+workflow checks that the commenter has write access, registers the version in BHCATRegistry,
+creates the `vX.Y.Z` release and replies with the result.
+
 ## Tests
 
 - `Pkg.test()` runs the plain-Julia tests (the iterative kernel against a recursive
