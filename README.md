@@ -24,6 +24,26 @@ The same code runs on ordinary arrays and compiles with
 [Reactant](https://github.com/EnzymeAD/Reactant.jl) into one XLA program per chunk of
 transitions: all loops are written with `ReactantCore.@trace`, with fixed-size buffers.
 
+## Installation
+
+KineticSamplers is registered in the private BH-CAT registry. With read access to this
+repository and to [BHCATRegistry](https://github.com/BH-CAT/BHCATRegistry), add the registry
+once and then install the package by name:
+
+```julia-repl
+pkg> registry add https://github.com/BH-CAT/BHCATRegistry.git
+pkg> add KineticSamplers
+```
+
+Pkg needs Git credentials for both private repositories. One way is the GitHub CLI as Git's
+credential helper, with Pkg running the system `git`:
+
+```bash
+gh auth login
+gh auth setup-git
+export JULIA_PKG_USE_CLI_GIT=true
+```
+
 ## Usage
 
 The target is a [LogDensityProblems](https://github.com/tpapp/LogDensityProblems.jl) object

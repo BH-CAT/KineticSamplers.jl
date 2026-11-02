@@ -1,16 +1,41 @@
 name: Register Package
+# Registers the version in Project.toml in BH-CAT/BHCATRegistry, then tags and releases it.
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: Version to register or component to bump
-        required: true
 jobs:
   register:
     runs-on: ubuntu-latest
     permissions:
-        contents: write
+      contents: write
     steps:
-      - uses: julia-actions/RegisterAction@latest
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          version: '1'
+      - name: Give git access to the registry
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global url."https://x-access-token:${REGISTRY_TOKEN}@github.com/BH-CAT/BHCATRegistry".insteadOf "https://github.com/BH-CAT/BHCATRegistry"
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+      - name: Register
+        id: register
+        env:
+          JULIA_PKG_USE_CLI_GIT: 'true'
+        run: |
+          julia --project=@register -e '
+            using Pkg
+            Pkg.Registry.add("General")
+            Pkg.Registry.add(url = "https://github.com/BH-CAT/BHCATRegistry.git")
+            Pkg.add("LocalRegistry")
+            using LocalRegistry
+            register(pwd(); registry = "BHCATRegistry",
+                     repo = "https://github.com/BH-CAT/KineticSamplers.jl.git")'
+          echo "version=$(julia -e 'import TOML; print(TOML.parsefile("Project.toml")["version"])')" >> "$GITHUB_OUTPUT"
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${{ steps.register.outputs.version }}" \
+            --target "$GITHUB_SHA" --generate-notes
