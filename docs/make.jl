@@ -17,6 +17,7 @@ makedocs(;
         "Home" => "index.md",
         "API" => "api.md",
         "Pooled adaptation" => "pooled.md",
+        "Adding a sampler" => "extending.md",
         "Stiff modes in MCLMC" => "stiff_modes.md",
         "Step halving in MCLMC" => "halving.md",
     ],
