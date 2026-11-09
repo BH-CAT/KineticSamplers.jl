@@ -1,8 +1,8 @@
 """
     KineticSamplers.IsokineticIntegrator
 
-The supertype of the integrators of the isokinetic dynamics, [`Leapfrog`](@ref) and
-[`McLachlan`](@ref). An integrator `integrator` defines
+The supertype of the integrators of the isokinetic dynamics, [`Leapfrog`](@ref),
+[`McLachlan`](@ref) and [`BAOAB`](@ref). An integrator `integrator` defines
 `isokinetic_step(integrator, ℓ, inv_mass, state, step, g)` (see `isokinetic_step`) and
 `integrator_gradients(integrator)`, its gradients per step; for [`MCLMC`](@ref) with a curvature
 cap (see [`PooledAdaptation`](@ref)), also `harmonic_mode_phase(integrator)` (see
@@ -25,8 +25,23 @@ McLachlan's minimal-norm second-order scheme for the isokinetic dynamics, two gr
 """
 struct McLachlan <: IsokineticIntegrator end
 
+"""
+    BAOAB()
+
+The isokinetic leapfrog with the partial velocity refresh of [`MCLMC`](@ref) between its two half
+steps of the position, one gradient per step: a half step of the velocity, a half step of the
+position, the refresh over the whole step, a half step of the position and a half step of the
+velocity. On a harmonic mode at phase per step `x` (see [Stiff modes in MCLMC](@ref)) its
+stationary positions have the target's variance for every `x` below the stability limit of 2,
+where [`Leapfrog`](@ref) widens and [`McLachlan`](@ref) narrows them; near that limit, with a
+slow refresh, it widens them somewhat. For MCLMC only; without the refresh, as in a halved step's
+substeps, it is [`Leapfrog`](@ref).
+"""
+struct BAOAB <: IsokineticIntegrator end
+
 integrator_gradients(::Leapfrog) = 1
 integrator_gradients(::McLachlan) = 2
+integrator_gradients(::BAOAB) = 1
 
 """
     KineticSamplers.MAMSRefresh
@@ -105,6 +120,12 @@ struct MAMS{I <: IsokineticIntegrator, F <: MAMSRefresh} <: AbstractIsokinetic
     refresh::F
     function MAMS{I, F}(integrator, thin, shared_steps, refresh) where {I, F}
         thin >= 1 || throw(ArgumentError("thin must be at least 1, got $thin"))
+        integrator isa BAOAB && throw(
+            ArgumentError(
+                "BAOAB refreshes the velocity inside each MCLMC step, which MAMS does not; " *
+                    "use Leapfrog() or McLachlan()"
+            )
+        )
         return new{I, F}(integrator, thin, shared_steps, refresh)
     end
 end
@@ -126,13 +147,16 @@ const LANGEVIN_PARTIAL = 1.25
 Microcanonical Langevin Monte Carlo (Robnik, De Luca, Silverstein and Seljak 2023) without a
 Metropolis correction: each step refreshes the velocity partially, by noise that decorrelates
 it over a distance of about `trajectory_length`, takes one step of isokinetic dynamics, and
-refreshes it again. Its draws are biased by the integration error, which a small enough
+refreshes it again; with [`BAOAB`](@ref) the whole refresh is in the middle of the step
+instead. Its draws are biased by the integration error, which a small enough
 `step_size` controls.
 
-A step whose energy error exceeds `max_error * √d` in magnitude, or is not finite, is redone
-from the same start as `2^k` steps of `step_size / 2^k`, for the smallest `k` up to
-`max_step_halvings` that brings the energy error within `max_error * √d`. Every step advances
-the dynamics by the same time `step_size`, so the velocity refreshes are unchanged. A step whose
+A step is `n` integrator steps of `step_size / n`, with `n` the `substeps` of the
+[`IsokineticParameters`](@ref). A step whose energy error exceeds `max_error * √d` in
+magnitude, or is not finite, is redone from the same start as `2^k n` integrator steps of
+`step_size / (2^k n)`, for the smallest `k` up to `max_step_halvings` that brings the energy
+error within `max_error * √d`. Every step advances the dynamics by the same time `step_size`,
+so the velocity refreshes are unchanged. A step whose
 final energy error exceeds `divergence_threshold * √d` in magnitude, or is not finite,
 diverges: it keeps its starting position and draws a new velocity direction. The energy error
 of a step grows as `√d` at a fixed error per dimension, which is what the step-size adaptation
@@ -141,9 +165,11 @@ targets; the default threshold is about 8 standard deviations at `desired_energy
 
 Each step's `info` has fields `num_grads`, `energy_error` (the change in energy across the step
 as taken, which the step-size adaptation uses), `step_halvings` (the `k` of a step taken as
-`2^k` steps) and `diverged`.
+`2^k n` integrator steps) and `diverged`.
 
-`integrator` is as for [`MAMS`](@ref).
+`integrator` is as for [`MAMS`](@ref), or [`BAOAB`](@ref). A BAOAB step of several
+integrator steps refreshes the velocity once, at the middle of the step's time, with the noise
+of the step's first try.
 """
 struct MCLMC{T, I <: IsokineticIntegrator} <: AbstractIsokinetic
     integrator::I
@@ -196,33 +222,37 @@ it redoes a step with half the step size, which [`EnergyNewton`](@ref) counts fo
 max_energy_error(alg::MCLMC) = alg.max_error
 
 """
-    IsokineticParameters(step_size, trajectory_length, inverse_mass)
+    IsokineticParameters(step_size, trajectory_length, inverse_mass, substeps=1)
 
 The tuned parameters of [`MAMS`](@ref) and [`MCLMC`](@ref): the integrator step size, the
 trajectory length (the mean distance of a MAMS trajectory, and the velocity decorrelation
-distance of MCLMC), and the inverse mass (a vector holding its diagonal, or a
-[`LowRankInverseMass`](@ref)). Distances are in the coordinates whitened by the inverse mass,
-in which the velocity has unit length.
+distance of MCLMC), the inverse mass (a vector holding its diagonal, or a
+[`LowRankInverseMass`](@ref)), and for MCLMC the number of integrator steps of
+`step_size / substeps` in each step of time `step_size`; MAMS takes `substeps = 1`. Distances
+are in the coordinates whitened by the inverse mass, in which the velocity has unit length.
 """
-struct IsokineticParameters{T, L, V}
+struct IsokineticParameters{T, L, V, N}
     step_size::T
     trajectory_length::L
     inverse_mass::V
-    function IsokineticParameters{T, L, V}(
-            step_size, trajectory_length, inverse_mass
-        ) where {T, L, V}
+    substeps::N
+    function IsokineticParameters{T, L, V, N}(
+            step_size, trajectory_length, inverse_mass, substeps
+        ) where {T, L, V, N}
         step_size isa Real && !(isfinite(step_size) && step_size > 0) &&
             throw(ArgumentError("step_size must be finite and positive, got $step_size"))
         trajectory_length isa Real && !(trajectory_length > 0) && throw(
             ArgumentError("trajectory_length must be positive, got $trajectory_length")
         )
-        return new{T, L, V}(step_size, trajectory_length, inverse_mass)
+        (substeps isa AbstractFloat || substeps isa Integer && substeps < 1) && throw(ArgumentError("substeps must be a positive integer, got $substeps"))
+        return new{T, L, V, N}(step_size, trajectory_length, inverse_mass, substeps)
     end
 end
 
-IsokineticParameters(step_size, trajectory_length, inverse_mass) = IsokineticParameters{
-    typeof(step_size), typeof(trajectory_length), typeof(inverse_mass),
-}(step_size, trajectory_length, inverse_mass)
+IsokineticParameters(step_size, trajectory_length, inverse_mass, substeps = 1) =
+    IsokineticParameters{
+    typeof(step_size), typeof(trajectory_length), typeof(inverse_mass), typeof(substeps),
+}(step_size, trajectory_length, inverse_mass, substeps)
 
 """
     IsokineticState(θ, u, logp, grad)
@@ -387,6 +417,8 @@ may_advance(::MAMS) = true
 # The first transition from `state` started, and the sums of the transitions' info. `g_state`
 # is the whitened gradient of `state` and `g` that of `proposal`.
 function start_step(rng, ℓ, alg::MAMS, params, state, carry)
+    params.substeps isa Integer && params.substeps != 1 &&
+        throw(ArgumentError("MAMS takes substeps = 1, got $(params.substeps)"))
     proposal, n = start_transition(rng, alg, params, state, true, 1)
     g_state = whitened(params.inverse_mass, state.grad)
     T = typeof(state.logp)
@@ -503,25 +535,60 @@ function refreshed(u, noise, step, trajectory_length)
     return unit_vector(u .+ ν .* noise)
 end
 
-may_advance(alg::MCLMC) = alg.max_step_halvings > 0
+may_advance(::MCLMC) = true
 
-# The velocity refresh and one integrator step of time `h` from `state`, whose whitened
-# gradient is `g`. `taken` is the step as taken so far: its end state, energy error, end
-# whitened gradient, number of halvings and number of integrator steps. The other fields are
-# the attempt in progress, of `num_micro_steps` steps of which `i` are done.
+# The velocity refresh and the first integrator step of time `h / n` from `state`, whose
+# whitened gradient is `g`, with `n` the substeps. `taken` is the step as taken so far: its end
+# state, energy error, end whitened gradient, number of halvings and number of integrator
+# steps, set once the first try of `n` integrator steps is done. The other fields are the try
+# in progress, of `num_micro_steps` integrator steps of which `i` are done, its number of
+# halvings, and the number of integrator steps of all tries.
 function start_step(rng, ℓ, alg::MCLMC, params, state, g)
     h, L, inv_mass = params.step_size, params.trajectory_length, params.inverse_mass
     check_axes(state, inv_mass)
-    u = partial_refresh(rng, state.u, h / 2, L)
+    n = traced(params.substeps)
+    noise = draw_momentum(rng, state.u)
+    u = start_velocity(alg.integrator, state.u, noise, h, L)
     start = IsokineticState(state.θ, u, state.logp, state.grad)
-    moved, kinetic_change, g_moved = isokinetic_step(alg.integrator, ℓ, inv_mass, start, h, g)
+    moved, kinetic_change, g_moved =
+        mclmc_substep(alg.integrator, ℓ, inv_mass, start, h, 1, n, g, noise, L)
     energy_error = kinetic_change - (moved.logp - start.logp)
     taken = (; moved, energy_error, g_moved, step_halvings = traced(0), num_steps = traced(1))
     return (;
-        start, g, taken, moved, g_moved, kinetic_change, i = traced(1),
-        num_micro_steps = traced(1),
+        start, g, taken, moved, g_moved, kinetic_change, i = traced(1), num_micro_steps = n,
+        halvings = traced(0), num_steps = traced(1), noise,
     )
 end
+
+# The velocity a step starts from: refreshed over half the step, or for BAOAB, whose refresh
+# is inside the step, unchanged.
+start_velocity(integrator, u, noise, h, L) = refreshed(u, noise, h / 2, L)
+start_velocity(::BAOAB, u, noise, h, L) = u
+
+# The velocity a step that did not diverge ends with.
+end_velocity(integrator, u, noise, h, L) = refreshed(u, noise, h / 2, L)
+end_velocity(::BAOAB, u, noise, h, L) = u
+
+# Integrator step `i` of `n` of time `h / n` in a step of time `h`, refreshing the velocity
+# with `noise` where the integrator does: for BAOAB, over the whole step at its middle, which
+# is in the middle of integrator step `i` when `2i - 1 == n` and after it when `2i == n`.
+mclmc_substep(integrator, ℓ, inv_mass, state, h, i, n, g, noise, L) =
+    isokinetic_step(integrator, ℓ, inv_mass, state, h / n, g)
+
+function mclmc_substep(::BAOAB, ℓ, inv_mass, state, h, i, n, g, noise, L)
+    s = h / n
+    u, k1 = isokinetic_velocity(state.u, g, s / 2)
+    θ = state.θ .+ (s / 2) .* unwhitened(inv_mass, u)
+    u = select(2 * i - 1 == n, refreshed(u, noise, h, L), u)
+    θ, logp, grad = isokinetic_position(ℓ, inv_mass, θ, u, s / 2)
+    g = whitened(inv_mass, grad)
+    u, k2 = isokinetic_velocity(u, g, s / 2)
+    u = select(2 * i == n, refreshed(u, noise, h, L), u)
+    return IsokineticState(θ, u, logp, grad), k1 + k2, g
+end
+
+isokinetic_step(::BAOAB, ℓ, inv_mass, state, step, g) =
+    isokinetic_step(Leapfrog(), ℓ, inv_mass, state, step, g)
 
 advancing(alg::MCLMC, m) = (m.i < m.num_micro_steps) |
     needs_halving(alg, m.taken.step_halvings, m.taken.energy_error, length(m.start.θ))
@@ -529,28 +596,34 @@ advancing(alg::MCLMC, m) = (m.i < m.num_micro_steps) |
 needs_halving(alg::MCLMC, step_halvings, energy_error, d) =
     (step_halvings < alg.max_step_halvings) & !(abs(energy_error) <= alg.max_error * sqrt(d))
 
-# One integrator step of the step redone from `m.start` as `2^k` steps, starting the next `k`
-# once an attempt is done. A finished attempt replaces `m.taken`.
+# One integrator step of the try in progress, or of a new try from `m.start` with twice the
+# integrator steps once a try is done. A finished try replaces `m.taken`.
 function advance_step(rng, ℓ, alg::MCLMC, params, m)
     (; start, g, taken) = m
     restart = m.i == m.num_micro_steps
     num_micro_steps = ifelse(restart, 2 * m.num_micro_steps, m.num_micro_steps)
-    moved, k, g_moved = isokinetic_step(
+    halvings = ifelse(restart, m.halvings + 1, m.halvings)
+    i = ifelse(restart, 1, m.i + 1)
+    moved, k, g_moved = mclmc_substep(
         alg.integrator, ℓ, params.inverse_mass, select_state(restart, start, m.moved),
-        params.step_size / num_micro_steps, select(restart, g, m.g_moved)
+        params.step_size, i, num_micro_steps, select(restart, g, m.g_moved), m.noise,
+        params.trajectory_length
     )
     kinetic_change = ifelse(restart, k, m.kinetic_change + k)
-    i = ifelse(restart, 1, m.i + 1)
+    num_steps = m.num_steps + 1
     redone = (;
         moved, energy_error = kinetic_change - (moved.logp - start.logp), g_moved,
-        step_halvings = taken.step_halvings + 1, num_steps = taken.num_steps + num_micro_steps,
+        step_halvings = halvings, num_steps,
     )
     taken = select_leaves(i == num_micro_steps, redone, taken)
-    return (; start, g, taken, moved, g_moved, kinetic_change, i, num_micro_steps)
+    return (;
+        start, g, taken, moved, g_moved, kinetic_change, i, num_micro_steps, halvings, num_steps,
+        m.noise,
+    )
 end
 
-# The second velocity refresh after the step taken from `state`, or a new velocity if the
-# step diverged. Returns the new state, the step's info and the new whitened gradient.
+# The second velocity refresh after the step taken from `state` (none for BAOAB), or a new
+# velocity if the step diverged. Returns the new state, the step's info and the new whitened gradient.
 function finish_step(rng, alg::MCLMC, params, state, g, m)
     h, L = params.step_size, params.trajectory_length
     (; moved, energy_error, g_moved, step_halvings, num_steps) = m.taken
@@ -559,7 +632,9 @@ function finish_step(rng, alg::MCLMC, params, state, g, m)
     # A diverged step must not keep its velocity: a slowly refreshed one would repeat it.
     new_state = select_state(
         diverged, IsokineticState(state.θ, unit_vector(noise), state.logp, state.grad),
-        IsokineticState(moved.θ, refreshed(moved.u, noise, h / 2, L), moved.logp, moved.grad)
+        IsokineticState(
+            moved.θ, end_velocity(alg.integrator, moved.u, noise, h, L), moved.logp, moved.grad
+        )
     )
     num_grads = gradients_per_step(alg) * num_steps
     info = (; num_grads, energy_error, step_halvings, diverged)

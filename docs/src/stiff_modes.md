@@ -100,3 +100,26 @@ it is zero.
 depends on the state. On a Gaussian with ``d = 148459``, the mean energy error was
 ``-7 \times 10^{-5} \pm 0.026`` without halving and about 1.1 with halving triggered at every
 step, the same at ``d = 594000``.
+
+## Measuring the bias with coupled runs
+
+The curvature and the phase describe harmonic modes. A target can also be biased along curved
+directions, such as a hyperparameter that scales many coordinates, where no harmonic phase
+applies. [`measure_bias`](@ref) measures the bias instead of predicting it.
+
+**Claim 7 (Heuristic).** For a second-order integrator the bias of a moment at the integrator
+step ``\epsilon`` is ``c\,\epsilon^2`` to leading order, so the bias with ``n`` substeps is
+``\tfrac43`` of the difference between the moments with ``n`` and with ``2n`` substeps. Two runs
+from the same states with the same generators draw the same velocity refreshes and stay close,
+so their difference has a much smaller variance than either run's moments, and a few thousand
+steps resolve a bias that independent runs would need far longer to see.
+
+A slow coordinate, which moves little in the check's steps, can have a standard error larger
+than the tolerance at any step size; the check counts such coordinates as unresolved. The
+substeps keep the time of a step, so the trajectory length and the velocity refresh do not
+change. [`tune_step_size`](@ref) reduces the step size by the square root of the largest ratio
+of an estimate to its tolerance, at most by half per round, until every estimate is within its
+tolerance. The default tolerances of [`BiasCheck`](@ref) are the Monte Carlo errors of a mean
+and a variance at a chosen effective sample size. The check sees only the bias at the positions
+the chains visit; it detects a bias that pushes the chains away from a region only if that shift
+shows in the moments of the visited positions.

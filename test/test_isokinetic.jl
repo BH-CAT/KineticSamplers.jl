@@ -1,5 +1,5 @@
 using KineticSamplers: MAMS, MCLMC, IsokineticAdaptation, IsokineticParameters, IsokineticState,
-    FixedTrajectory, AutocorrelationTrajectory, Leapfrog, McLachlan, LangevinRefresh
+    FixedTrajectory, AutocorrelationTrajectory, Leapfrog, McLachlan, BAOAB, LangevinRefresh
 using LinearAlgebra: Adjoint, dot, norm
 
 struct TrajectoryIsokinetic <: KineticSamplers.AbstractIsokinetic end
@@ -74,6 +74,11 @@ end
         @test MCLMC(; integrator = Leapfrog()) isa MCLMC{Float64, Leapfrog}
         @test KineticSamplers.gradients_per_step(MAMS(; integrator = Leapfrog())) == 1
         @test KineticSamplers.gradients_per_step(MCLMC()) == 2
+        @test KineticSamplers.gradients_per_step(MCLMC(; integrator = BAOAB())) == 1
+        @test KineticSamplers.default_mode_phase(MCLMC(; integrator = BAOAB())) == 1.2
+        @test_throws "BAOAB refreshes the velocity inside each MCLMC step, which MAMS does not" MAMS(;
+            integrator = BAOAB()
+        )
         @test MCLMC().divergence_threshold == 0.25
         @test_throws "divergence_threshold must be positive" MCLMC(; divergence_threshold = 0)
         @test MCLMC().max_error == 0.25 && MCLMC().max_step_halvings == 3
@@ -93,6 +98,18 @@ end
         @test_throws "step_size must be finite and positive" IsokineticParameters(0.0, 1.0, ones(2))
         @test_throws "trajectory_length must be positive" IsokineticParameters(0.1, 0.0, ones(2))
         @test IsokineticParameters(0.1, Inf, ones(2)).trajectory_length == Inf
+        @test IsokineticParameters(0.1, 1.0, ones(2)).substeps == 1
+        @test_throws "substeps must be a positive integer, got 0" IsokineticParameters(
+            0.1, 1.0, ones(2), 0
+        )
+        @test_throws "substeps must be a positive integer, got 2.0" IsokineticParameters(
+            0.1, 1.0, ones(2), 2.0
+        )
+        @test_throws "MAMS takes substeps = 1, got 2" KineticSamplers.step(
+            Xoshiro(1), DiagonalGaussian(ones(3)), MAMS(),
+            IsokineticParameters(0.1, 1.0, ones(3), 2),
+            KineticSamplers.init(Xoshiro(1), DiagonalGaussian(ones(3)), MAMS(), zeros(3))
+        )
         @test_throws "isokinetic dynamics need at least 2 dimensions" KineticSamplers.init(
             Xoshiro(0), DiagonalGaussian([1.0]), MAMS(), [0.0]
         )
@@ -390,6 +407,147 @@ end
             @test abs(mean(x) / mcse(x)) < 5
             @test abs((mean(abs2, x) - Σ[j, j]) / mcse(abs2.(x))) < 5
         end
+    end
+
+    # The variance of the coordinates with scale `stiff` relative to it, under MCLMC with
+    # `integrator` at phase per step `x` along them, in `d` dimensions with unit bulk scales.
+    function stiff_variance_factor(integrator, x; d = 1000, n_stiff = 10, steps = 60_000)
+        h = 0.05 * sqrt(d)
+        stiff = 0.05 / x
+        scales = [fill(stiff, n_stiff); ones(d - n_stiff)]
+        ℓ = DiagonalGaussian(scales)
+        alg = MCLMC(; integrator, max_step_halvings = 0)
+        params = IsokineticParameters(h, 12 * sqrt(d), ones(d))
+        rng = Xoshiro(14)
+        state = KineticSamplers.init(rng, ℓ, alg, scales .* randn(Xoshiro(13), d))
+        total, count = 0.0, 0
+        for block in 1:(steps ÷ 1000)
+            state, trace = KineticSamplers.run(rng, ℓ, alg, params, state, 1000)
+            block > 5 || continue
+            total += sum(abs2, trace.positions[1:n_stiff, :]) / stiff^2
+            count += n_stiff * 1000
+        end
+        return total / count
+    end
+
+    @testset "MCLMC with BAOAB keeps a stiff mode's variance" begin
+        @test abs(stiff_variance_factor(BAOAB(), 1.5) - 1) < 0.12
+        # McLachlan narrows it: by 0.675 at x = 2.2 (see the stiff-mode docs).
+        @test stiff_variance_factor(McLachlan(), 2.2) < 0.8
+    end
+
+    @testset "a BAOAB step refreshes the velocity in its middle" begin
+        d = 8
+        ℓ = correlated_target(d)
+        lf = MCLMC(; integrator = Leapfrog())
+        state = KineticSamplers.init(Xoshiro(8), ℓ, lf, randn(Xoshiro(3), d))
+        noise = KineticSamplers.draw_momentum(Xoshiro(8), state.u)
+        h, L = 0.05, 3.0
+        new_state, info = KineticSamplers.step(
+            Xoshiro(8), ℓ, MCLMC(; integrator = BAOAB()), IsokineticParameters(h, L, ones(d)), state
+        )
+        u, k1 = KineticSamplers.isokinetic_velocity(state.u, state.grad, h / 2)
+        θ = state.θ .+ (h / 2) .* u
+        u = KineticSamplers.refreshed(u, noise, h, L)
+        θ = θ .+ (h / 2) .* u
+        logp, grad = ℓ(θ)
+        u, k2 = KineticSamplers.isokinetic_velocity(u, grad, h / 2)
+        @test info.step_halvings == 0 && info.num_grads == 1
+        @test new_state.θ ≈ θ rtol = 1.0e-12
+        @test new_state.u ≈ u rtol = 1.0e-12
+        @test info.energy_error ≈ k1 + k2 - (logp - state.logp) rtol = 1.0e-10
+        # A halved step: half its leapfrog substeps, the refresh, then the rest.
+        alg = MCLMC(; integrator = BAOAB(), max_error = 0.01, max_step_halvings = 6)
+        halved, info = KineticSamplers.step(Xoshiro(8), ℓ, alg, IsokineticParameters(2.0, L, ones(d)), state)
+        k = info.step_halvings
+        @test 0 < k <= 6 && !info.diverged
+        @test info.num_grads == 2^(k + 1) - 1
+        n = 2^k
+        first_half, k1 = integrate(lf, ℓ, ones(d), state, 2.0 / n, n ÷ 2)
+        mid = IsokineticState(
+            first_half.θ, KineticSamplers.refreshed(first_half.u, noise, 2.0, L), first_half.logp,
+            first_half.grad
+        )
+        moved, k2 = integrate(lf, ℓ, ones(d), mid, 2.0 / n, n ÷ 2)
+        @test halved.θ ≈ moved.θ rtol = 1.0e-12
+        @test halved.u ≈ moved.u rtol = 1.0e-12
+        @test info.energy_error ≈ k1 + k2 - (moved.logp - state.logp) rtol = 1.0e-10
+    end
+
+    @testset "an MCLMC step of n substeps: $integrator, n = $n" for
+        integrator in (McLachlan(), Leapfrog()), n in (1, 3)
+        d = 8
+        ℓ = correlated_target(d)
+        alg = MCLMC(; integrator, max_step_halvings = 0)
+        state = KineticSamplers.init(Xoshiro(8), ℓ, alg, randn(Xoshiro(3), d))
+        h, L = 0.3, 3.0
+        new_state, info =
+            KineticSamplers.step(Xoshiro(8), ℓ, alg, IsokineticParameters(h, L, ones(d), n), state)
+        rng = Xoshiro(8)
+        u = KineticSamplers.partial_refresh(rng, state.u, h / 2, L)
+        start = IsokineticState(state.θ, u, state.logp, state.grad)
+        moved, kinetic_change = integrate(alg, ℓ, ones(d), start, h / n, n)
+        @test info.step_halvings == 0 && info.num_grads == KineticSamplers.gradients_per_step(alg) * n
+        @test new_state.θ ≈ moved.θ rtol = 1.0e-12
+        @test new_state.u ≈ KineticSamplers.partial_refresh(rng, moved.u, h / 2, L) rtol = 1.0e-12
+        @test info.energy_error ≈ kinetic_change - (moved.logp - start.logp) rtol = 1.0e-10
+    end
+
+    @testset "a BAOAB step of n substeps refreshes at the middle of its time: n = $n" for n in (2, 3)
+        d = 8
+        ℓ = correlated_target(d)
+        lf = MCLMC(; integrator = Leapfrog())
+        state = KineticSamplers.init(Xoshiro(8), ℓ, lf, randn(Xoshiro(3), d))
+        noise = KineticSamplers.draw_momentum(Xoshiro(8), state.u)
+        h, L = 0.3, 3.0
+        new_state, info = KineticSamplers.step(
+            Xoshiro(8), ℓ, MCLMC(; integrator = BAOAB(), max_step_halvings = 0),
+            IsokineticParameters(h, L, ones(d), n), state
+        )
+        s = h / n
+        if iseven(n)
+            first_half, k1 = integrate(lf, ℓ, ones(d), state, s, n ÷ 2)
+            mid = IsokineticState(
+                first_half.θ, KineticSamplers.refreshed(first_half.u, noise, h, L),
+                first_half.logp, first_half.grad
+            )
+            moved, k2 = integrate(lf, ℓ, ones(d), mid, s, n ÷ 2)
+            kinetic_change = k1 + k2
+        else
+            before, k1 = integrate(lf, ℓ, ones(d), state, s, n ÷ 2)
+            u, k2 = KineticSamplers.isokinetic_velocity(before.u, before.grad, s / 2)
+            θ = before.θ .+ (s / 2) .* u
+            u = KineticSamplers.refreshed(u, noise, h, L)
+            θ = θ .+ (s / 2) .* u
+            logp, grad = ℓ(θ)
+            u, k3 = KineticSamplers.isokinetic_velocity(u, grad, s / 2)
+            moved, k4 = integrate(lf, ℓ, ones(d), IsokineticState(θ, u, logp, grad), s, n ÷ 2)
+            kinetic_change = k1 + k2 + k3 + k4
+        end
+        @test info.step_halvings == 0 && info.num_grads == n
+        @test new_state.θ ≈ moved.θ rtol = 1.0e-12
+        @test new_state.u ≈ moved.u rtol = 1.0e-12
+        @test info.energy_error ≈ kinetic_change - (moved.logp - state.logp) rtol = 1.0e-10
+    end
+
+    @testset "MCLMC halves a step of substeps" begin
+        d = 8
+        ℓ = correlated_target(d)
+        alg = MCLMC(; max_error = 0.01, max_step_halvings = 6)
+        state = KineticSamplers.init(Xoshiro(8), ℓ, alg, randn(Xoshiro(3), d))
+        n, h, L = 3, 6.0, 3.0
+        new_state, info =
+            KineticSamplers.step(Xoshiro(8), ℓ, alg, IsokineticParameters(h, L, ones(d), n), state)
+        k = info.step_halvings
+        @test 0 < k <= 6 && !info.diverged
+        @test info.num_grads == KineticSamplers.gradients_per_step(alg) * n * (2^(k + 1) - 1)
+        u = KineticSamplers.partial_refresh(Xoshiro(8), state.u, h / 2, L)
+        start = IsokineticState(state.θ, u, state.logp, state.grad)
+        moved, _ = integrate(alg, ℓ, ones(d), start, h / (n * 2^k), n * 2^k)
+        @test new_state.θ ≈ moved.θ rtol = 1.0e-12
+        @test abs(info.energy_error) <= 0.01 * sqrt(d)
+        fewer, kinetic_change = integrate(alg, ℓ, ones(d), start, h / (n * 2^(k - 1)), n * 2^(k - 1))
+        @test abs(kinetic_change - (fewer.logp - start.logp)) > 0.01 * sqrt(d)
     end
 
     @testset "KineticSamplers.run equals repeated KineticSamplers.step: $alg" for alg in

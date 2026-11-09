@@ -89,6 +89,10 @@ LowRankInverseMass
 ```@docs
 check_energy
 energy_statistics
+BiasCheck
+measure_bias
+tune_step_size
+RecordMoments
 ```
 
 ## Targets

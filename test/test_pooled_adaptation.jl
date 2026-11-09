@@ -65,7 +65,10 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test [info.steps for info in infos if info.phase === :adaptation] == history.steps
         n = KineticSamplers.block_length(adapt, alg)
         @test history.steps == n .* eachindex(history.steps)
-        @test last(info.steps for info in infos if info.phase === :window) == cld(adapt.window, n) * n
+        uncapped = isnothing(history.curvature) ? params.step_size : history.curvature.step_size
+        nwindow = ceil(Int, adapt.window * max(1, uncapped / params.step_size))
+        @test last(info.steps for info in infos if info.phase === :window) ==
+            only(history.windows).steps == cld(nwindow, n) * n
         @test count(==(:window), phases) > 0
         @test (count(==(:final), phases) > 0) == (alg isa MAMS)
         @test count(history.refit) == length(adapt.refits)
@@ -225,7 +228,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         )
     end
 
-    @testset "records are a record length apart: $(nameof(typeof(alg)))" for (alg, block, length, steps) in [
+    @testset "records follow every block until the first fit, then are a record length apart: $(nameof(typeof(alg)))" for (alg, block, length, steps) in [
             (MCLMC(), 10, 40.0, 2000), (MAMS(), 1, 20.0, 200),
         ]
         for record_length in (nothing, length)
@@ -238,17 +241,19 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             last_refit = adapt.refits[end] * adapt.num_warmup
             since = 0.0
             burn_in = history.burn_in
+            first_fit = something(findfirst(history.refit), lastindex(history.refit) + 1)
             expected = map(eachindex(history.step_size)) do b
                 since += block * history.step_size[b] * (alg isa MCLMC ? 1 : adapt.trajectory_steps)
                 record = !burn_in[b] && history.restarted[b] == 0 &&
-                    history.steps[b] <= last_refit && since >= spacing
+                    history.steps[b] <= last_refit && (b <= first_fit || since >= spacing)
                 record && (since = 0.0)
                 # The burn-in ends after its last block.
                 burn_in[b] && (b == lastindex(burn_in) || !burn_in[b + 1]) && (since = 0.0)
                 record
             end
             @test history.record == expected
-            @test any(history.record)
+            @test first_fit <= lastindex(history.refit)
+            @test all(history.record[(findlast(history.burn_in) + 1):first_fit])
             isnothing(record_length) ||
                 @test !all(history.record[history.steps .<= last_refit])
         end
@@ -364,8 +369,10 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
     end
 
     @testset "a refit waits for enough records" begin
-        adapt =
-            KineticSamplers.PooledAdaptation(3000; block = 10, record_length = 100.0, window = 0)
+        mass = KineticSamplers.HistoryMassAdaptation(; min_draws = 25K)
+        adapt = KineticSamplers.PooledAdaptation(
+            3000; block = 10, record_length = 100.0, window = 0, mass
+        )
         _, _, history =
             @test_logs KineticSamplers.warmup(rngs(), ℓ, adapt, MCLMC(), Θ; check = false)
         held = cumsum(history.record) .* K
@@ -382,20 +389,20 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
     end
 
     @testset "a warmup without a refit warns once" begin
-        adapt =
-            KineticSamplers.PooledAdaptation(3000; block = 10, record_length = 1.0e9, window = 0)
+        mass = KineticSamplers.HistoryMassAdaptation(; min_draws = 10^6, max_fit_draws = 10^6)
+        adapt = KineticSamplers.PooledAdaptation(
+            3000; block = 10, record_length = 1.0e9, window = 0, mass, curvature_cap = false
+        )
         _, _, history = @test_logs (
             :warn,
-            "no refit of the inverse mass ran: when the last refit, at 0.7 of the warmup, was " *
-                "due (2100 steps per chain), the records held 0 draws, fewer than " *
-                "mass.min_draws = $(adapt.mass.min_draws), so the inverse mass is the initial one",
-        ) (
-            :warn, "the step size has no curvature cap: the adaptation stored no records",
+            r"^no refit of the inverse mass ran: when the last refit, at 0.7 of the warmup, was due \(2100 steps per chain\), the records held \d+ draws, fewer than mass.min_draws = 1000000, so the inverse mass is the initial one$",
         ) KineticSamplers.warmup(
             rngs(), ℓ, adapt, MCLMC(; max_step_halvings = 0), Θ; check = false
         )
         @test !any(history.refit)
-        @test isnothing(history.curvature)
+        # Without a fit, every block after the burn-in and up to the last refit stores a record.
+        stored = .!history.burn_in .& (history.steps .<= 2100)
+        @test history.record == stored
     end
 
     @testset "an MCLMC warmup ends with the energy check" begin
@@ -507,18 +514,45 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test times.logp ≈ τ rtol = 0.3
         all_τ = [times.coordinates; times.projections]
         adapt = KineticSamplers.PooledAdaptation(1000)
-        @test KineticSamplers.window_trajectory_length(adapt, MCLMC(), times, 2.0, 30.0) ≈
+        @test KineticSamplers.window_trajectory_length(adapt, MCLMC(), times, 2.0, 30.0, n) ≈
             0.4 * 2.0 * mean(all_τ)
-        @test KineticSamplers.window_trajectory_length(adapt, MAMS(), times, 2.0, 30.0) ≈
+        @test KineticSamplers.window_trajectory_length(adapt, MCLMC(), times, 2.0, 30.0, 20) ≈
+            0.4 * 2.0 * 2
+        @test KineticSamplers.window_trajectory_length(adapt, MAMS(), times, 2.0, 30.0, 20) ≈
             0.3 * 30.0 * length(all_τ) / sum(inv, all_τ)
         @test KineticSamplers.window_trajectory_length(
-            adapt, MAMS(; refresh = KineticSamplers.LangevinRefresh()), times, 2.0, 30.0
+            adapt, MAMS(; refresh = KineticSamplers.LangevinRefresh()), times, 2.0, 30.0, n
         ) ≈ 0.23 * 30.0 * length(all_τ) / sum(inv, all_τ)
         flat = KineticSamplers.window_times(ones(3, 10, 2), zeros(0, 10, 2), ones(10, 2))
         @test isnan(flat.logp)
         @test_throws "no recorded coordinate varies over the window" KineticSamplers.window_trajectory_length(
-            adapt, MCLMC(), flat, 1.0, 1.0
+            adapt, MCLMC(), flat, 1.0, 1.0, 10
         )
+    end
+
+    @testset "a window after the cap spans the trajectory time without it" begin
+        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 150)
+        pstate = KineticSamplers.init(adapt, MCLMC(), zeros(3, 2))
+        @test KineticSamplers.window_steps(adapt, pstate, 2.0) == 150
+        pstate.curvature = (; steps = 500, step_size = 5.0, step_size_cap = 1.5)
+        @test KineticSamplers.window_steps(adapt, pstate, 1.5) == 500
+        @test KineticSamplers.window_steps(adapt, pstate, 6.0) == 150
+    end
+
+    @testset "the warmup warns when the window sets the trajectory length" begin
+        slow = (; coordinates = [fill(1.0, 90); fill(200.0, 10)], projections = [NaN])
+        @test_logs (
+            :warn, r"the 10 of 100 recorded coordinates and projections .* exceed 100 of the window's 1000 steps per chain make up 96% of the mean time"
+        ) KineticSamplers.warn_window_limited(MCLMC(), slow, 1000)
+        @test_logs KineticSamplers.warn_window_limited(MCLMC(), slow, 10_000)
+        @test_logs KineticSamplers.warn_window_limited(MAMS(), slow, 1000)
+        resolved = (; coordinates = fill(50.0, 100), projections = Float64[])
+        @test_logs KineticSamplers.warn_window_limited(MCLMC(), resolved, 1000)
+        @test_logs (:warn, r"trajectory length$") KineticSamplers.warn_window_limited(MCLMC(), slow, 1000)
+        unresolved = (; coordinates = fill(200.0, 10), projections = Float64[])
+        @test_logs (
+            :warn, r"their mean, 200 steps, exceeds that, so the trajectory length is bounded by 100 steps"
+        ) KineticSamplers.warn_window_limited(MCLMC(), unresolved, 1000)
     end
 
     @testset "the autocorrelation time of several chains together" begin

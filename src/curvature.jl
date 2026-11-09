@@ -182,11 +182,14 @@ mode_step_size(λ, d, phase) = λ > 0 ? phase * sqrt(d / λ) : oftype(float(phas
 
 The largest phase per step of a harmonic mode at which the stationary variance of the mode is
 within 1% of the target's (see [Stiff modes in MCLMC](@ref)): 1.2 for McLachlan's integrator and
-0.2 for leapfrog.
+0.2 for leapfrog. BAOAB keeps the variance at every phase below its stability limit of 2, but
+widens it near the limit when the refresh is slow, and many equally stiff modes can lock into a
+wide oscillation near 1.5, so its phase, 1.2, leaves a margin below both.
 """
 default_mode_phase(alg::MCLMC) = harmonic_mode_phase(alg.integrator)
 harmonic_mode_phase(::McLachlan) = 1.2
 harmonic_mode_phase(::Leapfrog) = 0.2
+harmonic_mode_phase(::BAOAB) = 1.2
 
 # The phase per step the curvature cap allows: `adapt.max_mode_phase`, or by default `alg`'s.
 mode_phase(adapt, alg) =

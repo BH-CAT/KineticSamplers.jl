@@ -132,6 +132,30 @@ const SAMPLERS = (
             num_warmup = 5000
         )
     ),
+    "pooled_mclmc_halve1" => Pooled(
+        (problem, inits) -> run_pooled(
+            problem, inits; alg = total_error_mclmc(problem, KineticSamplers.McLachlan()),
+            num_warmup = 5000
+        )
+    ),
+    "pooled_mclmc_baoab" => Pooled(
+        (problem, inits) -> run_pooled(
+            problem, inits; alg = total_error_mclmc(problem, KineticSamplers.BAOAB()),
+            num_warmup = 5000
+        )
+    ),
+    "pooled_mclmc_baoab_nocap" => Pooled(
+        (problem, inits) -> run_pooled(
+            problem, inits; alg = total_error_mclmc(problem, KineticSamplers.BAOAB()),
+            num_warmup = 5000, curvature_cap = false
+        )
+    ),
+    "pooled_mclmc_nocap" => Pooled(
+        (args...) -> run_pooled(
+            args...; alg = KineticSamplers.MCLMC(; integrator = KineticSamplers.McLachlan()),
+            num_warmup = 5000, curvature_cap = false
+        )
+    ),
     "pooled_mams" => Pooled(
         (args...) -> run_pooled(
             args...; alg = KineticSamplers.MAMS(; integrator = KineticSamplers.McLachlan()),
@@ -333,6 +357,11 @@ function run_nuts(problem, θ0, chain)
     )
 end
 
+# MCLMC with `integrator` that halves a step whose energy error exceeds 1 in total, not per √d.
+total_error_mclmc(problem, integrator) = KineticSamplers.MCLMC(;
+    integrator, max_error = min(1 / sqrt(LogDensityProblems.dimension(problem)), 0.25)
+)
+
 """
 MAMS, MCLMC or WALNUTS with one set of parameters for all `N_CHAINS` chains, tuned by
 `KineticSamplers.warmup` with `PooledAdaptation(num_warmup)` steps per chain, then `N_DRAWS`
@@ -340,9 +369,9 @@ WALNUTS draws or about `ISOKINETIC_GRADS` sampling gradients per chain (1000 to 
 for MAMS and MCLMC. The chains step in turn on one thread, so each chain is given a share of
 the total time.
 """
-function run_pooled(problem, inits; alg, num_warmup)
+function run_pooled(problem, inits; alg, num_warmup, curvature_cap = nothing)
     rngs = [Xoshiro(SEED_OFFSET + chain) for chain in 1:N_CHAINS]
-    adapt = KineticSamplers.PooledAdaptation(num_warmup)
+    adapt = KineticSamplers.PooledAdaptation(num_warmup; curvature_cap)
     ℓ = CountedProblem(problem)
     warmup_time = @elapsed begin
         chains, params, history = KineticSamplers.warmup(rngs, ℓ, adapt, alg, reduce(hcat, inits))
@@ -361,6 +390,10 @@ function run_pooled(problem, inits; alg, num_warmup)
         _, trace = KineticSamplers.run(rngs, ℓ, alg, params, chains, n)
     end
     sampling_calls = ℓ.num_grads - warmup_calls
+    haskey(trace, :step_halvings) && @info @sprintf(
+        "sampling: %.3g of the steps halved, %d divergent", mean(trace.step_halvings .> 0),
+        count(trace.diverged)
+    )
     failed = walnuts ? trace.leaf_failed :
         alg isa KineticSamplers.MAMS ? .!trace.accepted : trace.diverged
     return map(1:N_CHAINS) do k

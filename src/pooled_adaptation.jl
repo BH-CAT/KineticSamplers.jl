@@ -44,9 +44,11 @@ block, the adaptation:
 - after the burn-in and until the last refit, stores the chains' positions and gradients as
   one record once the dynamics have advanced a time of at least `record_length` (by default
   `√d`) since the last record: every `record_length / h` steps for MCLMC, every
-  `⌈record_length / (trajectory_steps h)⌉` transitions for MAMS, and every draw for WALNUTS. A
-  block after which stuck chains restart stores no record, so that no position is in a
-  record twice;
+  `⌈record_length / (trajectory_steps h)⌉` transitions for MAMS, and every draw for WALNUTS.
+  Until the first fit it stores a record after every block, since a step size held small by
+  the initial inverse mass would otherwise space the records, and so delay the first fit, by
+  many blocks. A block after which stuck chains restart stores no record, so that no position
+  is in a record twice;
 - once the steps per chain reach a fraction in `refits` of `num_warmup`, refits the
   inverse mass from the stored records, after which the step-size rule restarts from the current
   step size and the chains restart at their positions with fresh velocities. A due refit waits
@@ -82,7 +84,9 @@ toward `num_warmup`.
 The trajectory length is `trajectory_steps` times the step size for MAMS, and `√d` for MCLMC
 during adaptation. For MAMS and MCLMC, `window_iterations` windows of `window` steps per
 chain each (by default 15% of `num_warmup`) then run at the adapted step size `h`, the first
-at trajectory length `√d` and each later one at the trajectory length the one before gave. A
+at trajectory length `√d` and each later one at the trajectory length the one before gave. When
+the curvature cap lowered the step size, each window is longer by the ratio of the adapted step
+size before the cap to `h`, so that it spans the same trajectory time (see `window_steps`). A
 window records at every step `window_coordinates` evenly spaced coordinates, the coordinates of
 the scaled position along the directions of the inverse mass whose eigenvalue is not 1, which
 evenly spaced coordinates can miss when they are few among many, and the log density. From the
@@ -90,7 +94,11 @@ integrated autocorrelation times `τ` of the coordinates and projections togethe
 from all chains together, the trajectory length is `trajectory_factor h` times the arithmetic
 mean of `τ` in steps for MCLMC (factor 0.4, as in BlackJAX), and `trajectory_factor` times the
 window's trajectory length times the harmonic mean of `τ` in transitions for MAMS (factor 0.3,
-and 0.23 with [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak 2025). A final
+and 0.23 with [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak 2025). For
+MCLMC the warmup warns when the times above a tenth of the window's steps make up more than half
+of the summed times, since the window length then sets the trajectory length (see
+`warn_window_limited`), and the mean `τ` for MCLMC is at most a tenth of the window's steps,
+the longest time the window resolves. A final
 phase of `final` steps per chain (by default 10% of `num_warmup` for MAMS and none for MCLMC)
 then adapts the step size again at that trajectory length. The windows and the final phase come
 after the `num_warmup` steps.
@@ -263,7 +271,7 @@ function check_sampler_methods(adapt::PooledAdaptation, alg)
     if has_window(adapt, alg)
         require_method("the window", alg, window_parameters, S, Any, Any, Any)
         require_method("the window", alg, window_factor, A, S)
-        require_method("the window", alg, window_trajectory_length, A, S, Any, Any, Any, Any)
+        require_method("the window", alg, window_trajectory_length, A, S, Any, Any, Any, Any, Any)
     end
     curvature_capped(adapt, alg) && isnothing(adapt.max_mode_phase) &&
         require_method("the curvature cap", alg, default_mode_phase, S)
@@ -899,7 +907,7 @@ function observe_block!(
     pstate.gradients += round(Int, sum(Array(trace.num_grads)) / K)
     pstate.since_record += block_time(adapt, alg, h, n)
     record = !burn_in && !restarting && storing_records(pstate, adapt) &&
-        pstate.since_record >= pstate.record_length
+        (isnothing(pstate.last_fit) || pstate.since_record >= pstate.record_length)
     if record
         observe!(pstate.store, adapt.mass, Θ, Array(chains.state.grad))
         pstate.since_record = zero(pstate.since_record)
@@ -1028,9 +1036,10 @@ per chain at a time. With `λ_q` the `curvature_quantile` quantile of `λ_max` a
 per chain it costs, with each Hessian-vector product counted as `HESSIAN_VECTOR_GRADIENTS`
 gradients, add to the gradients of `pstate` and not to its steps.
 
-Sets `pstate.curvature` to `(; step_size_cap, curvature, median, p90, p99, max, positions,
-gradients, curvatures)`: the cap, `λ_q`, the median, 0.9 and 0.99 quantiles and the maximum
-of `λ_max`, the number of positions, the gradients per chain, and `λ_max` at each position.
+Sets `pstate.curvature` to `(; steps, step_size, step_size_cap, curvature, median, p90, p99,
+max, positions, gradients, curvatures)`: the steps per chain so far, the adapted step size
+before the cap, the cap, `λ_q`, the median, 0.9 and 0.99 quantiles and the maximum of `λ_max`,
+the number of positions, the gradients per chain, and `λ_max` at each position.
 """
 function cap_step_size!(pstate::PooledState, adapt::PooledAdaptation, target)
     X = record_positions(pstate.store, adapt.curvature_positions)
@@ -1045,6 +1054,7 @@ function cap_step_size!(pstate::PooledState, adapt::PooledAdaptation, target)
     gradients = cld(HESSIAN_VECTOR_GRADIENTS * products, K)
     pstate.gradients += gradients
     pstate.curvature = (;
+        pstate.steps, step_size = T(adapted_step_size(pstate.step_size)),
         step_size_cap = T(mode_step_size(curvature, d, phase)), curvature,
         median = quantile_of(λ, 0.5), p90 = quantile_of(λ, 0.9), p99 = quantile_of(λ, 0.99),
         max = maximum(λ), positions = size(X, 2), gradients, curvatures = λ,
@@ -1135,6 +1145,52 @@ function window_times(positions, projected, logp)
 end
 
 """
+    window_steps(adapt::PooledAdaptation, pstate::PooledState, h)
+
+The steps per chain of each window at step size `h`: `adapt.window`, or, when the curvature cap
+lowered the step size, `adapt.window` times the ratio of the adapted step size before the cap
+to `h`, so that the window spans the trajectory time of `adapt.window` steps at the step size
+without the cap.
+"""
+function window_steps(adapt::PooledAdaptation, pstate::PooledState, h)
+    isnothing(pstate.curvature) && return adapt.window
+    uncapped = pstate.curvature.step_size
+    return ceil(Int, adapt.window * max(1, uncapped / h))
+end
+
+# An autocorrelation time above this fraction of a window's steps per chain is not resolved.
+const WINDOW_RESOLVED = 0.1
+const WINDOW_LIMITED_SHARE = 0.5
+
+"""
+    warn_window_limited(alg, times, steps)
+
+For MCLMC, warns if the recorded coordinates and projections whose autocorrelation times
+`times` exceed `WINDOW_RESOLVED` times the window's `steps` per chain make up more than
+`WINDOW_LIMITED_SHARE` of their summed times. A window that short underestimates those times,
+so the arithmetic mean that sets the trajectory length grows with the window length, up to
+the bound of [`window_trajectory_length`](@ref), which the warning says it reached when the
+mean exceeds `WINDOW_RESOLVED` times `steps`.
+"""
+warn_window_limited(alg, times, steps) = nothing
+function warn_window_limited(::MCLMC, times, steps)
+    τ = filter(isfinite, [times.coordinates; times.projections])
+    limit = WINDOW_RESOLVED * steps
+    share = sum(t -> ifelse(t > limit, t, zero(t)), τ) / sum(τ)
+    share > WINDOW_LIMITED_SHARE || return nothing
+    bounded = mean_of(τ) > limit ?
+        "; their mean, $(round(Int, mean_of(τ))) steps, exceeds that, so the trajectory " *
+        "length is bounded by $(round(Int, limit)) steps" : ""
+    @warn "the trajectory length depends on the window length: the $(count(>(limit), τ)) of " *
+        "$(length(τ)) recorded coordinates and projections whose autocorrelation times " *
+        "exceed $(round(Int, limit)) of the window's $steps steps per " *
+        "chain make up $(round(Int, 100 * share))% of the mean time; a " *
+        "window this short underestimates their times, so a longer window gives a longer " *
+        "trajectory length" * bounded
+    return nothing
+end
+
+"""
     window_parameters(alg, h, L, inverse_mass)
 
 The parameters of the runs of a window: step size `h`, trajectory length `L` and inverse mass
@@ -1153,28 +1209,34 @@ window_factor(adapt::PooledAdaptation, alg::MAMS) =
     something(adapt.trajectory_factor, mams_trajectory_factor(alg))
 
 """
-    window_trajectory_length(adapt::PooledAdaptation, alg, times, h, L)
+    window_trajectory_length(adapt::PooledAdaptation, alg, times, h, L, steps)
 
-The trajectory length from the `window_times` `times` of a window at step size `h` and
-trajectory length `L`, from the times `τ` of the recorded coordinates and projections together:
-for MCLMC, `trajectory_factor h` times their arithmetic mean in steps (as in BlackJAX); for
-MAMS, `trajectory_factor L` times their harmonic mean in transitions (as in Robnik,
-Cohn-Gordon and Seljak 2025).
+The trajectory length from the `window_times` `times` of a window of `steps` steps per chain at
+step size `h` and trajectory length `L`, from the times `τ` of the recorded coordinates and
+projections together: for MCLMC, `trajectory_factor h` times their arithmetic mean in steps
+(as in BlackJAX), with the mean at most the longest time the window resolves,
+`WINDOW_RESOLVED` times `steps`; for MAMS, `trajectory_factor L` times their harmonic mean in
+transitions (as in Robnik, Cohn-Gordon and Seljak 2025).
 """
-function window_trajectory_length(adapt::PooledAdaptation, alg, times, h, L)
+function window_trajectory_length(adapt::PooledAdaptation, alg, times, h, L, steps)
     τ = filter(isfinite, [times.coordinates; times.projections])
     isempty(τ) && throw(ArgumentError("no recorded coordinate varies over the window"))
-    return window_trajectory_length(adapt, alg, τ, h, L, window_factor(adapt, alg))
+    return window_trajectory_length(
+        adapt, alg, τ, h, L, window_factor(adapt, alg), WINDOW_RESOLVED * steps
+    )
 end
 
 """
-    window_trajectory_length(adapt::PooledAdaptation, alg, τ, h, L, factor)
+    window_trajectory_length(adapt::PooledAdaptation, alg, τ, h, L, factor, resolved)
 
 The trajectory length from the autocorrelation times `τ` of a window at step size `h` and
-trajectory length `L`, scaled by `factor` (see [`window_factor`](@ref)).
+trajectory length `L`, scaled by `factor` (see [`window_factor`](@ref)), with `resolved` the
+longest time in steps the window resolves.
 """
-window_trajectory_length(adapt, ::MCLMC, τ, h, L, factor) = factor * h * mean_of(τ)
-window_trajectory_length(adapt, ::MAMS, τ, h, L, factor) = factor * L * length(τ) / sum(inv, τ)
+window_trajectory_length(adapt, ::MCLMC, τ, h, L, factor, resolved) =
+    factor * h * min(mean_of(τ), resolved)
+window_trajectory_length(adapt, ::MAMS, τ, h, L, factor, resolved) =
+    factor * L * length(τ) / sum(inv, τ)
 
 """
     final_length(adapt::PooledAdaptation, alg)
@@ -1233,9 +1295,9 @@ fail it.
 
 Returns `(chains, params, history)`: the chains reached, the parameters to sample with, and the
 block history of the adaptation, with its curvature cap as `curvature` (`nothing` without
-one) and, after a window, the trajectory length and the windows, each with the
-autocorrelation times of its recorded coordinates, projections and log density and the
-trajectory length it gave.
+one; see `cap_step_size!`) and, after a window, the trajectory length and the windows, each with
+the autocorrelation times of its recorded coordinates, projections and log density, its steps
+per chain and the trajectory length it gave.
 """
 function warmup(
         rngs, ℓ, adapt::PooledAdaptation, alg::AbstractKineticSampler, Θ::AbstractMatrix;
@@ -1291,12 +1353,13 @@ function warmup(
     columns = projected_columns(pstate.inverse_mass)
     window_trace = nothing
     windows = []
+    nwindow = window_steps(adapt, pstate, h)
     for _ in 1:adapt.window_iterations
         params = window_parameters(alg, h, L, mass)
         positions, projected, logps = Array{eltype(Θ), 3}[], Array{eltype(Θ), 3}[], Matrix{eltype(Θ)}[]
         empty!(energies)
         steps = 0
-        while steps < adapt.window
+        while steps < nwindow
             block += 1
             chains, window_trace =
                 run_block(rngs, target, alg, params, chains, window_trace, n, recorder)
@@ -1308,9 +1371,10 @@ function warmup(
             chains = hook(chains, :window, block, steps)
         end
         times = window_times(cat(positions...; dims = 2), cat(projected...; dims = 2), reduce(vcat, logps))
-        L = window_trajectory_length(adapt, alg, times, h, L)
-        push!(windows, (; times..., trajectory_length = L))
+        L = window_trajectory_length(adapt, alg, times, h, L, steps)
+        push!(windows, (; times..., steps, trajectory_length = L))
     end
+    warn_window_limited(alg, last(windows), last(windows).steps)
     pstate.trajectory_length = L
     pstate.tied = false
     if final_length(adapt, alg) > 0

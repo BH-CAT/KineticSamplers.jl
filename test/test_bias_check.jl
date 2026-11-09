@@ -1,0 +1,119 @@
+using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
+
+@testset "bias check" begin
+    K, dim = 4, 200
+    # Two stiff coordinates, which bias MCLMC's variance at large step sizes.
+    target = DiagonalGaussian(vcat(fill(0.05, 2), ones(dim - 2)))
+    rngs() = [Xoshiro(k) for k in 1:K]
+    start = randn(Xoshiro(3), dim, K) .* target.scales
+
+    @testset "RecordMoments sums the monitored coordinates: $name" for (name, inverse_mass) in [
+            ("diagonal", fill(2.0, dim)),
+            ("low rank", LowRankInverseMass(
+                fill(1.5, dim), Matrix(qr(randn(Xoshiro(5), dim, 3)).Q), [4.0, 0.5, 2.0]
+            )),
+        ]
+        params = IsokineticParameters(0.5, 10.0, inverse_mass)
+        chains = KineticSamplers.init_chains(rngs(), target, MCLMC(), start)
+        _, plain = KineticSamplers.run(rngs(), target, MCLMC(), params, chains, 50)
+        _, moments = KineticSamplers.run_recorded(
+            rngs(), target, MCLMC(), params, chains, 50, KineticSamplers.RecordMoments()
+        )
+        Y = stack(
+            k -> KineticSamplers.monitored_coordinates(inverse_mass, plain.positions[:, :, k]), 1:K
+        )
+        @test size(moments.moment_sums) == (KineticSamplers.monitored_count(inverse_mass), K)
+        @test moments.moment_sums ≈ dropdims(sum(Y; dims = 2); dims = 2)
+        @test moments.square_sums ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
+        @test moments.energy_error == plain.energy_error
+        @test !haskey(moments, :positions)
+    end
+
+    stiff_variance(params, chains, r) = begin
+        _, trace = KineticSamplers.run(r, target, MCLMC(), params, chains, 20_000)
+        mean(var(trace.positions[1:2, :, :]; dims = 2)) / 0.05^2
+    end
+
+    # Tight enough that the stiff variance bias at h = 1.5 fails it.
+    tight = KineticSamplers.BiasCheck(; max_mean_bias = 0.05, max_variance_bias = 0.03)
+
+    @testset "the step size shrinks until the bias is within the tolerances: h = $h" for h in
+        (0.3, 1.5)
+        params = IsokineticParameters(h, 10.0, ones(dim))
+        r = rngs()
+        chains = KineticSamplers.init_chains(r, target, MCLMC(), start)
+        chains, _ = KineticSamplers.run(r, target, MCLMC(), params, chains, 1000)
+        tuned, checked, rounds = KineticSamplers.tune_step_size(
+            r, target, MCLMC(), params, chains, tight
+        )
+        @test first(rounds).step_size == h
+        @test all(
+            rounds[i + 1].step_size ≈ rounds[i].step_size / min(sqrt(rounds[i].ratio), 2)
+                for i in 1:(length(rounds) - 1)
+        )
+        @test last(rounds).accepted && !any(round -> round.accepted, rounds[1:(end - 1)])
+        @test tuned.step_size == last(rounds).step_size
+        @test tuned.trajectory_length == params.trajectory_length && tuned.substeps == 1
+        @test checked.state.θ != chains.state.θ
+        @test abs(stiff_variance(tuned, checked, r) - 1) < 0.05
+        if h == 0.3
+            @test only(rounds).step_size == 0.3
+        else
+            @test length(rounds) > 1
+            @test abs(stiff_variance(params, checked, rngs()) - 1) > 0.1
+            @test abs(first(rounds).worst_variance.bias) > 0.1
+        end
+    end
+
+    @testset "the tuning reports each round" begin
+        params = IsokineticParameters(1.5, 10.0, ones(dim))
+        r = rngs()
+        chains = KineticSamplers.init_chains(r, target, MCLMC(), start)
+        reported = []
+        _, _, rounds = KineticSamplers.tune_step_size(
+            r, target, MCLMC(), params, chains, tight; report = round -> push!(reported, round)
+        )
+        @test length(rounds) > 1
+        @test reported == rounds
+    end
+
+    @testset "coordinates the check cannot resolve do not raise the substeps" begin
+        params = IsokineticParameters(0.3, 10.0, ones(dim))
+        r = rngs()
+        chains = KineticSamplers.init_chains(r, target, MCLMC(), start)
+        # Two blocks of five steps resolve no moment to 1e-3.
+        short = KineticSamplers.BiasCheck(;
+            steps = 10, batch = 5, max_mean_bias = 1.0e-3, max_variance_bias = 1.0
+        )
+        _, estimate = KineticSamplers.measure_bias(r, target, MCLMC(), params, chains, short)
+        @test estimate.substeps == 1
+        @test estimate.unresolved_means > 0
+        @test estimate.unresolved_variances == 0
+    end
+
+    @testset "argument checks" begin
+        params = IsokineticParameters(1.5, 10.0, ones(dim))
+        r = rngs()
+        chains = KineticSamplers.init_chains(r, target, MCLMC(), start)
+        strict = KineticSamplers.BiasCheck(;
+            steps = 40, batch = 20, max_mean_bias = 1.0e-9, max_variance_bias = 1.0e-9
+        )
+        tuned, _, rounds = @test_logs (
+            :warn,
+            "the bias exceeds the tolerances of the bias check in all max_rounds = 1 rounds, the last at step size 1.5; using step size 0.75, whose bias is not measured",
+        ) KineticSamplers.tune_step_size(r, target, MCLMC(), params, chains, strict; max_rounds = 1)
+        @test tuned.step_size == 0.75 && !only(rounds).accepted
+        @test_throws "max_rounds must be at least 1, got 0" KineticSamplers.tune_step_size(
+            r, target, MCLMC(), params, chains, strict; max_rounds = 0
+        )
+        @test_throws "steps must be a multiple of batch of at least 2 batches, got 300 and 250" KineticSamplers.BiasCheck(; steps = 300)
+        @test_throws "steps must be a multiple of batch of at least 2 batches, got 250 and 250" KineticSamplers.BiasCheck(; steps = 250)
+        @test_throws "batch must be at least 1, got 0" KineticSamplers.BiasCheck(; batch = 0)
+        @test_throws "max_mean_bias must be positive, got 0" KineticSamplers.BiasCheck(; max_mean_bias = 0)
+        @test_throws "max_variance_bias must be positive, got -0.1" KineticSamplers.BiasCheck(; max_variance_bias = -0.1)
+        @test_throws "ess must be positive, got 0" KineticSamplers.BiasCheck(; ess = 0)
+        @test KineticSamplers.BiasCheck(; max_mean_bias = 1) isa KineticSamplers.BiasCheck{Float64}
+        from_ess = KineticSamplers.BiasCheck(; ess = 400)
+        @test from_ess.max_mean_bias == 0.05 && from_ess.max_variance_bias ≈ sqrt(2 / 400)
+    end
+end

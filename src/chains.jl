@@ -120,13 +120,13 @@ run(rng, ℓ, alg::AbstractKineticSampler, params, ::Chains, n::Integer) =
     run_recorded(rngs, ℓ, alg, params, chains::Chains, n, recorder)
 
 The [`KineticSamplers.run`](@ref) of `chains`, with a trace whose positions are recorded as
-`recorder` says: `RecordPositions`, `NoPositions` or `RecordWindow`.
+`recorder` says: `RecordPositions`, `NoPositions`, `RecordWindow` or `RecordMoments`.
 """
 function run_recorded(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n, recorder)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )
-    trace = chains_trace(recorder, alg, chains.state.θ, n, params)
+    trace = start_recording!(chains_trace(recorder, alg, chains.state.θ, n, params), recorder)
     state = copy(chains.state)
     carry = initial_carry(alg, params, state)
     i = traced(0)
@@ -165,6 +165,30 @@ struct RecordWindow{R}
 end
 
 """
+    RecordMoments()
+
+Records in the trace of a run, in place of the positions, the sums over its steps of the
+chains' monitored coordinates (see `monitored_coordinates`) as `moment_sums` and of their
+squares as `square_sums`, `J × K`.
+"""
+struct RecordMoments end
+
+"""
+    monitored_coordinates(inverse_mass, Θ)
+
+The columns of `Θ` scaled by the standard deviations of `inverse_mass`, followed for a
+[`LowRankInverseMass`](@ref) by their coordinates along its directions (see
+`window_projections`).
+"""
+monitored_coordinates(inverse_mass::AbstractVector, Θ) = Θ ./ sqrt.(inverse_mass)
+monitored_coordinates(inverse_mass::LowRankInverseMass, Θ) =
+    vcat(Θ ./ inverse_mass.stds, window_projections(inverse_mass, Θ))
+
+monitored_count(inverse_mass::AbstractVector) = length(inverse_mass)
+monitored_count(inverse_mass::LowRankInverseMass) =
+    length(inverse_mass.stds) + size(inverse_mass.vecs, 2)
+
+"""
     chains_trace(recorder, alg, Θ, n, params)
 
 The uninitialized trace of `n` steps of chains at the positions `Θ` (`d × K`), with the
@@ -179,6 +203,22 @@ end
 
 recorded_trace(::RecordPositions, alg, θ, n, params) = sampler_trace(alg, θ, n)
 recorded_trace(::NoPositions, alg, θ, n, params) = step_trace(alg, θ, n)
+
+function recorded_trace(::RecordMoments, alg, θ, n, params)
+    monitored = Base.OneTo(monitored_count(params.inverse_mass))
+    return (;
+        moment_sums = similar(θ, monitored), square_sums = similar(θ, monitored),
+        step_trace(alg, θ, n)...,
+    )
+end
+
+# The trace of a run before its first step: the sums of `RecordMoments` start at zero.
+start_recording!(trace, recorder) = trace
+function start_recording!(trace, ::RecordMoments)
+    fill!(trace.moment_sums, 0)
+    fill!(trace.square_sums, 0)
+    return trace
+end
 
 function recorded_trace(recorder::RecordWindow, alg, θ, n, params)
     indices = Base.OneTo(n)
@@ -213,6 +253,13 @@ record_positions!(trace, i, Θ, ::NoPositions, params) = nothing
 function record_positions!(trace, i, Θ, recorder::RecordWindow, params)
     record_step!(trace.coordinates, i, Θ[recorder.rows, :])
     record_step!(trace.projections, i, window_projections(params.inverse_mass, Θ))
+    return nothing
+end
+
+function record_positions!(trace, i, Θ, ::RecordMoments, params)
+    Y = monitored_coordinates(params.inverse_mass, Θ)
+    trace.moment_sums .+= Y
+    trace.square_sums .+= Y .^ 2
     return nothing
 end
 
