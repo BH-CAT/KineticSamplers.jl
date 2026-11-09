@@ -294,8 +294,8 @@ cap before it, follows the chains into such regions.
 
 After a cap, every block runs at a step size at most the cap in force: the step-size rule
 runs unchanged, but its step size is capped after every update, and the adapted step size is at
-most the cap. The windows then run at the capped step size, for as many more steps as keep
-their trajectory time (see below). The cap binds when the energy rule's step size exceeds it, which happens where the
+most the cap. The windows then run at the capped step size, so the trajectory length follows
+from it. The cap binds when the energy rule's step size exceeds it, which happens where the
 curvature of a few directions, such as the curved coordinates of a banana or stiff directions
 that the inverse mass does not whiten, is far above that of the bulk. Otherwise it leaves the
 step size unchanged.
@@ -324,9 +324,9 @@ slowest autocorrelation times. The refit windows do not count toward `num_warmup
 `refit_windows`, with the steps per chain of its refit. Then `window_iterations` windows (one by
 default) of `window` steps per chain each run at the adapted step size ``h``, the first at the
 trajectory length the adaptation ended with and each later one at the length the one before
-gave. When the curvature cap lowered the step size, each of these windows runs `window` times
-``h_0 / h`` steps, with ``h_0`` the adapted step size before the last cap, so that it spans
-the trajectory time of `window` steps at the step size without the cap. Every window, refit windows included, is a phase `:window` for `between_blocks`. A window
+gave. After the first, each window's autocorrelation times come from the rows recorded over it
+and all the windows before it, so the estimates of the slowest times, which a single window
+underestimates and scatters most, rest on more steps. Every window, refit windows included, is a phase `:window` for `between_blocks`. A window
 records at every step:
 
 - `window_coordinates` evenly spaced coordinates;

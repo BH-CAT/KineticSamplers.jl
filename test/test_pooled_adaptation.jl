@@ -553,15 +553,6 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         )
     end
 
-    @testset "a window after the cap spans the trajectory time without it" begin
-        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 150)
-        pstate = KineticSamplers.init(adapt, MCLMC(), zeros(3, 2))
-        @test KineticSamplers.window_steps(adapt, pstate, 2.0) == 150
-        pstate.curvature = (; steps = 500, step_size = 5.0, step_size_cap = 1.5)
-        @test KineticSamplers.window_steps(adapt, pstate, 1.5) == 500
-        @test KineticSamplers.window_steps(adapt, pstate, 6.0) == 150
-    end
-
     @testset "the warmup warns when the window sets the trajectory length" begin
         adapt = KineticSamplers.PooledAdaptation(3000)
         slow = (; coordinates = [fill(1.0, 90); fill(200.0, 10)], projections = [NaN])
@@ -681,6 +672,9 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test isfinite(first_window.logp)
         @test second.trajectory_length == params.trajectory_length
         @test first_window.trajectory_length != second.trajectory_length
+        # The second window's times come from the rows recorded over both windows.
+        @test first_window.steps >= adapt.window
+        @test second.steps == 2 * first_window.steps
         columns = KineticSamplers.projected_columns(params.inverse_mass)
         @test length(first_window.projections) == length(columns)
         # A window run records the rows and projections of the positions of a plain run.

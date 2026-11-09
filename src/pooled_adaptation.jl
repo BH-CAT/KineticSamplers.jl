@@ -96,9 +96,9 @@ the way to the window's, on a log scale (`L^(1 - s) L_window^s`), which damps th
 windows shorter than the slowest autocorrelation times. The refit windows do not count toward `num_warmup`. For MAMS and MCLMC,
 `window_iterations` windows of `window` steps per chain each (by default 15% of
 `num_warmup`) then run at the adapted step size `h`, the first at the trajectory length the
-adaptation ended with and each later one at the trajectory length the one before gave. When
-the curvature cap lowered the step size, each window is longer by the ratio of the adapted step
-size before the cap to `h`, so that it spans the same trajectory time (see `window_steps`). Every
+adaptation ended with and each later one at the trajectory length the one before gave. After
+the first, each window's autocorrelation times come from the rows recorded over it and all the
+windows before it. Every
 window, refit windows included, is a phase `:window` for `between_blocks` (see
 [`KineticSamplers.warmup`](@ref)). A
 window records at every step `window_coordinates` evenly spaced coordinates, the coordinates of
@@ -1233,20 +1233,6 @@ function window_times(positions, projected, logp)
     )
 end
 
-"""
-    window_steps(adapt::PooledAdaptation, pstate::PooledState, h)
-
-The steps per chain of each window at step size `h`: `adapt.window`, or, when the curvature cap
-lowered the step size, `adapt.window` times the ratio of the adapted step size before the cap
-to `h`, so that the window spans the trajectory time of `adapt.window` steps at the step size
-without the cap.
-"""
-function window_steps(adapt::PooledAdaptation, pstate::PooledState, h)
-    isnothing(pstate.curvature) && return adapt.window
-    uncapped = pstate.curvature.step_size
-    return ceil(Int, adapt.window * max(1, uncapped / h))
-end
-
 # An autocorrelation time above this fraction of a window's steps per chain is not resolved.
 const WINDOW_RESOLVED = 0.1
 const WINDOW_LIMITED_SHARE = 0.5
@@ -1398,8 +1384,8 @@ fail it.
 Returns `(chains, params, history)`: the chains reached, the parameters to sample with, and the
 block history of the adaptation, with its curvature cap as `curvature` (`nothing` without
 one; see `cap_step_size!`) and, after a window, the trajectory length and the windows, each with
-the autocorrelation times of its recorded coordinates, projections and log density, its steps
-per chain and the trajectory length it gave.
+the autocorrelation times of the coordinates, projections and log density recorded over it and
+the windows before it, the steps per chain they span, and the trajectory length it gave.
 """
 function warmup(
         rngs, ℓ, adapt::PooledAdaptation, alg::AbstractKineticSampler, Θ::AbstractMatrix;
@@ -1441,10 +1427,11 @@ function warmup(
         if refit && refit_window > 0
             h = current_step_size(pstate)
             L = pstate.trajectory_length
-            chains, window_trace, block, times = run_window(
+            chains, window_trace, block, recorded = run_window(
                 rngs, target, alg, window_parameters(alg, h, L, mass), chains, window_trace, n,
                 refit_window, recorder, projected_columns(pstate.inverse_mass), hook, block
             )
+            times = window_times(recorded...)
             estimate = window_trajectory_length(adapt, alg, times, h, L)
             s = adapt.refit_trajectory_step
             pstate.trajectory_length = L^(1 - s) * estimate^s
@@ -1475,15 +1462,20 @@ function warmup(
     L = pstate.trajectory_length
     columns = projected_columns(pstate.inverse_mass)
     windows = []
-    nwindow = window_steps(adapt, pstate, h)
+    # The rows recorded over all windows so far: each window's times come from all of them.
+    pooled = nothing
     for _ in 1:adapt.window_iterations
-        chains, window_trace, block, times, energies = run_window(
+        chains, window_trace, block, recorded, energies = run_window(
             rngs, target, alg, window_parameters(alg, h, L, mass), chains, window_trace, n,
-            nwindow, recorder, columns, hook, block
+            adapt.window, recorder, columns, hook, block
         )
+        pooled = isnothing(pooled) ? recorded :
+            map((a, b, dim) -> cat(a, b; dims = dim), pooled, recorded, (2, 2, 1))
+        times = window_times(pooled...)
         L = window_trajectory_length(adapt, alg, times, h, L)
-        push!(windows, (; times..., steps = n * cld(nwindow, n), trajectory_length = L))
+        push!(windows, (; times..., steps = size(pooled[3], 1), trajectory_length = L))
     end
+    pooled = nothing
     warn_window_limited(adapt, alg, last(windows), last(windows).steps)
     pstate.trajectory_length = L
     pstate.tied = false
@@ -1517,8 +1509,9 @@ steps per chain, recording at every step the rows and projections of `recorder` 
 kept, and the log density. Each block reuses the memory of the window trace `trace` (`nothing`
 for the first window), and after it `hook(chains, :window, block, steps)` returns the chains to
 continue with, with `block` counted on from `block` and `steps` the steps per chain of the
-window so far. Returns the chains, the last window trace, the last block number, the
-`window_times` of the window, and the energy errors of its blocks.
+window so far. Returns the chains, the last window trace, the last block number, the recorded
+rows as the arguments of [`window_times`](@ref) (rows × steps × chains for the coordinates
+and the projections, steps × chains for the log density), and the energy errors of its blocks.
 """
 function run_window(rngs, target, alg, params, chains, trace, n, len, recorder, columns, hook, block)
     positions, projected, logps = [], [], []
@@ -1534,10 +1527,8 @@ function run_window(rngs, target, alg, params, chains, trace, n, len, recorder, 
         steps += n
         chains = hook(chains, :window, block, steps)
     end
-    times = window_times(
-        cat(positions...; dims = 2), cat(projected...; dims = 2), reduce(vcat, logps)
-    )
-    return chains, trace, block, times, energies
+    recorded = (cat(positions...; dims = 2), cat(projected...; dims = 2), reduce(vcat, logps))
+    return chains, trace, block, recorded, energies
 end
 
 host_energy(trace) = (;
