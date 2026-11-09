@@ -24,6 +24,7 @@ MCLMC
 IsokineticIntegrator
 Leapfrog
 McLachlan
+BAOAB
 MAMSRefresh
 FullRefresh
 LangevinRefresh

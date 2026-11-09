@@ -9,9 +9,11 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
 
     @testset "RecordMoments sums the monitored coordinates: $name" for (name, inverse_mass) in [
             ("diagonal", fill(2.0, dim)),
-            ("low rank", LowRankInverseMass(
-                fill(1.5, dim), Matrix(qr(randn(Xoshiro(5), dim, 3)).Q), [4.0, 0.5, 2.0]
-            )),
+            (
+                "low rank", LowRankInverseMass(
+                    fill(1.5, dim), Matrix(qr(randn(Xoshiro(5), dim, 3)).Q), [4.0, 0.5, 2.0]
+                ),
+            ),
         ]
         params = IsokineticParameters(0.5, 10.0, inverse_mass)
         chains = KineticSamplers.init_chains(rngs(), target, MCLMC(), start)

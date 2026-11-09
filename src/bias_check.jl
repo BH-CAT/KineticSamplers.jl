@@ -129,10 +129,12 @@ function coupled_moments(rngs, target, alg, params, chains, n, check)
         chains, fine_trace = run_block(
             rngs, target, alg, fine_params, chains, fine_trace, check.batch, recorder
         )
-        for (s, x) in zip(sums, (
-                coarse_trace.moment_sums, coarse_trace.square_sums,
-                fine_trace.moment_sums, fine_trace.square_sums,
-            ))
+        for (s, x) in zip(
+                sums, (
+                    coarse_trace.moment_sums, coarse_trace.square_sums,
+                    fine_trace.moment_sums, fine_trace.square_sums,
+                )
+            )
             push!(s, reshape(Array{Float64}(x) ./ check.batch, size(x)..., 1))
         end
     end
