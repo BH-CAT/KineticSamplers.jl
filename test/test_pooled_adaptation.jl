@@ -399,13 +399,12 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             "no refit of the inverse mass ran: when the last refit, at 0.7 of the warmup, was " *
                 "due (2100 steps per chain), the records held 0 draws, fewer than " *
                 "mass.min_draws = $(adapt.mass.min_draws), so the inverse mass is the initial one",
-        ) KineticSamplers.warmup(
+        ) (:warn, "the step size has no curvature cap: the adaptation stored no records") KineticSamplers.warmup(
             rngs(), ℓ, adapt, MCLMC(; max_step_halvings = 0), Θ; check = false
         )
         @test !any(history.refit)
-        # The cap of the end of the burn-in, at the chains' positions, stays in force.
-        @test only(history.caps)[1] == history.steps[findfirst(!, history.burn_in) - 1]
-        @test history.curvature.positions == K
+        # Without a fit or records, no cap is computed.
+        @test isempty(history.caps) && isnothing(history.curvature)
     end
 
     @testset "records follow the steps until the first fit" begin
@@ -827,20 +826,20 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test KineticSamplers.default_mode_phase(MCLMC(; integrator = KineticSamplers.Leapfrog())) == 0.2
     end
 
-    @testset "the curvature cap follows the burn-in and every refit" begin
+    @testset "the curvature cap follows every refit" begin
         uncapped =
             KineticSamplers.PooledAdaptation(3000; block = 10, window = 0, curvature_cap = false)
         capped = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
         _, params_off, off = KineticSamplers.warmup(rngs(), ℓ, uncapped, MCLMC(), Θ)
         _, params_on, on = KineticSamplers.warmup(rngs(), ℓ, capped, MCLMC(), Θ)
         @test isnothing(off.curvature) && isempty(off.caps)
-        # The burn-in runs as without the cap; its last block computes the first cap.
-        b = findfirst(!, on.burn_in) - 1
+        # Up to the first fit the warmup runs as without the cap; the fit computes the first cap.
+        refits = findall(on.refit)
+        b = first(refits)
         @test on.burn_in[1:b] == off.burn_in[1:b]
         @test on.step_size[1:b] == off.step_size[1:b]
         @test on.gradients[1:(b - 1)] == off.gradients[1:(b - 1)]
-        refits = findall(on.refit)
-        @test first.(on.caps) == on.steps[[b; refits]]
+        @test first.(on.caps) == on.steps[refits]
         # The Lanczos steps of the caps take no steps from the warmup.
         @test on.steps == off.steps == 10 .* eachindex(on.steps)
         (; step_size_cap, gradients, positions, curvatures) = on.curvature

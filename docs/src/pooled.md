@@ -244,18 +244,21 @@ where ``\lambda_q`` is the `curvature_quantile` quantile (0.99 by default) of th
 eigenvalue ``\lambda_{\max}(x)`` of the whitened Hessian ``L^\top H(x) L``, with ``H`` the
 Hessian of the negative log density and ``L L^\top`` the inverse mass, over
 `curvature_positions` positions (200 by default) evenly spaced among the positions of the stored
-records, or for the first cap the chains' positions. `max_mode_phase` sets ``x^\star``. On a banana-shaped target with ``d = 500``, the
+records. `max_mode_phase` sets ``x^\star``. On a banana-shaped target with ``d = 500``, the
 energy rule's step size biased the variances of the two curved coordinates up to five-fold, and
 the cap from the 0.99 quantile removed the bias, where a cap from the median did not.
 
-The warmup computes a cap at the end of the burn-in, at the chains' positions, and a new one
-after every refit, at the positions of the records, each in the coordinates the inverse mass
-in force whitens, replacing the cap before it. If no fit ran, it computes one more at the end of
+The warmup computes a cap after every refit, at the positions of the records, in the
+coordinates the new inverse mass whitens, replacing the cap before it. Before the first fit the
+step size is not capped: in the coordinates the initial inverse mass whitens, the curvature can
+be orders of magnitude above that after a fit (on a VLBI imaging posterior with
+``d = 335\,037``, a cap there was 0.033 and the first cap after a fit 5.4), and the draws
+before the first fit are not kept. If no fit ran, it computes one more at the end of
 the adaptation from the records, stored over the whole adaptation after the burn-in when there
 are no refits. The energy error per dimension averages over all ``d`` directions, so a few
 stiff ones among many barely raise it until their integration goes unstable: the energy rule
 alone raises the step size until a large share of the steps diverge, and a diverged step keeps
-its position. Capping from the end of the burn-in keeps the adaptation stable. It finds ``\lambda_{\max}`` at each position by
+its position. Capping from the first fit keeps the adaptation stable. It finds ``\lambda_{\max}`` at each position by
 `curvature_iterations` (12 by default) Lanczos steps with full reorthogonalization, on
 Hessian-vector products at `K` positions at a time. The
 products are, in order of preference:
