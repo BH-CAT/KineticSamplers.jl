@@ -103,10 +103,10 @@ size.
    restarts are expected; a restart after the burn-in points at a problem with the target or
    the step size, and the warmup ends with a warning that gives their number and blocks.
 4. After the burn-in, once the dynamics have advanced a time of at least `record_length` since
-   the last record, the chains' final positions and gradients are stored as one record; until
-   the first fit, a record is stored after every block. A block after which stuck chains
-   restart stores no record, so that no position is in a record twice; the next block does.
-   This continues until the last refit.
+   the last record, the chains' final positions and gradients are stored as one record. A block
+   after which stuck chains restart stores no record, so that no position is in a record twice;
+   the next block does. Until the first fit, a record is also stored once `record_steps` steps
+   per chain have run since the last one (see below). This continues until the last refit.
 5. When the steps per chain pass a fraction in `refits` of the budget, the inverse mass is
    refit from the stored records. The step-size rule then restarts from the current step size,
    and the chains restart at their positions with fresh velocities. A due refit waits until
@@ -144,7 +144,13 @@ After the first fit, records are spaced by the time the dynamics advance, not by
 ``s`` the `trajectory_steps`, a record comes every ``r/h`` steps for MCLMC, every
 ``\lceil r/(s h) \rceil`` transitions for MAMS, and every draw for WALNUTS. Records are taken
 at the end of a block, so with blocks shorter than the spacing a record comes every few blocks,
-and with longer blocks one comes every block. A record holds all `K` chains, and the store
+and with longer blocks one comes every block. Before the first fit the step size can be far
+below its final value, with the initial inverse mass and the chains far from the typical set,
+and records spaced by time would then come only every few hundred steps, holding the first fit
+back by several refits. Until the first fit, a record therefore also comes once `record_steps`
+steps per chain have run since the last one: by default the steps from the latest end of the
+burn-in to the first refit divided by twice the records `mass.min_draws` needs, so that the
+first fit has its records when it is due. `record_steps = 0` turns this off. A record holds all `K` chains, and the store
 keeps or drops a record as a whole. When the store is full, it drops every other record, so
 every chain stays equally represented at every stride. A fit uses at most `max_fit_draws ÷ K`
 evenly spaced records from the newer half of the records. The fitted inverse mass has the same
@@ -238,13 +244,18 @@ where ``\lambda_q`` is the `curvature_quantile` quantile (0.99 by default) of th
 eigenvalue ``\lambda_{\max}(x)`` of the whitened Hessian ``L^\top H(x) L``, with ``H`` the
 Hessian of the negative log density and ``L L^\top`` the inverse mass, over
 `curvature_positions` positions (200 by default) evenly spaced among the positions of the stored
-records. `max_mode_phase` sets ``x^\star``. On a banana-shaped target with ``d = 500``, the
+records, or for the first cap the chains' positions. `max_mode_phase` sets ``x^\star``. On a banana-shaped target with ``d = 500``, the
 energy rule's step size biased the variances of the two curved coordinates up to five-fold, and
 the cap from the 0.99 quantile removed the bias, where a cap from the median did not.
 
-The warmup computes the cap once the inverse mass is final: right after the last
-refit, or without refits at the end of the adaptation, from records stored over the whole
-adaptation after the burn-in. It finds ``\lambda_{\max}`` at each position by
+The warmup computes a cap at the end of the burn-in, at the chains' positions, and a new one
+after every refit, at the positions of the records, each in the coordinates the inverse mass
+in force whitens, replacing the cap before it. If no fit ran, it computes one more at the end of
+the adaptation from the records, stored over the whole adaptation after the burn-in when there
+are no refits. The energy error per dimension averages over all ``d`` directions, so a few
+stiff ones among many barely raise it until their integration goes unstable: the energy rule
+alone raises the step size until a large share of the steps diverge, and a diverged step keeps
+its position. Capping from the end of the burn-in keeps the adaptation stable. It finds ``\lambda_{\max}`` at each position by
 `curvature_iterations` (12 by default) Lanczos steps with full reorthogonalization, on
 Hessian-vector products at `K` positions at a time. The
 products are, in order of preference:
@@ -259,8 +270,9 @@ products are, in order of preference:
 With Reactant the Lanczos steps run on the device in one compiled program per `K` positions:
 the positions and starting vectors move to the device
 once, and only the tridiagonal matrices come back. Each product counts as two gradients, so the
-cap costs ``2 \times 12 \times 200 = 4800`` gradients by default, or ``4800/K`` per chain.
-They are reported in the history and do not count toward `num_warmup`.
+cap from the records costs ``2 \times 12 \times 200 = 4800`` gradients by default, or
+``4800/K`` per chain, and the one at the chains' positions ``2 \times 12`` per chain. They are
+reported in the history and do not count toward `num_warmup`.
 
 Besides the records store, which holds at most `mass.capacity` positions and as many gradients
 (``2 d \times`` `mass.capacity` numbers), the cap gathers its at most `curvature_positions`
@@ -272,37 +284,50 @@ The positions come from the warmup's records, which can under-sample the tails o
 the cap can be somewhat larger than one computed from exact draws of the target: on a
 banana-shaped target, up to about 1.4 times larger.
 
-The records come from blocks run before the cap, at the energy rule's step size, which can be
-several times larger. At such step sizes the chains can stay in flatter regions than the capped
-sampler reaches: on a VLBI imaging posterior with ``d \approx 1.5 \times 10^5``, the step size
-before the cap was 15 to 48, the records gave a median ``\lambda_{\max}`` of about 1000 and a cap of
-7.2, and sampling at 7.2 then reached a median ``\lambda_{\max}`` of about 7000.
+The records come from blocks run at the step size in force when they were stored, which before
+a cap can be several times larger than the cap. At such step sizes the chains can stay in
+flatter regions than the capped sampler reaches: on a VLBI imaging posterior with
+``d \approx 1.5 \times 10^5``, the step size before the cap was 15 to 48, the records gave a
+median ``\lambda_{\max}`` of about 1000 and a cap of 7.2, and sampling at 7.2 then reached a
+median ``\lambda_{\max}`` of about 7000. A cap after every refit, from records stored under the
+cap before it, follows the chains into such regions.
 
-After the cap, every block runs at a step size at most ``h_{\mathrm{cap}}``: the step-size rule
+After a cap, every block runs at a step size at most the cap in force: the step-size rule
 runs unchanged, but its step size is capped after every update, and the adapted step size is at
-most the cap. The window then runs at the capped step size, for as many more steps as keep its
-trajectory time (see below). The cap binds when the energy rule's step size exceeds it, which happens where the
+most the cap. The windows then run at the capped step size, for as many more steps as keep
+their trajectory time (see below). The cap binds when the energy rule's step size exceeds it, which happens where the
 curvature of a few directions, such as the curved coordinates of a banana or stiff directions
 that the inverse mass does not whiten, is far above that of the bulk. Otherwise it leaves the
 step size unchanged.
 
-The history returned by [`KineticSamplers.warmup`](@ref) holds the cap as `curvature`: the steps
-per chain when it was measured, the adapted step size before it, the cap, the quantile
+The history returned by [`KineticSamplers.warmup`](@ref) holds the last cap as `curvature`: the
+steps per chain when it was measured, the adapted step size before it, the cap, the quantile
 ``\lambda_q`` it used, the median, 0.9 and 0.99 quantiles and maximum of ``\lambda_{\max}``,
 the number of positions, the gradients per chain it cost, and ``\lambda_{\max}`` at each
-position. `curvature_cap = false` turns the cap off. MAMS and WALNUTS, whose Metropolis
-correction makes their draws exact at any step size, do not use it and reject
+position, and as `caps` the steps per chain and step-size cap of every cap computed.
+`curvature_cap = false` turns the cap off. MAMS and WALNUTS, whose Metropolis correction makes
+their draws exact at any step size, do not use it and reject
 `curvature_cap = true`.
 
 ## The trajectory length
 
-During adaptation the trajectory length is `trajectory_steps` times the step size for MAMS and
-``\sqrt d`` for MCLMC. Then `window_iterations` windows (one by default) of `window` steps
-per chain each run at the adapted step size ``h``, the first at trajectory length ``\sqrt d``
-and each later one at the length the one before gave. When the curvature cap lowered the step
-size, each window runs `window` times ``h_0 / h`` steps, with ``h_0`` the adapted step size
-before the cap, so that it spans the trajectory time of `window` steps at the step size without
-the cap. A window records at every step:
+During adaptation the trajectory length is `trajectory_steps` times the step size for MAMS. For
+MCLMC it starts at ``\sqrt d``. The slowest directions of a target can have autocorrelation
+times of many ``\sqrt d``, and at a trajectory length far below theirs the velocity refreshes
+turn the motion along them into a random walk, so an adaptation at ``\sqrt d`` throughout
+covers them slowly. After each refit, a refit window of `refit_window` steps per chain (3% of
+`num_warmup` by default when there is a window; 0 turns them off) therefore runs at the current
+step size and trajectory length, and the adaptation continues at the trajectory length it
+gives, or with `refit_trajectory_step = s` a fraction ``s`` of the way to it on a log scale,
+``L^{1-s} L_\mathrm{window}^s``, which damps the scatter of refit windows shorter than the
+slowest autocorrelation times. The refit windows do not count toward `num_warmup`, and the history holds each as
+`refit_windows`, with the steps per chain of its refit. Then `window_iterations` windows (one by
+default) of `window` steps per chain each run at the adapted step size ``h``, the first at the
+trajectory length the adaptation ended with and each later one at the length the one before
+gave. When the curvature cap lowered the step size, each of these windows runs `window` times
+``h_0 / h`` steps, with ``h_0`` the adapted step size before the last cap, so that it spans
+the trajectory time of `window` steps at the step size without the cap. Every window, refit windows included, is a phase `:window` for `between_blocks`. A window
+records at every step:
 
 - `window_coordinates` evenly spaced coordinates;
 - the coordinates of the position, scaled by the diagonal of the inverse mass, along its
@@ -328,8 +353,13 @@ Geyer's initial positive and monotone sequence of pairs. A window spans only a f
 ``\tau`` of the slowest directions, over which each chain's mean along them stays far from the
 target's. Centering each chain on its own mean would remove that variation and give a ``\tau``
 several times too small; the variance of the chain means keeps it. The coordinates and the
-projections enter the trajectory length together; the log density's time is reported but not
-used. For MCLMC the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of
+projections enter the trajectory length together, or with `trajectory_rows = :projections` the
+projections alone; the log density's time is reported but not used. The many evenly spaced
+coordinates of a large model are mostly fast ones, and their mean sets a trajectory length
+suited to them; the projections include the slowest directions the fits found, and using them
+alone gives the longer trajectory length those directions need. With `trajectory_quantile = p` the
+MCLMC trajectory length uses the `p` quantile of ``\tau`` in place of the mean, which follows the
+slow rows however few they are among the recorded ones. For MCLMC the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of
 ``\tau`` in steps, with factor 0.4 as in BlackJAX. For MAMS it is `trajectory_factor` times the
 window's trajectory length times the harmonic mean of ``\tau`` in transitions, with factor 0.3,
 or 0.23 for [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak (2025). The
@@ -341,7 +371,12 @@ arithmetic mean is dominated by the largest ``\tau``, so for MCLMC the trajector
 with the window length when the slowest directions are slower than the window. The warmup warns
 when the ``\tau`` above a tenth of the window's steps per chain make up more than half of their
 sum. On a 148 451-dimensional imaging posterior they made up 83–88% of the sum in every run, at
-windows of 22 500 and 54 000 steps per chain, and the trajectory length followed the window.
+windows of 22 500 and 54 000 steps per chain, and the trajectory length followed the window. The
+times of such a window are lower bounds, and so is the trajectory length they give. On a VLBI
+imaging posterior with ``d = 335\,037``, the trajectory length from the coordinates and
+projections together was ``4.6\sqrt d``, and from the projections alone ``25\sqrt d``; at the
+longer one, the effective sample size per gradient of the slowest image hyperparameters was 3
+to 25 times higher.
 
 On an ill-conditioned Gaussian with ``d = 500`` and an inverse mass fit by the warmup, the
 trajectory length of one window gave 99–100% (MCLMC, at the step size without the curvature
