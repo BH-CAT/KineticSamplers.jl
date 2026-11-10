@@ -538,8 +538,14 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test times.logp ≈ τ rtol = 0.3
         all_τ = [times.coordinates; times.projections]
         adapt = KineticSamplers.PooledAdaptation(1000)
+        # By default MCLMC follows the slowest row; the mean rule takes BlackJAX's factor.
         @test KineticSamplers.window_trajectory_length(adapt, MCLMC(), times, 2.0, 30.0) ≈
+            2.0 * maximum(all_τ)
+        mean_rule = KineticSamplers.PooledAdaptation(1000; trajectory_quantile = :mean)
+        @test KineticSamplers.window_trajectory_length(mean_rule, MCLMC(), times, 2.0, 30.0) ≈
             0.4 * 2.0 * mean(all_τ)
+        @test KineticSamplers.window_coordinates(adapt, MCLMC()) === :all
+        @test KineticSamplers.window_coordinates(adapt, MAMS()) == 1000
         @test KineticSamplers.window_trajectory_length(adapt, MAMS(), times, 2.0, 30.0) ≈
             0.3 * 30.0 * length(all_τ) / sum(inv, all_τ)
         @test KineticSamplers.window_trajectory_length(
@@ -553,7 +559,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
     end
 
     @testset "the warmup warns when the window sets the trajectory length" begin
-        adapt = KineticSamplers.PooledAdaptation(3000)
+        adapt = KineticSamplers.PooledAdaptation(3000; trajectory_quantile = :mean)
         slow = (; coordinates = [fill(1.0, 90); fill(200.0, 10)], projections = [NaN])
         @test_logs (
             :warn,
@@ -568,7 +574,9 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         resolved = (; coordinates = fill(50.0, 100), projections = Float64[])
         @test_logs KineticSamplers.warn_window_limited(adapt, MCLMC(), resolved, 1000)
         # With the projections alone, only their times count.
-        projections = KineticSamplers.PooledAdaptation(3000; trajectory_rows = :projections)
+        projections = KineticSamplers.PooledAdaptation(
+            3000; trajectory_rows = :projections, trajectory_quantile = :mean
+        )
         fast_projections = (; coordinates = fill(200.0, 10), projections = fill(50.0, 4))
         @test_logs KineticSamplers.warn_window_limited(projections, MCLMC(), fast_projections, 1000)
         @test_logs (:warn, r"the 10 of the 14 autocorrelation times") KineticSamplers.warn_window_limited(
@@ -799,7 +807,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         )
         @test KineticSamplers.window_trajectory_length(adapt, MCLMC(), uneven, h, 1.0) ≈ h * 59
         # The mean rule follows the fast rows.
-        mean_rule = KineticSamplers.PooledAdaptation(1000; window_coordinates = :all)
+        mean_rule = KineticSamplers.PooledAdaptation(1000; trajectory_quantile = :mean)
         @test KineticSamplers.window_trajectory_length(mean_rule, MCLMC(), times, h, 1.0) ≈
             0.4 * h * mean(times.coordinates)
     end
@@ -818,7 +826,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test_logs (:warn, r"the autocorrelation time that sets the trajectory length") KineticSamplers.warn_window_limited(
             quantile_rule, MCLMC(), times, steps
         )
-        mean_rule = KineticSamplers.PooledAdaptation(1000; window_coordinates = :all)
+        mean_rule = KineticSamplers.PooledAdaptation(1000; trajectory_quantile = :mean)
         @test_logs KineticSamplers.warn_window_limited(mean_rule, MCLMC(), times, steps)
         resolved = KineticSamplers.streamed_window_times(
             streamed(ar1_blocks(Xoshiro(39), fast, n, steps ÷ n, chains), n), length(fast), Int[],
@@ -866,7 +874,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test params.trajectory_length == second.trajectory_length
         τ = [second.coordinates; second.projections]
         @test params.trajectory_length ≈ params.step_size * maximum(τ)
-        @test_throws "window_coordinates must be a positive integer or :all" KineticSamplers.PooledAdaptation(
+        @test_throws "window_coordinates must be a positive integer, :all or nothing" KineticSamplers.PooledAdaptation(
             1000; window_coordinates = :some
         )
     end
@@ -1113,8 +1121,11 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
 
     @testset "the trajectory length from the projections alone" begin
         times = (; coordinates = [10.0, 20.0, NaN], projections = [100.0, 300.0], logp = 1.0)
-        all_rows = KineticSamplers.PooledAdaptation(1000)
-        projections = KineticSamplers.PooledAdaptation(1000; trajectory_rows = :projections)
+        # With the mean, which every row moves.
+        all_rows = KineticSamplers.PooledAdaptation(1000; trajectory_quantile = :mean)
+        projections = KineticSamplers.PooledAdaptation(
+            1000; trajectory_rows = :projections, trajectory_quantile = :mean
+        )
         h = 0.5
         @test KineticSamplers.window_trajectory_length(all_rows, MCLMC(), times, h, 1.0) ≈
             0.4 * h * (10 + 20 + 100 + 300) / 4
@@ -1132,7 +1143,10 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             1000; trajectory_rows = :slowest
         )
         _, params, history = KineticSamplers.warmup(
-            rngs(), ℓ, KineticSamplers.PooledAdaptation(4000; block = 10, trajectory_rows = :projections),
+            rngs(), ℓ,
+            KineticSamplers.PooledAdaptation(
+                4000; block = 10, trajectory_rows = :projections, trajectory_quantile = :mean
+            ),
             MCLMC(), Θ
         )
         win = only(history.windows)
@@ -1144,12 +1158,15 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         times = (; coordinates = [10.0, 20.0, 30.0, NaN], projections = [400.0], logp = 1.0)
         q = KineticSamplers.PooledAdaptation(1000; trajectory_quantile = 0.9)
         @test KineticSamplers.window_trajectory_length(q, MCLMC(), times, 0.5, 1.0) ≈
-            0.4 * 0.5 * quantile([10.0, 20.0, 30.0, 400.0], 0.9)
+            0.5 * quantile([10.0, 20.0, 30.0, 400.0], 0.9)
         @test_throws "trajectory_quantile sets the trajectory length of MCLMC" KineticSamplers.init(
             q, MAMS(), Θ
         )
-        @test_throws "trajectory_quantile must be in [0, 1]" KineticSamplers.PooledAdaptation(
+        @test_throws "trajectory_quantile must be in [0, 1], :mean or nothing" KineticSamplers.PooledAdaptation(
             1000; trajectory_quantile = 1.5
+        )
+        @test_throws "trajectory_quantile must be in [0, 1], :mean or nothing" KineticSamplers.PooledAdaptation(
+            1000; trajectory_quantile = :median
         )
         @test_throws "refit_trajectory_step must be in (0, 1]" KineticSamplers.PooledAdaptation(
             1000; refit_trajectory_step = 0

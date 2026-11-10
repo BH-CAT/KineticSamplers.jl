@@ -331,7 +331,8 @@ and all the windows before it, so the estimates of the slowest times, which a si
 underestimates and scatters most, rest on more steps. Every window, refit windows included, is a phase `:window` for `between_blocks`. A window
 records at every step:
 
-- `window_coordinates` evenly spaced coordinates (for `window_coordinates = :all`, see below);
+- with `window_coordinates = m`, `m` evenly spaced coordinates (by default 1000 for MAMS; MCLMC
+  by default records every coordinate as batch means, `window_coordinates = :all`, see below);
 - the coordinates of the position, scaled by the diagonal of the inverse mass, along its
   directions whose eigenvalue is not 1. These are the directions
   the fit found to be wide or narrow, and among many coordinates, evenly spaced ones can miss
@@ -361,12 +362,13 @@ coordinates of a large model are mostly fast ones, and their mean sets a traject
 suited to them; the projections include the slowest directions the fits found, and using them
 alone gives the longer trajectory length those directions need. If the fits kept no direction,
 so that no projection varies, the warmup warns and uses the coordinates and projections together.
-With `trajectory_quantile = p` the MCLMC trajectory length uses the `p` quantile of ``\tau`` in place of the mean, which follows the
-slow rows however few they are among the recorded ones. Among many rows with similar times,
-the largest estimates are raised by noise, which lengthens the trajectory length; ranking the
-rows by a lower bound such as ``\tau - 2\sigma`` would instead drop the slowest rows, whose
-errors are the largest. For MCLMC the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of
-``\tau`` in steps, with factor 0.4 as in BlackJAX. For MAMS it is `trajectory_factor` times the
+For MCLMC the trajectory length is `trajectory_factor` ``h`` times the `trajectory_quantile`
+quantile of ``\tau`` in steps, by default 1 and 1: the ``\tau`` of the slowest row, however few
+the slow rows are among the recorded ones. Among many rows with similar times, the largest
+estimates are raised by noise, which lengthens the trajectory length; ranking the rows by a
+lower bound such as ``\tau - 2\sigma`` would instead drop the slowest rows, whose errors are the
+largest. With `trajectory_quantile = :mean` it is `trajectory_factor` ``h`` times their
+arithmetic mean, with factor 0.4 by default, as in BlackJAX. For MAMS it is `trajectory_factor` times the
 window's trajectory length times the harmonic mean of ``\tau`` in transitions, with factor 0.3,
 or 0.23 for [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak (2025). The
 positions are recorded at every step because thinning puts a floor under the
@@ -406,11 +408,11 @@ average, scattered by 37% and 38%, and the rows at a tenth were not resolved.
 A window underestimates the ``\tau`` of directions that it spans only a few times, and the
 arithmetic mean is dominated by the largest ``\tau``, so for MCLMC the trajectory length grows
 with the window length when the slowest directions are slower than the window. The warmup warns
-when the ``\tau`` above a tenth of the window's steps per chain make up more than half of their
-sum. With `trajectory_quantile`, it warns instead when the ``\tau`` of the row that sets the
-trajectory length is above a tenth of the window's steps per chain or is not resolved by the
-batch means, since one slow row among many sets the trajectory length while making up a small
-part of the sum. On a 148 451-dimensional imaging posterior they made up 83–88% of the sum in every run, at
+when the ``\tau`` of the row that sets the trajectory length is above a tenth of the window's
+steps per chain or is not resolved by the batch means. With `trajectory_quantile = :mean`, it
+warns instead when the ``\tau`` above a tenth of the window's steps per chain make up more than
+half of their sum; a single slow row among many sets a quantile while making up a small part
+of the sum. On a 148 451-dimensional imaging posterior they made up 83–88% of the sum in every run, at
 windows of 22 500 and 54 000 steps per chain, and the trajectory length followed the window. The
 times of such a window are lower bounds, and so is the trajectory length they give. On a VLBI
 imaging posterior with ``d = 335\,037``, the trajectory length from the coordinates and
