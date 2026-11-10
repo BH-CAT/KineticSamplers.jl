@@ -952,7 +952,7 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         inverse_mass = LowRankInverseMass(
             fill(0.8, d), Matrix(qr(randn(Xoshiro(2), d, 2)).Q), [3.0, 0.5]
         )
-        params = KineticSamplers.IsokineticParameters(0.3, 2.0, inverse_mass)
+        params = KineticSamplers.IsokineticParameters(0.4, 2.0, inverse_mass)
         Θ = randn(Xoshiro(1), d, K) .* scales
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
         start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)
@@ -966,13 +966,15 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test Array(moments.moment_sums) ≈ dropdims(sum(Y; dims = 2); dims = 2)
         @test Array(moments.square_sums) ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
         # The coupled runs take the step size and the substeps as traced numbers: one block
-        # program serves every round.
+        # program serves every round. At h = 0.4 the stiff coordinate's variance bias is a clear
+        # excess in runs of 800 steps.
         tuned, chains, rounds = KineticSamplers.tune_step_size(
             seeds(), target, alg, params, start(),
-            KineticSamplers.BiasCheck(; steps = 200, batch = 50, max_mean_bias = 0.05, max_variance_bias = 0.03)
+            KineticSamplers.BiasCheck(; steps = 800, batch = 50, max_mean_bias = 0.05, max_variance_bias = 0.03)
         )
         @test length(rounds) > 1
-        @test tuned.step_size == last(rounds).step_size < 0.3 && last(rounds).accepted
+        @test first(rounds).rejected
+        @test tuned.step_size == last(rounds).step_size < 0.4 && last(rounds).accepted
         @test chains.state.θ isa Reactant.ConcreteRArray
         @test count(key -> first(key) === :block, keys(target.programs)) == 2
     end
