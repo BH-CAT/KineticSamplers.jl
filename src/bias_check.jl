@@ -92,8 +92,10 @@ and run length. A round that rejects `h`, with `r` the smallest ratio its clear 
 integrator scales with the square of its step, which reaches the tolerance at `h / √r`, and that
 scaling holds only for small steps, so a round at most quarters the step size. A round that can
 neither accept nor reject `h` leads to a round at `h` with coupled runs twice as long, up to
-`check.max_steps`; at that length the round's point estimates decide, and a step size accepted
-with estimates still unresolved is reported with a warning. The trajectory length and the
+`check.max_steps`; at that length an undecided round accepts `h` with a warning, since no
+estimate exceeds its tolerance clearly. Its point estimates do not cut the step size: an
+unresolved estimate is mostly the noise of coupled runs that drift apart along slow directions,
+and that noise grows as the step size shrinks. The trajectory length and the
 inverse mass of `params` are kept. `report` is called with each round as it ends; `rounds`
 holds them, each with its `step_size` and `steps`. The chains continue from the last round. If
 `max_rounds` rounds end without accepting a step size, or the next round would take the coupled
@@ -148,14 +150,13 @@ end
 # What follows a round of `tune_step_size` that measured `estimate` with coupled runs of `steps`
 # steps: whether it accepts its step size, and the run length and the divisor of the step size
 # of the next round. An undecided round doubles its run length, up to `check.max_steps`, where
-# its point estimates decide.
+# it accepts.
 function next_round(estimate, steps, check::BiasCheck)
     longest = steps >= check.max_steps
-    accepted = estimate.accepted || (longest && !estimate.rejected && estimate.ratio <= 1)
+    accepted = estimate.accepted || (longest && !estimate.rejected)
     accepted && return (; accepted, steps, divisor = 1.0)
-    !estimate.rejected && !longest && return (; accepted, steps = min(2steps, check.max_steps), divisor = 1.0)
-    r = estimate.rejected ? estimate.excess : estimate.ratio
-    return (; accepted, steps, divisor = min(sqrt(r), 4.0))
+    estimate.rejected || return (; accepted, steps = min(2steps, check.max_steps), divisor = 1.0)
+    return (; accepted, steps, divisor = min(sqrt(estimate.excess), 4.0))
 end
 
 """

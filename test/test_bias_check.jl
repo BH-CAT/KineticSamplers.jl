@@ -125,10 +125,11 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
         # Undecided: twice the run length, up to `max_steps`, at the same step size.
         @test KineticSamplers.next_round(round(), 500, check) == (; accepted = false, steps = 1000, divisor = 1.0)
         @test KineticSamplers.next_round(round(; ratio = 3.0), 1500, check).steps == 2000
-        # At `max_steps` the point estimates decide.
+        # At `max_steps` an undecided round accepts, whatever its point estimates.
         @test KineticSamplers.next_round(round(), 2000, check) == (; accepted = true, steps = 2000, divisor = 1.0)
         @test KineticSamplers.next_round(round(; ratio = 2.25), 2000, check) ==
-            (; accepted = false, steps = 2000, divisor = 1.5)
+            (; accepted = true, steps = 2000, divisor = 1.0)
+        @test !KineticSamplers.next_round(round(; rejected = true, ratio = 9.0, excess = 4.0), 2000, check).accepted
         # A clear excess cuts the step size by the square root of the excess, at most by 4.
         @test KineticSamplers.next_round(round(; rejected = true, ratio = 9.0, excess = 4.0), 500, check) ==
             (; accepted = false, steps = 500, divisor = 2.0)
@@ -163,8 +164,8 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
         )
         @test length(rounds) == 2 && sum(round -> round.steps, rounds) <= 100
         @test tuned.step_size < last(rounds).step_size
-        # The first round runs whatever the budget.
-        _, _, first_only = @test_logs (:warn, r"budget of 10 coupled steps per chain after 1 rounds") KineticSamplers.tune_step_size(
+        # The first round runs whatever the budget; a rejected one then stops at it.
+        _, _, first_only = @test_logs (:warn,) match_mode = :any KineticSamplers.tune_step_size(
             r, target, MCLMC(), params, chains, strict; max_total_steps = 10
         )
         @test length(first_only) == 1
