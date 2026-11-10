@@ -395,13 +395,14 @@ and ``\hat\tau_b`` otherwise, with standard errors ``\tau_b \sqrt{2/(N-1)}`` and
 ``\tau_{2b} \sqrt{5/(N_{2b}-1)}``. For a row with a fast and a slow component, ``\tau_b``
 can fall below ``b/1.5`` while the slow component is still far from settled, but
 ``\hat\tau_b`` does not. The time is resolved if the batch size it is taken at has at least 16
-batches. A row without such a ``b`` takes ``\tau_b`` at the largest ``b`` with at least two
-batches, a lower bound, and is not resolved. The history holds the standard errors and the
+batches. Otherwise the time is not resolved and is the largest ``\tau_b`` over the batch sizes
+with at least two batches: ``\hat\tau_b`` from so few batches can fall far below the batch
+means, even below zero, and a row with a negative time would drop out of a quantile. The history holds the standard errors and the
 resolution of each window's times as `errors` and `resolved`. On AR(1) rows over 10 000 steps
 of 4 chains in blocks of 50 steps, with ``\tau`` from 1 to 100, the batch-means times were
 within 3% of ``\tau`` on average and scattered by 4–14%, against 2–11% for the full-trace
-estimate. At ``\tau`` of a thirtieth and a tenth of the window they were 2% and 24% low, and
-the rows at a tenth were not resolved.
+estimate. At ``\tau`` of a thirtieth and a tenth of the window they were 2% and 3% low on
+average, scattered by 37% and 38%, and the rows at a tenth were not resolved.
 
 A window underestimates the ``\tau`` of directions that it spans only a few times, and the
 arithmetic mean is dominated by the largest ``\tau``, so for MCLMC the trajectory length grows

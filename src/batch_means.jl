@@ -101,10 +101,11 @@ above it, and its standard error `τ_b √(2 / (N - 1))` grows as `N` falls. The
 `τ̂_b = 2 τ_{2b} - τ_b` removes the `c / b` term. Each row takes the smallest `b`, other than
 the largest, with `b ≥ BATCH_SETTLED max(τ_b, τ̂_b)`, and its time is `τ_b` if
 `b ≥ BATCH_PLAIN τ_b`, and otherwise `τ̂_b`, with standard error `τ_{2b} √(5 / (N_{2b} - 1))`,
-that of independent batch means. A time is resolved if such a
-`b` exists and the batch size its time is taken at has at least `BATCHES_RESOLVED` batches. A
-row without such a `b` takes `τ_b` at the largest `b` with at least 2 batches, which is a lower
-bound. A row that does not vary has time `NaN`.
+that of independent batch means. A time is resolved if such a `b` exists and the batch size
+its time is taken at has at least `BATCHES_RESOLVED` batches. A time that is not resolved is
+the largest `τ_b` over the batch sizes with at least 2 batches, which is nonnegative and, the
+batch means being biased low, a lower bound up to its noise. A row that does not vary has time
+`NaN`.
 """
 function batch_times(batches::BatchMeans)
     batches.blocks > 0 || throw(ArgumentError("the batch means need at least 2 batches, got none"))
@@ -136,15 +137,18 @@ function batch_times(batches::BatchMeans)
         # components keeps above the batch size until the slow one settles.
         scale(i) = max(τ(i), extrapolated(i))
         i = findfirst(i -> sizes[i] >= BATCH_SETTLED * scale(i), firstindex(levels):(top - 1))
-        if isnothing(i)
-            times[j], errors[j] = τ(top), τ(top) * relative_error(top)
-        elseif sizes[i] >= BATCH_PLAIN * τ(i)
+        if !isnothing(i) && sizes[i] >= BATCH_PLAIN * τ(i) && counts[i] >= BATCHES_RESOLVED
             times[j], errors[j] = τ(i), τ(i) * relative_error(i)
-            resolved[j] = counts[i] >= BATCHES_RESOLVED
-        else
+            resolved[j] = true
+        elseif !isnothing(i) && counts[i + 1] >= BATCHES_RESOLVED
             times[j] = extrapolated(i)
             errors[j] = τ(i + 1) * sqrt(5 / (counts[i + 1] - 1))
-            resolved[j] = counts[i + 1] >= BATCHES_RESOLVED
+            resolved[j] = true
+        else
+            # The extrapolation from few batches can fall far below the batch means, even
+            # below zero, so a time that is not resolved is the largest `τ_b` instead.
+            k = argmax(τ, eachindex(levels))
+            times[j], errors[j] = τ(k), τ(k) * relative_error(k)
         end
     end
     return (; times, errors, resolved)

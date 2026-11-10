@@ -717,6 +717,31 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test all(>(KineticSamplers.WINDOW_RESOLVED * steps), apart.times)
     end
 
+    @testset "a time the batch means do not resolve is their largest, never negative" begin
+        # Times of about a seventh of the window over few blocks, as for the neck of a funnel.
+        steps, n, chains = 1500, 50, 4
+        slow = fill(0.995, 2000)
+        batches = streamed(ar1_blocks(Xoshiro(40), slow, n, steps ÷ n, chains), n)
+        times = KineticSamplers.batch_times(batches)
+        @test !all(times.resolved)
+        @test all(>=(0), times.times)
+        # The largest batch-means time at any batch size with at least 2 batches.
+        M = n * batches.blocks * chains
+        levels = filter(
+            ℓ -> chains * (batches.blocks ÷ 2^ℓ) >= 2, 0:(KineticSamplers.batch_levels(batches) - 1)
+        )
+        largest = map(eachindex(slow)) do j
+            v = (sum(batches.squares[j, :]) - sum(batches.sums[j, :])^2 / M) / (M - 1)
+            maximum(levels) do ℓ
+                N, b = chains * (batches.blocks ÷ 2^ℓ), n * 2^ℓ
+                m = batches.means[ℓ + 1][j] / N
+                b * max((batches.mean_squares[ℓ + 1][j] - N * m^2) / (N - 1), 0) / v
+            end
+        end
+        unresolved = .!times.resolved
+        @test times.times[unresolved] ≈ largest[unresolved]
+    end
+
     @testset "batch means keep a number of levels logarithmic in the blocks" begin
         rows, chains = 30, 4
         size_after(blocks, n) = Base.summarysize(
