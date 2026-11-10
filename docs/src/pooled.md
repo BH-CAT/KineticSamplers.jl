@@ -360,8 +360,9 @@ projections enter the trajectory length together, or with `trajectory_rows = :pr
 projections alone; the log density's time is reported but not used. The many evenly spaced
 coordinates of a large model are mostly fast ones, and their mean sets a trajectory length
 suited to them; the projections include the slowest directions the fits found, and using them
-alone gives the longer trajectory length those directions need. With `trajectory_quantile = p` the
-MCLMC trajectory length uses the `p` quantile of ``\tau`` in place of the mean, which follows the
+alone gives the longer trajectory length those directions need. If the fits kept no direction,
+so that no projection varies, the warmup warns and uses the coordinates and projections together.
+With `trajectory_quantile = p` the MCLMC trajectory length uses the `p` quantile of ``\tau`` in place of the mean, which follows the
 slow rows however few they are among the recorded ones. For MCLMC the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of
 ``\tau`` in steps, with factor 0.4 as in BlackJAX. For MAMS it is `trajectory_factor` times the
 window's trajectory length times the harmonic mean of ``\tau`` in transitions, with factor 0.3,

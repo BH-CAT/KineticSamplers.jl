@@ -104,10 +104,10 @@ step `window_coordinates` evenly spaced coordinates, the coordinates of the scal
 along the directions of the inverse mass whose eigenvalue is not 1, which evenly spaced
 coordinates can miss when they are few among many, and the log density. From the integrated
 autocorrelation times `τ` of the coordinates and projections together (of the projections alone
-with `trajectory_rows = :projections`), each estimated from all chains together, the trajectory
-length is `trajectory_factor h` times the arithmetic mean of `τ` in steps for MCLMC (factor 0.4,
-as in BlackJAX), or with `trajectory_quantile = p` their `p` quantile, which follows the slow
-rows however few they are, and `trajectory_factor` times the window's trajectory length times
+with `trajectory_rows = :projections`, or with a warning both if no projection varies), each
+estimated from all chains together, the trajectory length is `trajectory_factor h` times the
+arithmetic mean of `τ` in steps for MCLMC (factor 0.4, as in BlackJAX), or with
+`trajectory_quantile = p` their `p` quantile, which follows the slow rows however few they are, and `trajectory_factor` times the window's trajectory length times
 the harmonic mean of `τ` in transitions for MAMS (factor 0.3, and 0.23 with
 [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak 2025). For MCLMC the warmup
 warns when the times above a tenth of the window's steps make up more than half of the summed
@@ -1243,7 +1243,7 @@ length.
 """
 warn_window_limited(adapt, alg, times, steps) = nothing
 function warn_window_limited(adapt, ::MCLMC, times, steps)
-    τ = trajectory_times(adapt, times)
+    τ = trajectory_times(adapt, times; warn = false)
     limit = WINDOW_RESOLVED * steps
     share = sum(t -> ifelse(t > limit, t, zero(t)), τ) / sum(τ)
     share > WINDOW_LIMITED_SHARE || return nothing
@@ -1289,24 +1289,25 @@ function window_trajectory_length(adapt::PooledAdaptation, alg, times, h, L)
 end
 
 """
-    trajectory_times(adapt::PooledAdaptation, times)
+    trajectory_times(adapt::PooledAdaptation, times; warn = true)
 
 The finite autocorrelation times of the `window_times` `times` that set the trajectory length:
 those of the recorded coordinates and projections together, or with
 `adapt.trajectory_rows = :projections` of the projections alone (the directions of the inverse
-mass whose eigenvalue is not 1, among which are the slowest directions the fits found).
+mass whose eigenvalue is not 1, among which are the slowest directions the fits found). If no
+projection has a finite time, as when the fits kept no direction, the recorded coordinates and
+projections together are used instead, with a warning if `warn`.
 """
-function trajectory_times(adapt::PooledAdaptation, times)
-    rows = adapt.trajectory_rows === :projections ? times.projections :
-        [times.coordinates; times.projections]
-    τ = filter(isfinite, rows)
-    isempty(τ) && throw(
-        ArgumentError(
-            adapt.trajectory_rows === :projections ?
-                "no projection varies over the window: the inverse mass has no direction whose eigenvalue is not 1" :
-                "no recorded coordinate varies over the window"
-        )
-    )
+function trajectory_times(adapt::PooledAdaptation, times; warn = true)
+    if adapt.trajectory_rows === :projections
+        τ = filter(isfinite, times.projections)
+        isempty(τ) || return τ
+        warn && @warn "no projection varies over the window (the inverse mass has no direction " *
+            "whose eigenvalue is not 1); the trajectory length follows the recorded coordinates " *
+            "and projections together"
+    end
+    τ = filter(isfinite, [times.coordinates; times.projections])
+    isempty(τ) && throw(ArgumentError("no recorded coordinate varies over the window"))
     return τ
 end
 

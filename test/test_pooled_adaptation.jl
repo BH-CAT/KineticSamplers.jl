@@ -866,8 +866,13 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             0.4 * h * (10 + 20 + 100 + 300) / 4
         @test KineticSamplers.window_trajectory_length(projections, MCLMC(), times, h, 1.0) ≈
             0.4 * h * 200
-        @test_throws "no projection varies over the window" KineticSamplers.window_trajectory_length(
-            projections, MCLMC(), (; times..., projections = [NaN]), h, 1.0
+        @test (
+            @test_logs (:warn, r"no projection varies over the window") KineticSamplers.window_trajectory_length(
+                projections, MCLMC(), (; times..., projections = [NaN]), h, 1.0
+            )
+        ) ≈ 0.4 * h * (10 + 20) / 2
+        @test_throws "no recorded coordinate varies over the window" KineticSamplers.window_trajectory_length(
+            projections, MCLMC(), (; coordinates = [NaN], projections = [NaN], logp = 1.0), h, 1.0
         )
         @test_throws "trajectory_rows must be :all or :projections" KineticSamplers.PooledAdaptation(
             1000; trajectory_rows = :slowest
