@@ -10,7 +10,7 @@ const DEFAULT_REFITS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
                      trajectory_rows=:all, trajectory_quantile=nothing,
                      refit_trajectory_step=1, final=nothing,
                      curvature_cap=nothing, curvature_positions=200, curvature_iterations=12,
-                     curvature_quantile=0.99, max_mode_phase=nothing)
+                     curvature_quantile=0.99, max_mode_phase=nothing, max_mode_bias=nothing)
 
 Adaptation of one set of parameters shared by `K` [`Chains`](@ref) over `num_warmup` steps
 per chain, run by [`KineticSamplers.warmup`](@ref) on the host between compiled runs of `block`
@@ -128,10 +128,12 @@ without the cap the step-size rule raises the step size until they do. At up to
 `curvature_positions` positions, the adaptation finds the largest eigenvalue `λ_max` of the
 Hessian of the negative log density in the coordinates whitened by the inverse mass by
 `curvature_iterations` Lanczos steps, and the cap is `x★ √d / √λ_q`, with `λ_q` the
-`curvature_quantile` quantile of `λ_max` and `x★` the `max_mode_phase` (by default 1.2 for
-McLachlan's integrator and 0.2 for leapfrog). At the cap a harmonic mode of curvature `λ_q`
-advances by a phase `x★` per step, for which its variance is within 1% of the target's (see
-[Stiff modes in MCLMC](@ref)). The step size of every later block and the adapted step size are
+`curvature_quantile` quantile of `λ_max` and `x★` the `max_mode_phase`. Without it, `x★` is the
+largest phase at which the stationary variance of a harmonic mode is within `max_mode_bias` of
+the target's (see [`KineticSamplers.mode_phase_for_bias`](@ref)), or by default 1.2 for
+McLachlan's integrator and 0.2 for leapfrog, which keep it within about 1% (see
+[Stiff modes in MCLMC](@ref)). At the cap a harmonic mode of curvature `λ_q` advances by a phase
+`x★` per step. The step size of every later block and the adapted step size are
 at most the cap in force, so the windows and the final phase run at the capped step size. Each
 cap costs one Hessian-vector product per Lanczos step and position, reported as two gradients:
 `2 curvature_iterations positions / K` gradients per chain, which do not count toward
@@ -165,6 +167,7 @@ struct PooledAdaptation{T, H, R}
     curvature_iterations::Int
     curvature_quantile::T
     max_mode_phase::Union{T, Nothing}
+    max_mode_bias::Union{T, Nothing}
 end
 
 function PooledAdaptation(
@@ -176,7 +179,7 @@ function PooledAdaptation(
         trajectory_rows = :all, trajectory_quantile = nothing, refit_trajectory_step = 1,
         final = nothing,
         curvature_cap = nothing, curvature_positions = 200, curvature_iterations = 12,
-        curvature_quantile = 0.99, max_mode_phase = nothing
+        curvature_quantile = 0.99, max_mode_phase = nothing, max_mode_bias = nothing
     )
     num_warmup >= 1 || throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
     isnothing(block) || block >= 1 ||
@@ -242,6 +245,12 @@ function PooledAdaptation(
     isnothing(max_mode_phase) || max_mode_phase > 0 || throw(
         ArgumentError("max_mode_phase must be positive or nothing, got $max_mode_phase")
     )
+    isnothing(max_mode_bias) || max_mode_bias > 0 || throw(
+        ArgumentError("max_mode_bias must be positive or nothing, got $max_mode_bias")
+    )
+    isnothing(max_mode_phase) || isnothing(max_mode_bias) || throw(
+        ArgumentError("max_mode_phase and max_mode_bias both set the phase of the curvature cap; set one")
+    )
     T = float(
         promote_type(
             eltype(refits), typeof(trajectory_steps), typeof(burn_in_factor),
@@ -254,7 +263,8 @@ function PooledAdaptation(
         burn_in_accept, trajectory_steps, record_length, record_steps, min_refit_blocks, window,
         window_coordinates, window_iterations, refit_window, trajectory_factor, trajectory_rows,
         trajectory_quantile, refit_trajectory_step, final, curvature_cap,
-        curvature_positions, curvature_iterations, curvature_quantile, max_mode_phase
+        curvature_positions, curvature_iterations, curvature_quantile, max_mode_phase,
+        max_mode_bias
     )
 end
 
@@ -313,8 +323,13 @@ function check_sampler_methods(adapt::PooledAdaptation, alg)
         require_method("the window", alg, window_factor, A, S)
         require_method("the window", alg, window_trajectory_length, A, S, Any, Any, Any, Any)
     end
-    curvature_capped(adapt, alg) && isnothing(adapt.max_mode_phase) &&
-        require_method("the curvature cap", alg, default_mode_phase, S)
+    if curvature_capped(adapt, alg) && isnothing(adapt.max_mode_phase)
+        if isnothing(adapt.max_mode_bias)
+            require_method("the curvature cap", alg, default_mode_phase, S)
+        else
+            mode_phase(adapt, alg)
+        end
+    end
     return nothing
 end
 

@@ -51,7 +51,9 @@ coefficient ``b = 0.19318``, ``A`` and ``B`` come from the product of its five s
 | 2.6 | unstable | unstable |
 
 Leapfrog widens a stiff mode and McLachlan narrows it. A bias of at most 1% needs ``x \le 0.2``
-for leapfrog and ``x \le 1.2`` for McLachlan.
+for leapfrog and ``x \le 1.2`` for McLachlan. [`mode_phase_for_bias`](@ref) inverts this factor: the largest phase at which a
+mode's variance stays within a given bias, which [`PooledAdaptation`](@ref) uses as the phase of
+its curvature cap with `max_mode_bias`.
 
 **Claim 3 (Measured).** MCLMC with its partial velocity refresh and no step halving has the
 variance factor of Claim 2. On a Gaussian with ``d = 148459`` and groups of 20 coordinates per

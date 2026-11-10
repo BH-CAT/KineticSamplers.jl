@@ -1079,6 +1079,25 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
 
     @testset "argument checks" begin
         @test_throws "num_warmup must be at least 1" KineticSamplers.PooledAdaptation(0)
+        # The phase of a variance bias, from the harmonic step map of the integrator.
+        @test KineticSamplers.mode_variance_factor(KineticSamplers.Leapfrog(), 1.0) ≈ 4 / 3
+        @test KineticSamplers.mode_variance_factor(KineticSamplers.McLachlan(), 1.2) ≈ 0.989 atol = 1.0e-3
+        @test KineticSamplers.mode_variance_factor(KineticSamplers.Leapfrog(), 2.0) == Inf
+        @test KineticSamplers.mode_phase_for_bias(KineticSamplers.Leapfrog(), 0.01) ≈ 0.199 atol = 1.0e-3
+        @test KineticSamplers.mode_phase_for_bias(KineticSamplers.McLachlan(), 0.01) ≈ 1.187 atol = 1.0e-3
+        @test KineticSamplers.mode_phase_for_bias(KineticSamplers.McLachlan(), 0.05) ≈ 1.606 atol = 1.0e-3
+        biased = KineticSamplers.PooledAdaptation(100; max_mode_bias = 0.05)
+        @test KineticSamplers.mode_phase(biased, MCLMC()) ≈ 1.606 atol = 1.0e-3
+        @test KineticSamplers.mode_phase(biased, MCLMC(; integrator = KineticSamplers.Leapfrog())) ≈ 0.436 atol = 1.0e-3
+        @test_throws "max_mode_bias needs a linear step map" KineticSamplers.mode_phase(
+            biased, MCLMC(; integrator = KineticSamplers.BAOAB())
+        )
+        @test_throws "max_mode_bias must be positive or nothing, got 0" KineticSamplers.PooledAdaptation(
+            100; max_mode_bias = 0
+        )
+        @test_throws "max_mode_phase and max_mode_bias both set the phase of the curvature cap; set one" KineticSamplers.PooledAdaptation(
+            100; max_mode_phase = 1.0, max_mode_bias = 0.01
+        )
         # A given max_mode_phase is used without asking the sampler for its default.
         @test KineticSamplers.mode_phase(KineticSamplers.PooledAdaptation(100; max_mode_phase = 0.5), MAMS()) == 0.5
         @test KineticSamplers.mode_phase(KineticSamplers.PooledAdaptation(100), MCLMC()) == 1.2

@@ -191,6 +191,82 @@ harmonic_mode_phase(::McLachlan) = 1.2
 harmonic_mode_phase(::Leapfrog) = 0.2
 harmonic_mode_phase(::BAOAB) = 1.2
 
-# The phase per step the curvature cap allows: `adapt.max_mode_phase`, or by default `alg`'s.
-mode_phase(adapt, alg) =
-    isnothing(adapt.max_mode_phase) ? default_mode_phase(alg) : adapt.max_mode_phase
+# The phase per step the curvature cap allows: `adapt.max_mode_phase`, that of
+# `adapt.max_mode_bias` for `alg`'s integrator, or by default `alg`'s.
+function mode_phase(adapt, alg)
+    isnothing(adapt.max_mode_phase) || return adapt.max_mode_phase
+    isnothing(adapt.max_mode_bias) && return default_mode_phase(alg)
+    alg isa MCLMC || throw(
+        ArgumentError("max_mode_bias sets the curvature cap of MCLMC, got $(nameof(typeof(alg)))")
+    )
+    return mode_phase_for_bias(alg.integrator, adapt.max_mode_bias)
+end
+
+"""
+    KineticSamplers.harmonic_step_map(integrator, x) -> (A, B)
+
+The coefficients of `q' = A q + B p` of one step of `integrator` on a harmonic mode of unit
+frequency at the phase `x` per step, from the integrator's kicks `p -= k q` and drifts
+`q += t p`.
+"""
+function harmonic_step_map(::Leapfrog, x)
+    return compose_harmonic(((:kick, x / 2), (:drift, x), (:kick, x / 2)))
+end
+
+function harmonic_step_map(::McLachlan, x)
+    b = MCLACHLAN_B
+    return compose_harmonic(
+        ((:kick, b * x), (:drift, x / 2), (:kick, (1 - 2b) * x), (:drift, x / 2), (:kick, b * x))
+    )
+end
+
+function compose_harmonic(substeps)
+    T = float(typeof(last(first(substeps))))
+    # The rows of the map from the start of the step to `q` and to `p`.
+    q, p = (one(T), zero(T)), (zero(T), one(T))
+    for (kind, c) in substeps
+        if kind === :kick
+            p = p .- c .* q
+        else
+            q = q .+ c .* p
+        end
+    end
+    return q
+end
+
+"""
+    KineticSamplers.mode_variance_factor(integrator, x)
+
+The stationary variance of a harmonic mode at the phase `x` per step, relative to the target's,
+with the velocity redrawn before every step: `B² / (1 - A²)` for the step map
+`q' = A q + B p` (see [`KineticSamplers.harmonic_step_map`](@ref)), and `Inf` where `|A| ≥ 1`,
+beyond the integrator's stability limit (see [Stiff modes in MCLMC](@ref)).
+"""
+function mode_variance_factor(integrator, x)
+    A, B = harmonic_step_map(integrator, x)
+    return abs(A) < 1 ? B^2 / (1 - A^2) : oftype(float(x), Inf)
+end
+
+"""
+    KineticSamplers.mode_phase_for_bias(integrator, bias)
+
+The largest phase `x` per step such that the stationary variance of a harmonic mode is within
+`bias` of the target's at every phase up to `x` (see
+[`KineticSamplers.mode_variance_factor`](@ref)), on a grid of 0.001. Defined for leapfrog and
+McLachlan's integrator, whose one-step maps are linear on a harmonic mode.
+"""
+function mode_phase_for_bias(integrator, bias)
+    bias > 0 || throw(ArgumentError("bias must be positive, got $bias"))
+    x = 0.0
+    while abs(mode_variance_factor(integrator, x + 0.001) - 1) <= bias
+        x += 0.001
+    end
+    x > 0 || throw(ArgumentError("no phase keeps the variance within $bias of the target's"))
+    return x
+end
+mode_phase_for_bias(integrator::BAOAB, bias) = throw(
+    ArgumentError(
+        "max_mode_bias needs a linear step map; BAOAB's refresh within the step makes its " *
+            "variance depend on more than the phase, so set max_mode_phase instead"
+    )
+)

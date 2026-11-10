@@ -96,6 +96,14 @@ tune_step_size
 RecordMoments
 ```
 
+### The phase of the curvature cap
+
+```@docs
+mode_phase_for_bias
+mode_variance_factor
+harmonic_step_map
+```
+
 ## Targets
 
 ```@docs
