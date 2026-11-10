@@ -99,8 +99,9 @@ and that noise grows as the step size shrinks. The trajectory length and the
 inverse mass of `params` are kept. `report` is called with each round as it ends; `rounds`
 holds them, each with its `step_size` and `steps`. The chains continue from the last round. If
 `max_rounds` rounds end without accepting a step size, or the next round would take the coupled
-runs past `max_total_steps` steps per chain in all (each step costs three gradients: one with
-one substep and two with two), the tuning warns and returns the step size the last round led
+runs past `max_total_steps` steps per chain in all (each coupled step runs three integrator
+steps, one with one substep and two with two, so it costs three times the gradients of a
+sampling step), the tuning warns and returns the step size the last round led
 to, whose bias it has not measured. The first round always runs.
 """
 function tune_step_size(
