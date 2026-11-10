@@ -50,9 +50,10 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
         )
         @test first(rounds).step_size == h
         @test all(
-            rounds[i + 1].step_size ≈ rounds[i].step_size / min(sqrt(rounds[i].ratio), 2)
+            rounds[i + 1].step_size ≈ rounds[i].step_size / min(sqrt(rounds[i].excess), 4)
                 for i in 1:(length(rounds) - 1)
         )
+        @test all(round -> round.rejected, rounds[1:(end - 1)])
         @test last(rounds).accepted && !any(round -> round.accepted, rounds[1:(end - 1)])
         @test tuned.step_size == last(rounds).step_size
         @test tuned.trajectory_length == params.trajectory_length && tuned.substeps == 1
@@ -93,6 +94,61 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
         @test estimate.unresolved_variances == 0
     end
 
+    @testset "the focus coordinates have their own tolerances" begin
+        params = IsokineticParameters(1.0, 10.0, ones(dim))
+        r = rngs()
+        chains = KineticSamplers.init_chains(r, target, MCLMC(), start)
+        chains, _ = KineticSamplers.run(r, target, MCLMC(), params, chains, 1000)
+        measure(check) = last(
+            KineticSamplers.measure_bias(copy.(r), target, MCLMC(), params, copy(chains), check)
+        )
+        # The stiff coordinates' variance bias, about 0.05, is within ESS 100's tolerance.
+        wide = measure(KineticSamplers.BiasCheck(; steps = 4000))
+        @test wide.accepted && wide.worst_variance.monitored in (1, 2)
+        @test 0.02 < abs(wide.worst_variance.bias) < 0.1
+        # At ESS 2000 the check cannot resolve it in 4000 steps, so it neither accepts nor rejects.
+        tight = KineticSamplers.BiasCheck(; steps = 4000, focus = 1:2, focus_ess = 2000)
+        narrow = measure(tight)
+        @test !narrow.accepted && !narrow.rejected && narrow.unresolved_variances == 2
+        @test narrow.worst_variance.tolerance == tight.focus_variance_bias
+        # The other coordinates keep the loose tolerance.
+        rest = measure(KineticSamplers.BiasCheck(; steps = 4000, focus = 3:4, focus_ess = 2000))
+        @test rest.accepted && rest.worst_variance.tolerance == KineticSamplers.BiasCheck().max_variance_bias
+    end
+
+    @testset "what follows a round" begin
+        check = KineticSamplers.BiasCheck(; steps = 500, max_steps = 2000)
+        round(; accepted = false, rejected = false, ratio = 0.5, excess = 0.2) =
+            (; accepted, rejected, ratio, excess)
+        @test KineticSamplers.next_round(round(; accepted = true), 500, check) ==
+            (; accepted = true, steps = 500, divisor = 1.0)
+        # Undecided: twice the run length, up to `max_steps`, at the same step size.
+        @test KineticSamplers.next_round(round(), 500, check) == (; accepted = false, steps = 1000, divisor = 1.0)
+        @test KineticSamplers.next_round(round(; ratio = 3.0), 1500, check).steps == 2000
+        # At `max_steps` the point estimates decide.
+        @test KineticSamplers.next_round(round(), 2000, check) == (; accepted = true, steps = 2000, divisor = 1.0)
+        @test KineticSamplers.next_round(round(; ratio = 2.25), 2000, check) ==
+            (; accepted = false, steps = 2000, divisor = 1.5)
+        # A clear excess cuts the step size by the square root of the excess, at most by 4.
+        @test KineticSamplers.next_round(round(; rejected = true, ratio = 9.0, excess = 4.0), 500, check) ==
+            (; accepted = false, steps = 500, divisor = 2.0)
+        @test KineticSamplers.next_round(round(; rejected = true, ratio = 900.0, excess = 100.0), 500, check).divisor == 4.0
+    end
+
+    @testset "an undecided round doubles its run length" begin
+        params = IsokineticParameters(1.0, 10.0, ones(dim))
+        r = rngs()
+        chains = KineticSamplers.init_chains(r, target, MCLMC(), start)
+        chains, _ = KineticSamplers.run(r, target, MCLMC(), params, chains, 1000)
+        check = KineticSamplers.BiasCheck(; steps = 1000, max_steps = 4000, focus = 1:2, focus_ess = 2000)
+        _, _, rounds = KineticSamplers.tune_step_size(
+            r, target, MCLMC(), params, chains, check; max_rounds = 3
+        )
+        @test [round.steps for round in rounds] == [1000, 2000, 4000]
+        @test all(round -> round.step_size == 1.0, rounds)
+        @test !any(round -> round.rejected, rounds)
+    end
+
     @testset "argument checks" begin
         params = IsokineticParameters(1.5, 10.0, ones(dim))
         r = rngs()
@@ -102,9 +158,10 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
         )
         tuned, _, rounds = @test_logs (
             :warn,
-            "the bias exceeds the tolerances of the bias check in all max_rounds = 1 rounds, the last at step size 1.5; using step size 0.75, whose bias is not measured",
+            r"^the bias check accepts no step size in max_rounds = 1 rounds, the last at step size 1.5; using step size 0.375, whose bias is not measured$",
         ) KineticSamplers.tune_step_size(r, target, MCLMC(), params, chains, strict; max_rounds = 1)
-        @test tuned.step_size == 0.75 && !only(rounds).accepted
+        @test only(rounds).rejected && only(rounds).excess > 16
+        @test tuned.step_size == 0.375 && !only(rounds).accepted
         @test_throws "max_rounds must be at least 1, got 0" KineticSamplers.tune_step_size(
             r, target, MCLMC(), params, chains, strict; max_rounds = 0
         )
@@ -114,6 +171,19 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
         @test_throws "max_mean_bias must be positive, got 0" KineticSamplers.BiasCheck(; max_mean_bias = 0)
         @test_throws "max_variance_bias must be positive, got -0.1" KineticSamplers.BiasCheck(; max_variance_bias = -0.1)
         @test_throws "ess must be positive, got 0" KineticSamplers.BiasCheck(; ess = 0)
+        @test_throws "focus_ess must be positive, got 0" KineticSamplers.BiasCheck(; focus_ess = 0)
+        @test_throws "focus_mean_bias must be positive, got 0" KineticSamplers.BiasCheck(; focus_mean_bias = 0)
+        @test_throws "focus must hold coordinate indices, got [0]" KineticSamplers.BiasCheck(; focus = [0])
+        @test_throws "max_steps must be a multiple of batch of at least steps, got 1000, with steps 2000 and batch 250" KineticSamplers.BiasCheck(; max_steps = 1000)
+        @test_throws "max_steps must be a multiple of batch of at least steps, got 2100, with steps 2000 and batch 250" KineticSamplers.BiasCheck(; max_steps = 2100)
+        @test_throws "the bias check's focus holds coordinates beyond the dimension 200" KineticSamplers.measure_bias(
+            r, target, MCLMC(), params, chains, KineticSamplers.BiasCheck(; focus = [dim + 1])
+        )
+        @test_throws "steps must be a multiple of the batch 250 of at least 2 batches, got 300" KineticSamplers.measure_bias(
+            r, target, MCLMC(), params, chains, KineticSamplers.BiasCheck(); steps = 300
+        )
+        focused = KineticSamplers.BiasCheck(; focus = 1:2, focus_ess = 400)
+        @test focused.focus == [1, 2] && focused.max_mean_bias == 0.1 && focused.focus_mean_bias == 0.05
         @test KineticSamplers.BiasCheck(; max_mean_bias = 1) isa KineticSamplers.BiasCheck{Float64}
         from_ess = KineticSamplers.BiasCheck(; ess = 400)
         @test from_ess.max_mean_bias == 0.05 && from_ess.max_variance_bias ≈ sqrt(2 / 400)

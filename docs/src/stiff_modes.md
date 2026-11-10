@@ -114,12 +114,21 @@ from the same states with the same generators draw the same velocity refreshes a
 so their difference has a much smaller variance than either run's moments, and a few thousand
 steps resolve a bias that independent runs would need far longer to see.
 
-A slow coordinate, which moves little in the check's steps, can have a standard error larger
-than the tolerance at any step size; the check counts such coordinates as unresolved. The
-substeps keep the time of a step, so the trajectory length and the velocity refresh do not
-change. [`tune_step_size`](@ref) reduces the step size by the square root of the largest ratio
-of an estimate to its tolerance, at most by half per round, until every estimate is within its
-tolerance. The default tolerances of [`BiasCheck`](@ref) are the Monte Carlo errors of a mean
-and a variance at a chosen effective sample size. The check sees only the bias at the positions
+The substeps keep the time of a step, so the trajectory length and the velocity refresh do not
+change. The default tolerances of [`BiasCheck`](@ref) are the Monte Carlo errors of a mean and a
+variance at a chosen effective sample size. A few quantities, such as hyperparameters and the
+directions of a low-rank inverse mass, can be given a tighter tolerance than the many other
+coordinates (`focus`, `focus_ess`): a bias of 0.1 standard deviations is within the noise of
+100 draws but six standard errors at 4000.
+
+The check judges each estimate with a margin of standard errors that grows with the number of
+estimates in its group, so that the most extreme noise in a group rarely passes for bias. It
+rejects a step size when some estimate exceeds its tolerance by more than its margin, and
+accepts it when every estimate is within its tolerance and resolved, that is, when its margin
+is smaller than its tolerance. A slow coordinate, which moves little in the check's steps, can
+stay unresolved. [`tune_step_size`](@ref) reduces a rejected step size by the square root of
+the largest excess over a tolerance, at most by a factor of 4 per round, and runs an undecided
+round again at the same step size with coupled runs twice as long, up to `max_steps`, where the
+point estimates decide. The check sees only the bias at the positions
 the chains visit; it detects a bias that pushes the chains away from a region only if that shift
 shows in the moments of the visited positions.
