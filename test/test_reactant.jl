@@ -770,6 +770,19 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test length(target.programs) == 2
         KineticSamplers.run(by_target, target, alg, params, target_chains, 2n)
         @test length(target.programs) == 3
+        # Repositioned chains keep their velocities and match the host.
+        Θ′ = randn(Xoshiro(3), d, K)
+        moved = KineticSamplers.reposition_chains(target, alg, target_chains, Θ′)
+        s = target_chains.state
+        host_chains = KineticSamplers.Chains(
+            KineticSamplers.IsokineticState(Array(s.θ), Array(s.u), Array(s.logp), Array(s.grad))
+        )
+        host_moved = KineticSamplers.reposition_chains(ℓ, alg, host_chains, Θ′)
+        @test Array(moved.state.θ) == Θ′
+        @test Array(moved.state.u) == Array(target_chains.state.u)
+        @test Array(moved.state.logp) ≈ host_moved.state.logp
+        @test Array(moved.state.grad) ≈ host_moved.state.grad
+        @test length(target.programs) == 4
     end
 
     @testset "compiled curvature matches the dense Hessian: $name" for (name, quartic) in [

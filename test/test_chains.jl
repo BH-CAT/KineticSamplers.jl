@@ -46,6 +46,28 @@
         )
     end
 
+    @testset "repositioned chains keep the rest of their state: $name" for (name, alg, params) in samplers
+        chains = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
+        chains, _ = KineticSamplers.run([Xoshiro(10 + k) for k in 1:K], ℓ, alg, params, chains, n)
+        Θ′ = randn(Xoshiro(3), d, K)
+        moved = KineticSamplers.reposition_chains(ℓ, alg, chains, Θ′)
+        target_moved = KineticSamplers.reposition_chains(KineticSamplers.Target(ℓ), alg, chains, Θ′)
+        @test moved.state.θ == target_moved.state.θ == Θ′
+        for k in 1:K
+            state = KineticSamplers.chain(moved, k)
+            logp, grad = KineticSamplers.logdensity_and_gradient(ℓ, Θ′[:, k])
+            @test state.logp == logp && state.grad == grad
+        end
+        if alg isa KineticSamplers.AbstractIsokinetic
+            @test moved.state.u == chains.state.u
+            moved.state.u[1] = 2
+            @test chains.state.u[1] != 2
+        end
+        @test_throws "2 positions for 3 chains" KineticSamplers.reposition_chains(
+            ℓ, alg, chains, Θ′[:, 1:2]
+        )
+    end
+
     @testset "the sampler follows the log density" begin
         alg, params = WALNUTS(), WalnutsParameters(0.5, ones(d))
         state = KineticSamplers.init(Xoshiro(1), ℓ, alg, Θ[:, 1])

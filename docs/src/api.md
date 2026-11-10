@@ -35,6 +35,7 @@ LangevinRefresh
 ```@docs
 init
 init_chains
+reposition_chains
 run
 step
 parameters

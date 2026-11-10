@@ -35,6 +35,34 @@ function init_chains(rngs, ℓ, alg, Θ)
 end
 
 """
+    KineticSamplers.reposition_chains(ℓ, alg, chains::Chains, Θ)
+
+`chains` moved to the columns of `Θ`, one per chain, with the log density and gradient of `ℓ`
+at the new positions and the rest of each chain's state kept: an isokinetic chain keeps its
+velocity, which is independent of the position in the dynamics' stationary distribution, and a
+WALNUTS state has no other part. Use it after a move that leaves the target invariant in the
+position alone, so the move does not refresh the velocity.
+"""
+function reposition_chains(ℓ, alg, chains::Chains, Θ)
+    size(Θ, 2) == num_chains(chains) || throw(
+        DimensionMismatch("$(size(Θ, 2)) positions for $(num_chains(chains)) chains")
+    )
+    size(Θ, 1) == size(chains.state.θ, 1) || throw(
+        DimensionMismatch("positions of length $(size(Θ, 1)) for chains of dimension $(size(chains.state.θ, 1))")
+    )
+    columns = axes(Θ, 2)
+    # `ntuple` keeps the chain index a plain integer under Reactant, which traces `map`.
+    states = ntuple(j -> log_density_state(ℓ, Θ[:, columns[j]]), length(columns))
+    return Chains(with_position(alg, chains.state, stack_chains(states)))
+end
+
+# The stacked chain state `state` with the position, log density and gradient of the stacked
+# `WalnutsState` `moved`.
+with_position(::AbstractIsokinetic, state::IsokineticState, moved) =
+    IsokineticState(moved.θ, copy(state.u), moved.logp, moved.grad)
+with_position(::WALNUTS, ::WalnutsState, moved) = moved
+
+"""
     KineticSamplers.chain(chains::Chains, k)
 
 The state of chain `k`.
