@@ -318,9 +318,8 @@ During adaptation the trajectory length is `trajectory_steps` times the step siz
 MCLMC it starts at ``\sqrt d``. The slowest directions of a target can have autocorrelation
 times of many ``\sqrt d``, and at a trajectory length far below theirs the velocity refreshes
 turn the motion along them into a random walk, so an adaptation at ``\sqrt d`` throughout
-covers them slowly. After each refit, a refit window of `refit_window` steps per chain (3% of
-`num_warmup` by default when there is a window; 0 turns them off) therefore runs at the current
-step size and trajectory length, and the adaptation continues at the trajectory length it
+covers them slowly. With `refit_window` positive (0 by default), after each refit a refit window
+of `refit_window` steps per chain therefore runs at the current step size and trajectory length, and the adaptation continues at the trajectory length it
 gives, or with `refit_trajectory_step = s` a fraction ``s`` of the way to it on a log scale,
 ``L^{1-s} L_\mathrm{window}^s``, which damps the scatter of refit windows shorter than the
 slowest autocorrelation times. The refit windows do not count toward `num_warmup`, and the history holds each as

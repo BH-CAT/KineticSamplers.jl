@@ -900,7 +900,9 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test_throws "refit_trajectory_step must be in (0, 1]" KineticSamplers.PooledAdaptation(
             1000; refit_trajectory_step = 0
         )
-        adapt = KineticSamplers.PooledAdaptation(4000; block = 10, refit_trajectory_step = 0.5)
+        adapt = KineticSamplers.PooledAdaptation(
+            4000; block = 10, refit_window = 120, refit_trajectory_step = 0.5
+        )
         _, _, history = KineticSamplers.warmup(rngs(), ℓ, adapt, MCLMC(), Θ)
         L = sqrt(d)
         for w in history.refit_windows
@@ -910,13 +912,14 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
     end
 
     @testset "refit windows set the trajectory length of the adaptation" begin
-        adapt = KineticSamplers.PooledAdaptation(4000; block = 10)
+        adapt = KineticSamplers.PooledAdaptation(4000; block = 10, refit_window = 120)
         phases = Tuple{Symbol, Int}[]
         hook(chains, info) = (push!(phases, (info.phase, info.block)); chains)
         _, params, history =
             KineticSamplers.warmup(rngs(), ℓ, adapt, MCLMC(), Θ; between_blocks = hook)
         n_window = KineticSamplers.refit_window_length(adapt, MCLMC())
-        @test n_window == round(Int, 0.03 * 4000)
+        @test n_window == 120
+        @test KineticSamplers.refit_window_length(KineticSamplers.PooledAdaptation(4000), MCLMC()) == 0
         @test length(history.refit_windows) == count(history.refit)
         @test [w.steps for w in history.refit_windows] == history.steps[history.refit]
         @test all(w -> w.trajectory_length > 0, history.refit_windows)
@@ -931,7 +934,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         _, _, without = KineticSamplers.warmup(rngs(), ℓ, off, MCLMC(), Θ)
         @test isempty(without.refit_windows)
         @test KineticSamplers.refit_window_length(
-            KineticSamplers.PooledAdaptation(4000; window = 0), MCLMC()
+            KineticSamplers.PooledAdaptation(4000; window = 0, refit_window = 120), MCLMC()
         ) == 0
         @test KineticSamplers.refit_window_length(adapt, MAMS()) == 0
         @test_throws "refit_window sets the trajectory length of MCLMC during adaptation" KineticSamplers.init(

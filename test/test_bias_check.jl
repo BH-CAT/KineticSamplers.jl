@@ -149,6 +149,30 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
         @test !any(round -> round.rejected, rounds)
     end
 
+    @testset "the tuning stops at its budget" begin
+        params = IsokineticParameters(1.5, 10.0, ones(dim))
+        r = rngs()
+        chains = KineticSamplers.init_chains(r, target, MCLMC(), start)
+        strict = KineticSamplers.BiasCheck(;
+            steps = 40, batch = 20, max_mean_bias = 1.0e-9, max_variance_bias = 1.0e-9
+        )
+        tuned, _, rounds = @test_logs (
+            :warn, r"^the bias check stops at its budget of 100 coupled steps per chain after 2 rounds",
+        ) KineticSamplers.tune_step_size(
+            r, target, MCLMC(), params, chains, strict; max_total_steps = 100
+        )
+        @test length(rounds) == 2 && sum(round -> round.steps, rounds) <= 100
+        @test tuned.step_size < last(rounds).step_size
+        # The first round runs whatever the budget.
+        _, _, first_only = @test_logs (:warn, r"budget of 10 coupled steps per chain after 1 rounds") KineticSamplers.tune_step_size(
+            r, target, MCLMC(), params, chains, strict; max_total_steps = 10
+        )
+        @test length(first_only) == 1
+        @test_throws "max_total_steps must be positive or nothing, got 0" KineticSamplers.tune_step_size(
+            r, target, MCLMC(), params, chains, strict; max_total_steps = 0
+        )
+    end
+
     @testset "argument checks" begin
         params = IsokineticParameters(1.5, 10.0, ones(dim))
         r = rngs()

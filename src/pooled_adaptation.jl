@@ -87,9 +87,9 @@ fit. The schedule settings of `mass` are not used; its schedule is set for `num_
 toward `num_warmup`.
 
 The trajectory length is `trajectory_steps` times the step size for MAMS during adaptation. For
-MCLMC it starts at `√d`, and after each refit a refit window of `refit_window` steps per chain
-(by default 3% of `num_warmup` when there is a `window`; 0 turns the refit windows off) runs at
-the current step size and trajectory length, and the adaptation continues at the trajectory
+MCLMC it starts at `√d`. With `refit_window` positive (by default 0, no refit windows), after
+each refit a refit window of `refit_window` steps per chain runs at the current step size and
+trajectory length, and the adaptation continues at the trajectory
 length the window gives, so that it explores at a trajectory length near the one it samples
 with: with `refit_trajectory_step = s` the trajectory length moves a fraction `s` of the way to
 the window's, on a log scale (`L^(1 - s) L_window^s`), which damps the scatter of windows
@@ -826,13 +826,11 @@ end
 """
     refit_window_length(adapt::PooledAdaptation, alg)
 
-The steps per chain of the window after each refit: `adapt.refit_window`, or by default 3% of
-`num_warmup` for MCLMC with a window and none otherwise.
+The steps per chain of the window after each refit: `adapt.refit_window`, by default 0 (none),
+and none for an algorithm without a window.
 """
-refit_window_length(adapt::PooledAdaptation, alg) = something(
-    adapt.refit_window,
-    alg isa MCLMC && has_window(adapt, alg) ? round(Int, 0.03 * adapt.num_warmup) : 0
-)
+refit_window_length(adapt::PooledAdaptation, alg) =
+    alg isa MCLMC && has_window(adapt, alg) ? something(adapt.refit_window, 0) : 0
 
 """
     current_parameters(adapt::PooledAdaptation, pstate::PooledState,

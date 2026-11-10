@@ -80,7 +80,8 @@ end
 
 """
     KineticSamplers.tune_step_size(rngs, target, alg::MCLMC, params, chains, check::BiasCheck;
-                                   max_rounds=6, report=Returns(nothing))
+                                   max_rounds=6, max_total_steps=nothing,
+                                   report=Returns(nothing))
         -> (params, chains, rounds)
 
 `params` with one substep and its step size reduced until the bias of MCLMC in the monitored
@@ -95,19 +96,33 @@ neither accept nor reject `h` leads to a round at `h` with coupled runs twice as
 with estimates still unresolved is reported with a warning. The trajectory length and the
 inverse mass of `params` are kept. `report` is called with each round as it ends; `rounds`
 holds them, each with its `step_size` and `steps`. The chains continue from the last round. If
-`max_rounds` rounds end without accepting a step size, the tuning warns and returns the step
-size the last round led to, whose bias it has not measured.
+`max_rounds` rounds end without accepting a step size, or the next round would take the coupled
+runs past `max_total_steps` steps per chain in all (each step costs three gradients: one with
+one substep and two with two), the tuning warns and returns the step size the last round led
+to, whose bias it has not measured. The first round always runs.
 """
 function tune_step_size(
         rngs, target, alg::MCLMC, params, chains::Chains, check::BiasCheck; max_rounds = 6,
-        report = Returns(nothing)
+        max_total_steps = nothing, report = Returns(nothing)
     )
     max_rounds >= 1 || throw(ArgumentError("max_rounds must be at least 1, got $max_rounds"))
+    isnothing(max_total_steps) || max_total_steps > 0 || throw(
+        ArgumentError("max_total_steps must be positive or nothing, got $max_total_steps")
+    )
     params = with_substeps(params, 1)
     rounds = NamedTuple[]
     steps = check.steps
+    spent = 0
     for _ in 1:max_rounds
+        if !isempty(rounds) && !isnothing(max_total_steps) && spent + steps > max_total_steps
+            @warn "the bias check stops at its budget of $max_total_steps coupled steps per " *
+                "chain after $(length(rounds)) rounds, the last at step size " *
+                "$(round(last(rounds).step_size; sigdigits = 4)); using step size " *
+                "$(round(params.step_size; sigdigits = 4)), whose bias is not measured"
+            return params, chains, rounds
+        end
         chains, estimate = measure_bias(rngs, target, alg, params, chains, check; steps)
+        spent += steps
         next = next_round(estimate, steps, check)
         result = (; step_size = params.step_size, steps, estimate..., next.accepted)
         push!(rounds, result)

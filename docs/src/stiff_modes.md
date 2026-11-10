@@ -129,6 +129,9 @@ is smaller than its tolerance. A slow coordinate, which moves little in the chec
 stay unresolved. [`tune_step_size`](@ref) reduces a rejected step size by the square root of
 the largest excess over a tolerance, at most by a factor of 4 per round, and runs an undecided
 round again at the same step size with coupled runs twice as long, up to `max_steps`, where the
-point estimates decide. The check sees only the bias at the positions
+point estimates decide. On a target whose slow directions have heavy-tailed excursions, such as the neck
+of a funnel, the standard errors from blocks understate the noise, and longer rounds keep
+finding new excesses; `max_total_steps` bounds what the tuning spends, after which it warns and
+continues. The check sees only the bias at the positions
 the chains visit; it detects a bias that pushes the chains away from a region only if that shift
 shows in the moments of the visited positions.
