@@ -109,8 +109,8 @@ From the integrated autocorrelation times `τ` of the coordinates and projection
 the projections alone with `trajectory_rows = :projections`, or with a warning both if no
 projection varies), each estimated from all chains together, the trajectory length is
 `trajectory_factor h` times the arithmetic mean of `τ` in steps for MCLMC (factor 0.4, as in
-BlackJAX), or with `trajectory_quantile = p` the `p` quantile of `τ` ranked by lower bounds on
-them (see `ranked_quantile`), which follows the slow rows however few they are, and
+BlackJAX), or with `trajectory_quantile = p` their `p` quantile, which follows the slow rows
+however few they are, and
 `trajectory_factor` times the window's trajectory length times
 the harmonic mean of `τ` in transitions for MAMS (factor 0.3, and 0.23 with
 [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak 2025). For MCLMC the warmup
@@ -1263,7 +1263,7 @@ const WINDOW_LIMITED_SHARE = 0.5
 For MCLMC, warns if the window of `steps` steps per chain is too short for the autocorrelation
 times of the `window_times` `times` that set the trajectory length (see `trajectory_times`).
 With `adapt.trajectory_quantile`, it warns if the time of the row that sets the trajectory
-length (see `ranked_quantile`) exceeds `WINDOW_RESOLVED` times `steps` or is not resolved by
+length (see `quantile_row`) exceeds `WINDOW_RESOLVED` times `steps` or is not resolved by
 its batch means (see `batch_times`). With the mean, it warns if the times above
 `WINDOW_RESOLVED` times `steps` make up more than `WINDOW_LIMITED_SHARE` of their sum. A window
 that short underestimates those times, so the trajectory length they give is a lower bound
@@ -1287,7 +1287,7 @@ function warn_window_limited(adapt, ::MCLMC, times, steps)
 end
 
 function warn_quantile_limited(rows, p, limit, steps)
-    j = ranked_row(rows.lower, p)
+    j = quantile_row(rows.τ, p)
     τ, resolved = rows.τ[j], rows.resolved[j]
     τ > limit || !resolved || return nothing
     reasons = filter(
@@ -1340,13 +1340,10 @@ end
     trajectory_times(adapt::PooledAdaptation, times; warn = true)
 
 The rows of the `window_times` `times` with finite autocorrelation times that set the
-trajectory length, as `(; τ, lower, resolved)`: their times, lower bounds on them, and whether
-they are resolved, from `times.errors` and `times.resolved` if `times` has them (see
-`streamed_window_times`), and otherwise with `lower = τ` and all resolved. The lower bound of
-a resolved time is `τ - 2 σ`, with `σ` its standard error, and that of a time that is not
-resolved is `τ`, which is already a lower bound (see `batch_times`). The rows are the
-recorded coordinates and projections together, or with `adapt.trajectory_rows = :projections`
-the projections alone (the directions of the inverse
+trajectory length, as `(; τ, resolved)`: their times and whether they are resolved, from
+`times.resolved` if `times` has it (see `streamed_window_times`), and otherwise all resolved.
+The rows are the recorded coordinates and projections together, or with
+`adapt.trajectory_rows = :projections` the projections alone (the directions of the inverse
 mass whose eigenvalue is not 1, among which are the slowest directions the fits found). If no
 projection has a finite time, as when the fits kept no direction, the recorded coordinates and
 projections together are used instead, with a warning if `warn`.
@@ -1366,35 +1363,15 @@ end
 
 function finite_rows(times, names)
     τ = reduce(vcat, (vec(getfield(times, k)) for k in names))
-    σ = haskey(times, :errors) ? reduce(vcat, (vec(getfield(times.errors, k)) for k in names)) :
-        zero(τ)
     resolved = haskey(times, :resolved) ?
         reduce(vcat, (vec(getfield(times.resolved, k)) for k in names)) : trues(length(τ))
     keep = isfinite.(τ)
-    τ, σ, resolved = τ[keep], σ[keep], resolved[keep]
-    return (; τ, lower = ifelse.(resolved, τ .- 2 .* σ, τ), resolved)
+    return (; τ = τ[keep], resolved = resolved[keep])
 end
 
-"""
-    ranked_quantile(τ, lower, p)
-
-The `p` quantile of the times `τ` ranked by their lower bounds `lower`: the times in the order
-of `lower`, interpolated linearly at the position of the `p` quantile (see `quantile_of`). With
-`lower == τ` it is the `p` quantile of `τ`. Ranking by the lower bounds keeps a time estimated
-from few batches, whose error is large, from setting the quantile by its noise alone.
-"""
-function ranked_quantile(τ, lower, p)
-    isempty(τ) && throw(ArgumentError("the quantile of no values is undefined"))
-    0 <= p <= 1 || throw(ArgumentError("p must be in [0, 1], got $p"))
-    ranked = τ[sortperm(lower)]
-    position = (length(ranked) - 1) * p + 1
-    below = floor(Int, position)
-    below == length(ranked) && return ranked[below]
-    return ranked[below] + (position - below) * (ranked[below + 1] - ranked[below])
-end
-
-# The row nearest above the `p` quantile of the ranking by `lower` (see `ranked_quantile`).
-ranked_row(lower, p) = sortperm(lower)[ceil(Int, (length(lower) - 1) * p + 1)]
+# The row at the `p` quantile of the times `τ` (see `quantile_of`), the nearest above it
+# where the quantile falls between two rows.
+quantile_row(τ, p) = sortperm(τ)[ceil(Int, (length(τ) - 1) * p + 1)]
 
 """
     window_trajectory_length(adapt::PooledAdaptation, alg, rows, h, L, factor)
@@ -1404,7 +1381,7 @@ trajectory length `L`, scaled by `factor` (see [`window_factor`](@ref)).
 """
 window_trajectory_length(adapt, ::MCLMC, rows::NamedTuple, h, L, factor) = factor * h * (
     isnothing(adapt.trajectory_quantile) ? mean_of(rows.τ) :
-        ranked_quantile(rows.τ, rows.lower, adapt.trajectory_quantile)
+        quantile_of(rows.τ, adapt.trajectory_quantile)
 )
 window_trajectory_length(adapt, ::MAMS, rows::NamedTuple, h, L, factor) =
     factor * L * length(rows.τ) / sum(inv, rows.τ)

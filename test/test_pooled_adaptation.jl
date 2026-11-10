@@ -784,13 +784,20 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         # The slow row sets the trajectory length, with its own estimate.
         @test L ≈ h * times.coordinates[m]
         @test L / h ≈ 300 rtol = 0.5
-        # Among fast rows alone, the row ranked slowest by its lower bound sets it, close to
-        # their common time despite the thousands of noisy estimates.
+        # Among fast rows alone, the largest of thousands of noisy estimates sets it, a little
+        # above their common time.
         fast_times = KineticSamplers.streamed_window_times(
             streamed(ar1_blocks(Xoshiro(36), fast, n, steps ÷ n, chains), n), length(fast), Int[], logp
         )
         L_fast = KineticSamplers.window_trajectory_length(adapt, MCLMC(), fast_times, h, 1.0)
         @test 3 <= L_fast / h < 1.3 * 3
+        # A slow row with a large error sets it over a faster row with a small one.
+        uneven = (;
+            coordinates = [59.0, 35.8], projections = Float64[], logp = 1.0,
+            errors = (; coordinates = [27.8, 9.9], projections = Float64[]),
+            resolved = (; coordinates = [true, true], projections = Bool[]),
+        )
+        @test KineticSamplers.window_trajectory_length(adapt, MCLMC(), uneven, h, 1.0) ≈ h * 59
         # The mean rule follows the fast rows.
         mean_rule = KineticSamplers.PooledAdaptation(1000; window_coordinates = :all)
         @test KineticSamplers.window_trajectory_length(mean_rule, MCLMC(), times, h, 1.0) ≈
@@ -858,8 +865,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test second.steps == 2 * first_window.steps
         @test params.trajectory_length == second.trajectory_length
         τ = [second.coordinates; second.projections]
-        lower = τ .- 2 .* [second.errors.coordinates; second.errors.projections]
-        @test params.trajectory_length ≈ params.step_size * τ[argmax(lower)]
+        @test params.trajectory_length ≈ params.step_size * maximum(τ)
         @test_throws "window_coordinates must be a positive integer or :all" KineticSamplers.PooledAdaptation(
             1000; window_coordinates = :some
         )

@@ -362,11 +362,10 @@ suited to them; the projections include the slowest directions the fits found, a
 alone gives the longer trajectory length those directions need. If the fits kept no direction,
 so that no projection varies, the warmup warns and uses the coordinates and projections together.
 With `trajectory_quantile = p` the MCLMC trajectory length uses the `p` quantile of ``\tau`` in place of the mean, which follows the
-slow rows however few they are among the recorded ones. The rows are ranked by a lower bound on
-``\tau``, and the quantile is the ``\tau`` of the row at its rank. For the full-trace estimate
-the lower bound is ``\tau`` itself, and for batch means (see below) it is ``\tau - 2\sigma``
-with ``\sigma`` its standard error, or ``\tau`` for a time that is not resolved, which is
-already a lower bound. Among many rows, the largest estimates are otherwise set by noise. For MCLMC the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of
+slow rows however few they are among the recorded ones. Among many rows with similar times,
+the largest estimates are raised by noise, which lengthens the trajectory length; ranking the
+rows by a lower bound such as ``\tau - 2\sigma`` would instead drop the slowest rows, whose
+errors are the largest. For MCLMC the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of
 ``\tau`` in steps, with factor 0.4 as in BlackJAX. For MAMS it is `trajectory_factor` times the
 window's trajectory length times the harmonic mean of ``\tau`` in transitions, with factor 0.3,
 or 0.23 for [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak (2025). The
