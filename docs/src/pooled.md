@@ -331,7 +331,7 @@ and all the windows before it, so the estimates of the slowest times, which a si
 underestimates and scatters most, rest on more steps. Every window, refit windows included, is a phase `:window` for `between_blocks`. A window
 records at every step:
 
-- `window_coordinates` evenly spaced coordinates;
+- `window_coordinates` evenly spaced coordinates (for `window_coordinates = :all`, see below);
 - the coordinates of the position, scaled by the diagonal of the inverse mass, along its
   directions whose eigenvalue is not 1. These are the directions
   the fit found to be wide or narrow, and among many coordinates, evenly spaced ones can miss
@@ -362,18 +362,55 @@ suited to them; the projections include the slowest directions the fits found, a
 alone gives the longer trajectory length those directions need. If the fits kept no direction,
 so that no projection varies, the warmup warns and uses the coordinates and projections together.
 With `trajectory_quantile = p` the MCLMC trajectory length uses the `p` quantile of ``\tau`` in place of the mean, which follows the
-slow rows however few they are among the recorded ones. For MCLMC the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of
+slow rows however few they are among the recorded ones. The rows are ranked by a lower bound on
+``\tau``, and the quantile is the ``\tau`` of the row at its rank. For the full-trace estimate
+the lower bound is ``\tau`` itself, and for batch means (see below) it is ``\tau - 2\sigma``
+with ``\sigma`` its standard error, or ``\tau`` for a time that is not resolved, which is
+already a lower bound. Among many rows, the largest estimates are otherwise set by noise. For MCLMC the trajectory length is `trajectory_factor` ``h`` times the arithmetic mean of
 ``\tau`` in steps, with factor 0.4 as in BlackJAX. For MAMS it is `trajectory_factor` times the
 window's trajectory length times the harmonic mean of ``\tau`` in transitions, with factor 0.3,
 or 0.23 for [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak (2025). The
 positions are recorded at every step because thinning puts a floor under the
 estimated ``\tau``.
 
+With `window_coordinates = :all`, a window keeps no full traces of the coordinates and
+projections, and every scaled coordinate and every projection along the inverse mass's
+directions whose eigenvalue is not 1 is a row. Each block records the sums of every row and
+chain over its steps and the sums of their squares, about the rows' mean over the chains at the
+start of the window (see [`RecordMoments`](@ref)). The warmup keeps the batch means of the rows
+on the host at batch sizes of 1, 2, 4, … blocks (the blocking method of Flyvbjerg and Petersen
+1989), so the memory grows with the logarithm of the window's blocks, not with its steps. At a
+batch size of ``b`` steps with ``N`` batches over all chains,
+
+```math
+\tau_b = \frac{b S_b^2}{\widehat{\mathrm{var}}^+}, \qquad \hat\tau_b = 2 \tau_{2b} - \tau_b,
+```
+
+with ``S_b^2`` the variance of the batch means and ``\widehat{\mathrm{var}}^+`` that of all
+steps, both about the mean over all chains, which keeps the spread between the chains as above.
+``\tau_b`` approaches ``\tau`` as ``\tau - c/b`` once ``b`` exceeds it, and ``\hat\tau_b``
+removes the ``c/b`` term. Each row takes the smallest ``b`` with
+``b \ge 1.5 \max(\tau_b, \hat\tau_b)``, and its time is ``\tau_b`` if ``b \ge 25 \tau_b``
+and ``\hat\tau_b`` otherwise, with standard errors ``\tau_b \sqrt{2/(N-1)}`` and
+``\tau_{2b} \sqrt{5/(N_{2b}-1)}``. For a row with a fast and a slow component, ``\tau_b``
+can fall below ``b/1.5`` while the slow component is still far from settled, but
+``\hat\tau_b`` does not. The time is resolved if the batch size it is taken at has at least 16
+batches. A row without such a ``b`` takes ``\tau_b`` at the largest ``b`` with at least two
+batches, a lower bound, and is not resolved. The history holds the standard errors and the
+resolution of each window's times as `errors` and `resolved`. On AR(1) rows over 10 000 steps
+of 4 chains in blocks of 50 steps, with ``\tau`` from 1 to 100, the batch-means times were
+within 3% of ``\tau`` on average and scattered by 4–14%, against 2–11% for the full-trace
+estimate. At ``\tau`` of a thirtieth and a tenth of the window they were 2% and 24% low, and
+the rows at a tenth were not resolved.
+
 A window underestimates the ``\tau`` of directions that it spans only a few times, and the
 arithmetic mean is dominated by the largest ``\tau``, so for MCLMC the trajectory length grows
 with the window length when the slowest directions are slower than the window. The warmup warns
 when the ``\tau`` above a tenth of the window's steps per chain make up more than half of their
-sum. On a 148 451-dimensional imaging posterior they made up 83–88% of the sum in every run, at
+sum. With `trajectory_quantile`, it warns instead when the ``\tau`` of the row that sets the
+trajectory length is above a tenth of the window's steps per chain or is not resolved by the
+batch means, since one slow row among many sets the trajectory length while making up a small
+part of the sum. On a 148 451-dimensional imaging posterior they made up 83–88% of the sum in every run, at
 windows of 22 500 and 54 000 steps per chain, and the trajectory length followed the window. The
 times of such a window are lower bounds, and so is the trajectory length they give. On a VLBI
 imaging posterior with ``d = 335\,037``, the trajectory length from the coordinates and

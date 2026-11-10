@@ -102,16 +102,22 @@ over it and all the windows before it. Every window, refit windows included, is 
 `:window` for `between_blocks` (see [`KineticSamplers.warmup`](@ref)). A window records at every
 step `window_coordinates` evenly spaced coordinates, the coordinates of the scaled position
 along the directions of the inverse mass whose eigenvalue is not 1, which evenly spaced
-coordinates can miss when they are few among many, and the log density. From the integrated
-autocorrelation times `τ` of the coordinates and projections together (of the projections alone
-with `trajectory_rows = :projections`, or with a warning both if no projection varies), each
-estimated from all chains together, the trajectory length is `trajectory_factor h` times the
-arithmetic mean of `τ` in steps for MCLMC (factor 0.4, as in BlackJAX), or with
-`trajectory_quantile = p` their `p` quantile, which follows the slow rows however few they are, and `trajectory_factor` times the window's trajectory length times
+coordinates can miss when they are few among many, and the log density. With
+`window_coordinates = :all`, a window instead keeps the batch means of every scaled coordinate
+and projection over blocks (see `batch_times`), and the full trace of the log density only.
+From the integrated autocorrelation times `τ` of the coordinates and projections together (of
+the projections alone with `trajectory_rows = :projections`, or with a warning both if no
+projection varies), each estimated from all chains together, the trajectory length is
+`trajectory_factor h` times the arithmetic mean of `τ` in steps for MCLMC (factor 0.4, as in
+BlackJAX), or with `trajectory_quantile = p` the `p` quantile of `τ` ranked by lower bounds on
+them (see `ranked_quantile`), which follows the slow rows however few they are, and
+`trajectory_factor` times the window's trajectory length times
 the harmonic mean of `τ` in transitions for MAMS (factor 0.3, and 0.23 with
 [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak 2025). For MCLMC the warmup
 warns when the times above a tenth of the window's steps make up more than half of the summed
-times, since the window length then sets the trajectory length (see `warn_window_limited`); the
+times, or with `trajectory_quantile` when the time of the row that sets the trajectory length
+is above a tenth of the window's steps or not resolved, since the window length then sets the
+trajectory length (see `warn_window_limited`); the
 times of such a window are then lower bounds, and so is the trajectory length. A final phase of
 `final` steps per chain (by default 10% of `num_warmup` for MAMS and none for MCLMC) then adapts
 the step size again at that trajectory length. The windows and the final phase come after the
@@ -154,7 +160,7 @@ struct PooledAdaptation{T, H, R}
     record_steps::Union{Int, Nothing}
     min_refit_blocks::Int
     window::Int
-    window_coordinates::Int
+    window_coordinates::Union{Int, Symbol}
     window_iterations::Int
     refit_window::Union{Int, Nothing}
     trajectory_factor::Union{T, Nothing}
@@ -210,8 +216,12 @@ function PooledAdaptation(
     )
     window = something(window, round(Int, 0.15 * num_warmup))
     window >= 0 || throw(ArgumentError("window must be nonnegative, got $window"))
-    window_coordinates >= 1 ||
-        throw(ArgumentError("window_coordinates must be at least 1, got $window_coordinates"))
+    window_coordinates === :all || window_coordinates isa Integer && window_coordinates >= 1 ||
+        throw(
+        ArgumentError(
+            "window_coordinates must be a positive integer or :all, got $(repr(window_coordinates))"
+        )
+    )
     trajectory_rows in (:all, :projections) || throw(
         ArgumentError("trajectory_rows must be :all or :projections, got $(repr(trajectory_rows))")
     )
@@ -1234,30 +1244,38 @@ The integrated autocorrelation times over a window, of all chains together (see
 `(; coordinates, projections, logp)`.
 """
 function window_times(positions, projected, logp)
-    logp_rows = reshape(permutedims(logp), 1, size(logp, 1), size(logp, 2))
     return (;
         coordinates = multichain_times(positions), projections = multichain_times(projected),
-        logp = only(multichain_times(logp_rows)),
+        logp = logp_time(logp),
     )
 end
+
+# The `multichain_times` of the log density `logp` (steps × chains).
+logp_time(logp) = only(multichain_times(reshape(permutedims(logp), 1, size(logp, 1), size(logp, 2))))
 
 # An autocorrelation time above this fraction of a window's steps per chain is not resolved.
 const WINDOW_RESOLVED = 0.1
 const WINDOW_LIMITED_SHARE = 0.5
 
 """
-    warn_window_limited(alg, times, steps)
+    warn_window_limited(adapt, alg, times, steps)
 
-For MCLMC, warns if the rows of `trajectory_times` whose autocorrelation times in
-the `window_times` `times` exceed `WINDOW_RESOLVED` times the window's `steps` per chain make
-up more than `WINDOW_LIMITED_SHARE` of their summed times. A window that short underestimates
-those times, so the trajectory length they give is a lower bound that grows with the window
-length.
+For MCLMC, warns if the window of `steps` steps per chain is too short for the autocorrelation
+times of the `window_times` `times` that set the trajectory length (see `trajectory_times`).
+With `adapt.trajectory_quantile`, it warns if the time of the row that sets the trajectory
+length (see `ranked_quantile`) exceeds `WINDOW_RESOLVED` times `steps` or is not resolved by
+its batch means (see `batch_times`). With the mean, it warns if the times above
+`WINDOW_RESOLVED` times `steps` make up more than `WINDOW_LIMITED_SHARE` of their sum. A window
+that short underestimates those times, so the trajectory length they give is a lower bound
+that grows with the window length.
 """
 warn_window_limited(adapt, alg, times, steps) = nothing
 function warn_window_limited(adapt, ::MCLMC, times, steps)
-    τ = trajectory_times(adapt, times; warn = false)
+    rows = trajectory_times(adapt, times; warn = false)
     limit = WINDOW_RESOLVED * steps
+    isnothing(adapt.trajectory_quantile) ||
+        return warn_quantile_limited(rows, adapt.trajectory_quantile, limit, steps)
+    τ = rows.τ
     share = sum(t -> ifelse(t > limit, t, zero(t)), τ) / sum(τ)
     share > WINDOW_LIMITED_SHARE || return nothing
     @warn "the trajectory length depends on the window length: the $(count(>(limit), τ)) of " *
@@ -1265,6 +1283,23 @@ function warn_window_limited(adapt, ::MCLMC, times, steps)
         "of the window's $steps steps per chain make up $(round(Int, 100 * share))% of " *
         "their sum; a window this short underestimates them, so the trajectory length is a " *
         "lower bound and a longer window gives a longer one"
+    return nothing
+end
+
+function warn_quantile_limited(rows, p, limit, steps)
+    j = ranked_row(rows.lower, p)
+    τ, resolved = rows.τ[j], rows.resolved[j]
+    τ > limit || !resolved || return nothing
+    reasons = filter(
+        !isempty, [
+            τ > limit ? "exceeds $(round(Int, limit)) of the window's $steps steps per chain" : "",
+            resolved ? "" : "is not resolved by the batch means of the window's $steps steps per chain",
+        ]
+    )
+    @warn "the trajectory length depends on the window length: the autocorrelation time that " *
+        "sets the trajectory length, $(round(Int, τ)) steps, $(join(reasons, " and ")); a " *
+        "window this short underestimates it, so the trajectory length is a lower bound and " *
+        "a longer window gives a longer one"
     return nothing
 end
 
@@ -1304,36 +1339,75 @@ end
 """
     trajectory_times(adapt::PooledAdaptation, times; warn = true)
 
-The finite autocorrelation times of the `window_times` `times` that set the trajectory length:
-those of the recorded coordinates and projections together, or with
-`adapt.trajectory_rows = :projections` of the projections alone (the directions of the inverse
+The rows of the `window_times` `times` with finite autocorrelation times that set the
+trajectory length, as `(; τ, lower, resolved)`: their times, lower bounds on them, and whether
+they are resolved, from `times.errors` and `times.resolved` if `times` has them (see
+`streamed_window_times`), and otherwise with `lower = τ` and all resolved. The lower bound of
+a resolved time is `τ - 2 σ`, with `σ` its standard error, and that of a time that is not
+resolved is `τ`, which is already a lower bound (see `batch_times`). The rows are the
+recorded coordinates and projections together, or with `adapt.trajectory_rows = :projections`
+the projections alone (the directions of the inverse
 mass whose eigenvalue is not 1, among which are the slowest directions the fits found). If no
 projection has a finite time, as when the fits kept no direction, the recorded coordinates and
 projections together are used instead, with a warning if `warn`.
 """
 function trajectory_times(adapt::PooledAdaptation, times; warn = true)
     if adapt.trajectory_rows === :projections
-        τ = filter(isfinite, times.projections)
-        isempty(τ) || return τ
+        rows = finite_rows(times, (:projections,))
+        isempty(rows.τ) || return rows
         warn && @warn "no projection varies over the window (the inverse mass has no direction " *
             "whose eigenvalue is not 1); the trajectory length follows the recorded coordinates " *
             "and projections together"
     end
-    τ = filter(isfinite, [times.coordinates; times.projections])
-    isempty(τ) && throw(ArgumentError("no recorded coordinate varies over the window"))
-    return τ
+    rows = finite_rows(times, (:coordinates, :projections))
+    isempty(rows.τ) && throw(ArgumentError("no recorded coordinate varies over the window"))
+    return rows
+end
+
+function finite_rows(times, names)
+    τ = reduce(vcat, (vec(getfield(times, k)) for k in names))
+    σ = haskey(times, :errors) ? reduce(vcat, (vec(getfield(times.errors, k)) for k in names)) :
+        zero(τ)
+    resolved = haskey(times, :resolved) ?
+        reduce(vcat, (vec(getfield(times.resolved, k)) for k in names)) : trues(length(τ))
+    keep = isfinite.(τ)
+    τ, σ, resolved = τ[keep], σ[keep], resolved[keep]
+    return (; τ, lower = ifelse.(resolved, τ .- 2 .* σ, τ), resolved)
 end
 
 """
-    window_trajectory_length(adapt::PooledAdaptation, alg, τ, h, L, factor)
+    ranked_quantile(τ, lower, p)
 
-The trajectory length from the autocorrelation times `τ` of a window at step size `h` and
+The `p` quantile of the times `τ` ranked by their lower bounds `lower`: the times in the order
+of `lower`, interpolated linearly at the position of the `p` quantile (see `quantile_of`). With
+`lower == τ` it is the `p` quantile of `τ`. Ranking by the lower bounds keeps a time estimated
+from few batches, whose error is large, from setting the quantile by its noise alone.
+"""
+function ranked_quantile(τ, lower, p)
+    isempty(τ) && throw(ArgumentError("the quantile of no values is undefined"))
+    0 <= p <= 1 || throw(ArgumentError("p must be in [0, 1], got $p"))
+    ranked = τ[sortperm(lower)]
+    position = (length(ranked) - 1) * p + 1
+    below = floor(Int, position)
+    below == length(ranked) && return ranked[below]
+    return ranked[below] + (position - below) * (ranked[below + 1] - ranked[below])
+end
+
+# The row nearest above the `p` quantile of the ranking by `lower` (see `ranked_quantile`).
+ranked_row(lower, p) = sortperm(lower)[ceil(Int, (length(lower) - 1) * p + 1)]
+
+"""
+    window_trajectory_length(adapt::PooledAdaptation, alg, rows, h, L, factor)
+
+The trajectory length from the `trajectory_times` `rows` of a window at step size `h` and
 trajectory length `L`, scaled by `factor` (see [`window_factor`](@ref)).
 """
-window_trajectory_length(adapt, ::MCLMC, τ, h, L, factor) = factor * h * (
-    isnothing(adapt.trajectory_quantile) ? mean_of(τ) : quantile_of(τ, adapt.trajectory_quantile)
+window_trajectory_length(adapt, ::MCLMC, rows::NamedTuple, h, L, factor) = factor * h * (
+    isnothing(adapt.trajectory_quantile) ? mean_of(rows.τ) :
+        ranked_quantile(rows.τ, rows.lower, adapt.trajectory_quantile)
 )
-window_trajectory_length(adapt, ::MAMS, τ, h, L, factor) = factor * L * length(τ) / sum(inv, τ)
+window_trajectory_length(adapt, ::MAMS, rows::NamedTuple, h, L, factor) =
+    factor * L * length(rows.τ) / sum(inv, rows.τ)
 
 """
     final_length(adapt::PooledAdaptation, alg)
@@ -1368,7 +1442,8 @@ drawing from `rngs[k]`, for the [`KineticSamplers.Target`](@ref) `target`, or a 
 run as `KineticSamplers.Target(ℓ)` on the host. The chains start and restart with
 [`KineticSamplers.init_chains`](@ref), and each block of `n` steps is a run of the
 [`Chains`](@ref) that records no positions in the adaptation and final blocks, and only the
-window's coordinates and projections in the window blocks. With
+window's coordinates and projections in the window blocks, or with `window_coordinates = :all`
+their sums and square sums over the block (see [`RecordMoments`](@ref)). With
 Reactant the warmup compiles the chain constructor and each kind of block once and reuses them
 for every block, moves the inverse mass to the device once per fit, and runs each block in the
 memory of the chains and the trace of the block before it. After each block,
@@ -1394,7 +1469,9 @@ Returns `(chains, params, history)`: the chains reached, the parameters to sampl
 block history of the adaptation, with its curvature cap as `curvature` (`nothing` without
 one; see `cap_step_size!`) and, after a window, the trajectory length and the windows, each with
 the autocorrelation times of the coordinates, projections and log density recorded over it and
-the windows before it, the steps per chain they span, and the trajectory length it gave.
+the windows before it (with `window_coordinates = :all`, also the standard errors and the
+resolution of those of the coordinates and projections as `errors` and `resolved`), the steps
+per chain they span, and the trajectory length it gave.
 """
 function warmup(
         rngs, ℓ, adapt::PooledAdaptation, alg::AbstractKineticSampler, Θ::AbstractMatrix;
@@ -1413,8 +1490,6 @@ function warmup(
     trace = nothing
     window_trace = nothing
     block = 0
-    rows = unique(round.(Int, range(1, d; length = min(adapt.window_coordinates, d))))
-    recorder = has_window(adapt, alg) ? RecordWindow(to_backend(target.backend, rows)) : nothing
     refit_window = refit_window_length(adapt, alg)
     # The energy errors of the blocks of the current phase.
     energies = []
@@ -1436,12 +1511,12 @@ function warmup(
         if refit && refit_window > 0
             h = current_step_size(pstate)
             L = pstate.trajectory_length
-            chains, window_trace, block, recorded = run_window(
+            rows = window_rows(adapt, target, pstate.inverse_mass, chains, n)
+            chains, window_trace, block = run_window(
                 rngs, target, alg, window_parameters(alg, h, L, mass), chains,
-                reusable_trace(window_trace, mass), n, refit_window, recorder,
-                projected_columns(pstate.inverse_mass), hook, block
+                reusable_trace(window_trace, rows, mass), n, refit_window, rows, hook, block
             )
-            times = window_times(recorded...)
+            times = window_times(rows)
             estimate = window_trajectory_length(adapt, alg, times, h, L)
             s = adapt.refit_trajectory_step
             pstate.trajectory_length = L^(1 - s) * estimate^s
@@ -1470,22 +1545,19 @@ function warmup(
     end
     h = capped_step_size(pstate)
     L = pstate.trajectory_length
-    columns = projected_columns(pstate.inverse_mass)
     windows = []
-    # The rows recorded over all windows so far: each window's times come from all of them.
-    pooled = nothing
+    # The rows observed over all windows so far: each window's times come from all of them.
+    rows = window_rows(adapt, target, pstate.inverse_mass, chains, n)
     for _ in 1:adapt.window_iterations
-        chains, window_trace, block, recorded, energies = run_window(
+        chains, window_trace, block, energies = run_window(
             rngs, target, alg, window_parameters(alg, h, L, mass), chains,
-            reusable_trace(window_trace, mass), n, adapt.window, recorder, columns, hook, block
+            reusable_trace(window_trace, rows, mass), n, adapt.window, rows, hook, block
         )
-        pooled = isnothing(pooled) ? recorded :
-            map((a, b, dim) -> cat(a, b; dims = dim), pooled, recorded, (2, 2, 1))
-        times = window_times(pooled...)
+        times = window_times(rows)
         L = window_trajectory_length(adapt, alg, times, h, L)
-        push!(windows, (; times..., steps = size(pooled[3], 1), trajectory_length = L))
+        push!(windows, (; times..., steps = window_steps(rows), trajectory_length = L))
     end
-    pooled = nothing
+    rows = nothing
     warn_window_limited(adapt, alg, last(windows), last(windows).steps)
     pstate.trajectory_length = L
     pstate.tied = false
@@ -1511,41 +1583,116 @@ function warmup(
 end
 
 """
-    run_window(rngs, target, alg, params, chains, trace, n, len, recorder, columns, hook, block)
+    run_window(rngs, target, alg, params, chains, trace, n, len, rows, hook, block)
 
 Runs the `chains` with the parameters `params` in blocks of `n` steps until at least `len`
-steps per chain, recording at every step the rows and projections of `recorder` (a
-[`RecordWindow`](@ref)), of which the projections along the inverse-mass columns `columns` are
-kept, and the log density. Each block reuses the memory of the window trace `trace` (`nothing`
-for the first window), and after it `hook(chains, :window, block, steps)` returns the chains to
-continue with, with `block` counted on from `block` and `steps` the steps per chain of the
-window so far. Returns the chains, the last window trace, the last block number, the recorded
-rows as the arguments of [`window_times`](@ref) (rows × steps × chains for the coordinates
-and the projections, steps × chains for the log density), and the energy errors of its blocks.
+steps per chain, adding each block to the window rows `rows` (see `window_rows`). Each block
+reuses the memory of the window trace `trace` (`nothing` for the first window), and after it
+`hook(chains, :window, block, steps)` returns the chains to continue with, with `block` counted
+on from `block` and `steps` the steps per chain of the window so far. Returns the chains, the
+last window trace, the last block number and the energy errors of its blocks.
 """
-function run_window(rngs, target, alg, params, chains, trace, n, len, recorder, columns, hook, block)
-    positions, projected, logps = [], [], []
+function run_window(rngs, target, alg, params, chains, trace, n, len, rows, hook, block)
     energies = []
     steps = 0
     while steps < len
         block += 1
-        chains, trace = run_block(rngs, target, alg, params, chains, trace, n, recorder)
-        push!(positions, Array(trace.coordinates))
-        push!(projected, Array(trace.projections)[columns, :, :])
-        push!(logps, Array(trace.logp))
+        chains, trace = run_block(rngs, target, alg, params, chains, trace, n, rows.recorder)
+        observe_window!(rows, trace)
         push!(energies, host_energy(trace))
         steps += n
         chains = hook(chains, :window, block, steps)
     end
-    recorded = (cat(positions...; dims = 2), cat(projected...; dims = 2), reduce(vcat, logps))
-    return chains, trace, block, recorded, energies
+    return chains, trace, block, energies
 end
 
-# The window trace `trace` to reuse with the inverse mass `mass`: a trace holds one projection
-# per column of the inverse mass it was recorded with, so one recorded with a different number
-# of columns is not reused.
-reusable_trace(trace, mass) =
-    !isnothing(trace) && size(trace.projections, 1) == size(mass.vecs, 2) ? trace : nothing
+"""
+    window_rows(adapt::PooledAdaptation, target, inverse_mass, chains, n)
+
+The rows a window observes in blocks of `n` steps of `chains` with the inverse mass
+`inverse_mass`, from which `window_times` gives their autocorrelation times. With
+`adapt.window_coordinates = m`, a `TracedRows` of the full traces of `m` evenly spaced
+coordinates and of the projections (see [`RecordWindow`](@ref)); with `:all`, the `BatchMeans`
+of every scaled coordinate and projection (see `monitored_coordinates`), recorded about their
+mean over the chains at the start (see [`RecordMoments`](@ref)). Both keep the full trace of
+the log density.
+"""
+function window_rows(adapt::PooledAdaptation, target, inverse_mass, chains, n)
+    columns = projected_columns(inverse_mass)
+    Θ = Array(chains.state.θ)
+    d = size(Θ, 1)
+    if adapt.window_coordinates === :all
+        Y = monitored_coordinates(inverse_mass, Θ)
+        center = convert(Vector{eltype(Θ)}, vec(sum(Y; dims = 2)) ./ size(Y, 2))
+        recorder = RecordMoments(to_backend(target.backend, center))
+        return BatchRows(recorder, BatchMeans(n), d, columns, Matrix{eltype(Θ)}[])
+    end
+    coordinates = unique(round.(Int, range(1, d; length = min(adapt.window_coordinates, d))))
+    recorder = RecordWindow(to_backend(target.backend, coordinates))
+    return TracedRows(recorder, columns, Array{eltype(Θ), 3}[], Array{eltype(Θ), 3}[], Matrix{eltype(Θ)}[])
+end
+
+"""
+    TracedRows(recorder, columns, positions, projected, logps)
+
+The rows of a window kept as full traces, one array per block: the coordinates and
+projections of the [`RecordWindow`](@ref) `recorder`, of which those along the inverse-mass
+columns `columns` are kept, and the log density.
+"""
+struct TracedRows{R, C, A, M}
+    recorder::R
+    columns::C
+    positions::Vector{A}
+    projected::Vector{A}
+    logps::Vector{M}
+end
+
+"""
+    BatchRows(recorder, batches, d, columns, logps)
+
+The rows of a window kept as the `BatchMeans` `batches` of the `d` scaled coordinates
+and the projections that the [`RecordMoments`](@ref) `recorder` records, of which those along
+the inverse-mass columns `columns` are kept, and the full trace of the log density.
+"""
+struct BatchRows{R, C, M}
+    recorder::R
+    batches::BatchMeans
+    d::Int
+    columns::C
+    logps::Vector{M}
+end
+
+function observe_window!(rows::TracedRows, trace)
+    push!(rows.positions, Array(trace.coordinates))
+    push!(rows.projected, Array(trace.projections)[rows.columns, :, :])
+    push!(rows.logps, Array(trace.logp))
+    return rows
+end
+
+function observe_window!(rows::BatchRows, trace)
+    add_block!(rows.batches, Array{Float64}(trace.moment_sums), Array{Float64}(trace.square_sums))
+    push!(rows.logps, Array(trace.logp))
+    return rows
+end
+
+window_times(rows::TracedRows) = window_times(
+    cat(rows.positions...; dims = 2), cat(rows.projected...; dims = 2), reduce(vcat, rows.logps)
+)
+window_times(rows::BatchRows) =
+    streamed_window_times(rows.batches, rows.d, rows.columns, reduce(vcat, rows.logps))
+
+# The steps per chain the window rows `rows` have observed.
+window_steps(rows) = sum(l -> size(l, 1), rows.logps; init = 0)
+
+# The window trace `trace` to reuse for the window rows `rows` with the inverse mass `mass`: a
+# trace holds one projection per column of the inverse mass it was recorded with, so one
+# recorded with a different number of columns, or by another recorder, is not reused.
+reusable_trace(trace, rows, mass) =
+    !isnothing(trace) && recorded_columns(trace, rows) == size(mass.vecs, 2) ? trace : nothing
+recorded_columns(trace, ::TracedRows) =
+    haskey(trace, :projections) ? size(trace.projections, 1) : -1
+recorded_columns(trace, rows::BatchRows) =
+    haskey(trace, :moment_sums) ? size(trace.moment_sums, 1) - rows.d : -1
 
 host_energy(trace) = (;
     energy_error = Array(trace.energy_error),

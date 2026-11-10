@@ -617,6 +617,229 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test_throws "at least 2 steps" KineticSamplers.multichain_times(ones(1, 1, 3))
     end
 
+    # AR(1) rows with coefficients `φ` (one per row) in each of `chains` chains started from
+    # stationarity, plus `offsets` (rows × chains), as full traces (rows × n × chains) or as the
+    # sums and square sums of consecutive blocks of `n` steps, which `RecordMoments` records.
+    function ar1_traces(rng, φ, n, chains)
+        x = zeros(length(φ), n, chains)
+        x[:, 1, :] = randn(rng, length(φ), chains)
+        for k in 1:chains, j in 2:n
+            x[:, j, k] = φ .* x[:, j - 1, k] .+ sqrt.(1 .- φ .^ 2) .* randn(rng, length(φ))
+        end
+        return x
+    end
+    function ar1_blocks(rng, φ, n, blocks, chains; offsets = zeros(length(φ), chains))
+        x = randn(rng, length(φ), chains)
+        noise = sqrt.(1 .- φ .^ 2)
+        return map(1:blocks) do _
+            sums, squares = zero(x), zero(x)
+            for _ in 1:n
+                x .= φ .* x .+ noise .* randn(rng, size(x))
+                sums .+= x .+ offsets
+                squares .+= (x .+ offsets) .^ 2
+            end
+            (sums, squares)
+        end
+    end
+    trace_blocks(x, n) = map(firstindex(x, 2):n:lastindex(x, 2)) do first
+        block = view(x, :, first:(first + n - 1), :)
+        (dropdims(sum(block; dims = 2); dims = 2), dropdims(sum(abs2, block; dims = 2); dims = 2))
+    end
+    function streamed(blocks, n)
+        batches = KineticSamplers.BatchMeans(n)
+        foreach(((sums, squares),) -> KineticSamplers.add_block!(batches, sums, squares), blocks)
+        return batches
+    end
+
+    @testset "batch means of a stream of blocks give the autocorrelation time" begin
+        steps, n, chains, per_time = 10_000, 50, 4, 25
+        τ = [1, 3, 10, 30, 100, 300, 1000]
+        φ = repeat((τ .- 1) ./ (τ .+ 1); inner = per_time)
+        x = ar1_traces(Xoshiro(30), φ, steps, chains)
+        batches = streamed(trace_blocks(x, n), n)
+        streaming = KineticSamplers.batch_times(batches)
+        full = KineticSamplers.multichain_times(x)
+        @test axes(streaming.times) == axes(streaming.errors) == axes(streaming.resolved) ==
+            (axes(x, 1),)
+        for (g, t) in enumerate(τ)
+            rows = ((g - 1) * per_time + 1):(g * per_time)
+            estimate, error = streaming.times[rows], streaming.errors[rows]
+            # Each estimate is within its standard error of the known time, and the errors
+            # describe the scatter of the estimates. Times above a hundredth of the steps
+            # have few batches long enough to settle and are low by up to one error.
+            z = (estimate .- t) ./ error
+            @test abs(mean(z)) < (t <= steps / 100 ? 0.5 : 1)
+            @test 0.5 < std(z) < 1.5
+            # The streaming and full-trace estimates agree within their scatter.
+            @test abs(mean(estimate) - mean(full[rows])) <
+                3 * sqrt((var(estimate) + var(full[rows])) / per_time)
+            t <= steps / 100 && @test all(streaming.resolved[rows])
+        end
+
+        # Rows that do not vary have no time.
+        flat = KineticSamplers.batch_times(streamed(trace_blocks(ones(2, 100, chains), 10), 10))
+        @test all(isnan, flat.times)
+        @test_throws DimensionMismatch KineticSamplers.add_block!(batches, zeros(3, chains), zeros(3, chains))
+        @test_throws DimensionMismatch KineticSamplers.add_block!(
+            batches, zeros(length(φ), chains), zeros(length(φ), chains + 1)
+        )
+        one_chain = streamed(trace_blocks(x[:, 1:n, 1:1], n), n)
+        @test_throws "at least 2 batches" KineticSamplers.batch_times(one_chain)
+        @test_throws "at least 2 batches" KineticSamplers.batch_times(KineticSamplers.BatchMeans(n))
+        @test_throws "steps per block must be positive" KineticSamplers.BatchMeans(0)
+    end
+
+    @testset "batch means keep the spread between chains" begin
+        # A component that changes little over a short window differs between the chains, as
+        # in `multichain_times`.
+        rng = Xoshiro(31)
+        slow = ar1_traces(rng, fill(0.5, 200), 300, 4) .+ ar1_traces(rng, fill(0.99, 200), 300, 4)
+        streaming = KineticSamplers.batch_times(streamed(trace_blocks(slow, 10), 10))
+        full = KineticSamplers.multichain_times(slow)
+        per_chain = map(axes(slow, 1)) do j
+            mean(k -> only(KineticSamplers.autocorrelation_times(slow[j:j, :, k])), axes(slow, 3))
+        end
+        @test mean(streaming.times) > 2 * mean(per_chain)
+        # The times are near the window length, which batch means do not resolve: few are
+        # resolved, and they are lower bounds, below the full-trace estimates, beyond the
+        # window's resolved range.
+        @test count(streaming.resolved) <= 0.05 * length(streaming.resolved)
+        @test mean(streaming.times) < mean(full)
+        @test mean(streaming.times) > KineticSamplers.WINDOW_RESOLVED * 300
+        # Chains that stay apart: the batch means never settle, so no time is resolved, and
+        # the times exceed the window's resolved range.
+        steps, n, chains = 10_000, 50, 4
+        offsets = repeat(3 .* randn(rng, 1, chains), 20)
+        apart = KineticSamplers.batch_times(
+            streamed(ar1_blocks(rng, fill(0.5, 20), n, steps ÷ n, chains; offsets), n)
+        )
+        @test !any(apart.resolved)
+        @test all(>(KineticSamplers.WINDOW_RESOLVED * steps), apart.times)
+    end
+
+    @testset "batch means keep a number of levels logarithmic in the blocks" begin
+        rows, chains = 30, 4
+        size_after(blocks, n) = Base.summarysize(
+            streamed(ar1_blocks(Xoshiro(32), fill(0.9, rows), n, blocks, chains), n)
+        )
+        level = Base.summarysize(zeros(rows, chains)) + 2 * Base.summarysize(zeros(rows))
+        # Doubling the blocks adds one level; the steps per block add nothing.
+        @test size_after(64, 10) - size_after(32, 10) <= 1.1 * level
+        @test size_after(64, 10) == size_after(64, 1000)
+        @test KineticSamplers.batch_levels(streamed(ar1_blocks(Xoshiro(32), [0.9], 1, 64, chains), 1)) == 7
+    end
+
+    @testset "batch means follow the axes of the rows" begin
+        x = ar1_traces(Xoshiro(33), fill(0.8, 3), 400, 2)
+        plain = KineticSamplers.batch_times(streamed(trace_blocks(x, 20), 20))
+        offset = KineticSamplers.batch_times(
+            streamed([(OffsetArray(s, -2, 0), OffsetArray(q, -2, 0)) for (s, q) in trace_blocks(x, 20)], 20)
+        )
+        @test axes(offset.times) == (-1:1,)
+        @test parent(offset.times) == plain.times && parent(offset.errors) == plain.errors
+        viewed = KineticSamplers.batch_times(
+            streamed([(view(s, :, :), view(q, :, :)) for (s, q) in trace_blocks(x, 20)], 20)
+        )
+        @test viewed.times == plain.times
+    end
+
+    @testset "the trajectory length from batch means follows one slow row among many" begin
+        steps, n, chains, h = 20_000, 100, 4, 0.5
+        fast, slow = fill(0.5, 5000), 299 / 301  # times 3 and 300
+        blocks = ar1_blocks(Xoshiro(34), [fast; slow], n, steps ÷ n, chains)
+        m = length(fast) + 1
+        logp = randn(Xoshiro(35), steps, chains)
+        times = KineticSamplers.streamed_window_times(streamed(blocks, n), m, Int[], logp)
+        @test length(times.coordinates) == m && isempty(times.projections)
+        @test times.logp ≈ 1 rtol = 0.2
+        adapt = KineticSamplers.PooledAdaptation(
+            1000; window_coordinates = :all, trajectory_quantile = 1, trajectory_factor = 1
+        )
+        L = KineticSamplers.window_trajectory_length(adapt, MCLMC(), times, h, 1.0)
+        # The slow row sets the trajectory length, with its own estimate.
+        @test L ≈ h * times.coordinates[m]
+        @test L / h ≈ 300 rtol = 0.5
+        # Among fast rows alone, the row ranked slowest by its lower bound sets it, close to
+        # their common time despite the thousands of noisy estimates.
+        fast_times = KineticSamplers.streamed_window_times(
+            streamed(ar1_blocks(Xoshiro(36), fast, n, steps ÷ n, chains), n), length(fast), Int[], logp
+        )
+        L_fast = KineticSamplers.window_trajectory_length(adapt, MCLMC(), fast_times, h, 1.0)
+        @test 3 <= L_fast / h < 1.3 * 3
+        # The mean rule follows the fast rows.
+        mean_rule = KineticSamplers.PooledAdaptation(1000; window_coordinates = :all)
+        @test KineticSamplers.window_trajectory_length(mean_rule, MCLMC(), times, h, 1.0) ≈
+            0.4 * h * mean(times.coordinates)
+    end
+
+    @testset "the window warning follows the time that sets a quantile trajectory length" begin
+        steps, n, chains = 2000, 50, 4
+        fast, slow = fill(0.5, 1000), 0.999  # times 3 and 1999
+        times = KineticSamplers.streamed_window_times(
+            streamed(ar1_blocks(Xoshiro(37), [fast; slow], n, steps ÷ n, chains), n),
+            length(fast) + 1, Int[], randn(Xoshiro(38), steps, chains)
+        )
+        quantile_rule = KineticSamplers.PooledAdaptation(
+            1000; window_coordinates = :all, trajectory_quantile = 1
+        )
+        # The slow row is a small share of the summed times, but it sets the trajectory length.
+        @test_logs (:warn, r"the autocorrelation time that sets the trajectory length") KineticSamplers.warn_window_limited(
+            quantile_rule, MCLMC(), times, steps
+        )
+        mean_rule = KineticSamplers.PooledAdaptation(1000; window_coordinates = :all)
+        @test_logs KineticSamplers.warn_window_limited(mean_rule, MCLMC(), times, steps)
+        resolved = KineticSamplers.streamed_window_times(
+            streamed(ar1_blocks(Xoshiro(39), fast, n, steps ÷ n, chains), n), length(fast), Int[],
+            randn(Xoshiro(38), steps, chains)
+        )
+        @test_logs KineticSamplers.warn_window_limited(quantile_rule, MCLMC(), resolved, steps)
+        # A full-trace quantile rule warns on the same terms.
+        full = (; coordinates = [fill(3.0, 99); 400.0], projections = Float64[], logp = 1.0)
+        rows_rule = KineticSamplers.PooledAdaptation(1000; trajectory_quantile = 1)
+        @test_logs (:warn, r"the autocorrelation time that sets the trajectory length") KineticSamplers.warn_window_limited(
+            rows_rule, MCLMC(), full, 2000
+        )
+        @test_logs KineticSamplers.warn_window_limited(rows_rule, MCLMC(), full, 10_000)
+    end
+
+    @testset "RecordMoments sums the monitored coordinates about a center" begin
+        params = KineticSamplers.IsokineticParameters(0.3, 2.0, ones(d))
+        chains = KineticSamplers.init_chains(rngs(), ℓ, MCLMC(), Θ)
+        center = collect(1.0:d)
+        _, plain = KineticSamplers.run(rngs(), ℓ, MCLMC(), params, chains, 20)
+        _, moments = KineticSamplers.run_recorded(
+            rngs(), ℓ, MCLMC(), params, chains, 20, KineticSamplers.RecordMoments(center)
+        )
+        Y = plain.positions .- center
+        @test moments.moment_sums ≈ dropdims(sum(Y; dims = 2); dims = 2)
+        @test moments.square_sums ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
+    end
+
+    @testset "windows from batch means over every coordinate" begin
+        adapt = KineticSamplers.PooledAdaptation(
+            4000; window_iterations = 2, window_coordinates = :all, trajectory_quantile = 1,
+            trajectory_factor = 1
+        )
+        chains, params, history = KineticSamplers.warmup(rngs(), ℓ, adapt, MCLMC(), Θ)
+        first_window, second = history.windows
+        columns = KineticSamplers.projected_columns(params.inverse_mass)
+        for w in (first_window, second)
+            @test length(w.coordinates) == d && all(isfinite, w.coordinates)
+            @test length(w.projections) == length(columns) && all(isfinite, w.projections)
+            @test length(w.errors.coordinates) == d && all(>(0), w.errors.coordinates)
+            @test isfinite(w.logp)
+        end
+        # The second window's times come from the batches of both windows.
+        @test second.steps == 2 * first_window.steps
+        @test params.trajectory_length == second.trajectory_length
+        τ = [second.coordinates; second.projections]
+        lower = τ .- 2 .* [second.errors.coordinates; second.errors.projections]
+        @test params.trajectory_length ≈ params.step_size * τ[argmax(lower)]
+        @test_throws "window_coordinates must be a positive integer or :all" KineticSamplers.PooledAdaptation(
+            1000; window_coordinates = :some
+        )
+    end
+
     @testset "the burn-in ends once the log density settles" begin
         @test !KineticSamplers.log_density_settled(collect(1.0:10.0))
         @test KineticSamplers.log_density_settled(zeros(10) .+ 0.01 .* (-1) .^ (1:10))

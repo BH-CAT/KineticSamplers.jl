@@ -943,6 +943,50 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test sort(collect(first.(keys(freezing.target.programs)))) == [:block, :start]
     end
 
+    @testset "pooled warmup with a compiled target and batch means over every coordinate" begin
+        d, K, n = 6, 2, 20
+        scales = collect(range(0.5, 2.0; length = d))
+        ℓ = EnzymeTarget(gaussian_logp(scales), d)
+        alg = KineticSamplers.MCLMC()
+        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
+        adapt = KineticSamplers.PooledAdaptation(
+            4000; block = n, mass, window = 200, window_iterations = 2, refit_window = 60,
+            window_coordinates = :all, trajectory_quantile = 1, trajectory_factor = 1
+        )
+        Θ = randn(Xoshiro(1), d, K)
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        warm() = KineticSamplers.warmup([Xoshiro(k) for k in 1:K], target, adapt, alg, Θ)
+        chains, params, history = warm()
+        # One block program serves the adaptation and one the refit and final windows.
+        @test sort(collect(first.(keys(target.programs)))) == [:block, :block, :curvature, :start]
+        for w in history.windows
+            @test length(w.coordinates) == d && all(isfinite, w.coordinates)
+            @test all(isfinite, w.projections) && all(>(0), w.errors.coordinates)
+        end
+        @test last(history.windows).steps == 2 * first(history.windows).steps
+        @test isfinite(params.trajectory_length) && params.trajectory_length > 0
+        @test params.trajectory_length == last(history.windows).trajectory_length
+        # Equal host generators give equal warmups.
+        _, again_params, again_history = warm()
+        @test KineticSamplers.leaves(again_params) == KineticSamplers.leaves(params)
+        @test isequal(again_history, history)
+        # A compiled block records the centered moments of a run's positions.
+        seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
+        start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)
+        _, plain = KineticSamplers.run(seeds(), target, alg, params, start(), n)
+        J = KineticSamplers.monitored_count(params.inverse_mass)
+        center = collect(range(-1.0, 1.0; length = J))
+        recorder = KineticSamplers.RecordMoments(Reactant.to_rarray(center))
+        _, moments = KineticSamplers.run_block(seeds(), target, alg, params, start(), nothing, n, recorder)
+        positions = Array(plain.positions)
+        Y = stack(
+            k -> KineticSamplers.monitored_coordinates(params.inverse_mass, positions[:, :, k]),
+            1:K
+        ) .- center
+        @test Array(moments.moment_sums) ≈ dropdims(sum(Y; dims = 2); dims = 2)
+        @test Array(moments.square_sums) ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
+    end
+
     @testset "compiled bias check" begin
         d, K, n = 6, 2, 20
         scales = [0.05; ones(d - 1)]

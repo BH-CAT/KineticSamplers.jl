@@ -48,6 +48,7 @@ include("host_adaptation.jl")
 include("isokinetic_adaptation.jl")
 include("curvature.jl")
 include("bias_check.jl")
+include("batch_means.jl")
 include("pooled_adaptation.jl")
 
 end

@@ -165,13 +165,17 @@ struct RecordWindow{R}
 end
 
 """
-    RecordMoments()
+    RecordMoments(center = nothing)
 
 Records in the trace of a run, in place of the positions, the sums over its steps of the
-chains' monitored coordinates (see `monitored_coordinates`) as `moment_sums` and of their
-squares as `square_sums`, `J × K`.
+chains' monitored coordinates (see `monitored_coordinates`) minus `center`, a vector of length
+`J` or `nothing` for none, as `moment_sums` and of their squares as `square_sums`, `J × K`. A
+center near the chains keeps the square sums from losing precision to large means.
 """
-struct RecordMoments end
+struct RecordMoments{C}
+    center::C
+end
+RecordMoments() = RecordMoments(nothing)
 
 """
     monitored_coordinates(inverse_mass, Θ)
@@ -256,12 +260,15 @@ function record_positions!(trace, i, Θ, recorder::RecordWindow, params)
     return nothing
 end
 
-function record_positions!(trace, i, Θ, ::RecordMoments, params)
-    Y = monitored_coordinates(params.inverse_mass, Θ)
+function record_positions!(trace, i, Θ, recorder::RecordMoments, params)
+    Y = centered(monitored_coordinates(params.inverse_mass, Θ), recorder.center)
     trace.moment_sums .+= Y
     trace.square_sums .+= Y .^ 2
     return nothing
 end
+
+centered(Y, ::Nothing) = Y
+centered(Y, center) = Y .- center
 
 # Write the chains' values `x` at step `i` of `steps`, whose last two dimensions are the
 # steps and the chains.
