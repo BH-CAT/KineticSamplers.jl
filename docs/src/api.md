@@ -24,6 +24,7 @@ MCLMC
 IsokineticIntegrator
 Leapfrog
 McLachlan
+BAOAB
 MAMSRefresh
 FullRefresh
 LangevinRefresh
@@ -34,6 +35,7 @@ LangevinRefresh
 ```@docs
 init
 init_chains
+reposition_chains
 run
 step
 parameters
@@ -89,6 +91,18 @@ LowRankInverseMass
 ```@docs
 check_energy
 energy_statistics
+BiasCheck
+measure_bias
+tune_step_size
+RecordMoments
+```
+
+### The phase of the curvature cap
+
+```@docs
+mode_phase_for_bias
+mode_variance_factor
+harmonic_step_map
 ```
 
 ## Targets

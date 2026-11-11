@@ -1,6 +1,6 @@
 name = "KineticSamplers"
 uuid = "2fa3abcd-f354-4857-91b5-59f9e3d45319"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Paul Tiede <ptiede91@gmail.com> and contributors"]
 
 [deps]

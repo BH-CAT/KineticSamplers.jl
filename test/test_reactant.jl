@@ -124,6 +124,10 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         KineticSamplers.MAMS(), KineticSamplers.MAMS(; thin = 3),
         KineticSamplers.MCLMC(; max_step_halvings = 0),
         KineticSamplers.MCLMC(; max_error = 0.01, max_step_halvings = 3),
+        KineticSamplers.MCLMC(; integrator = KineticSamplers.BAOAB(), max_step_halvings = 0),
+        KineticSamplers.MCLMC(;
+            integrator = KineticSamplers.BAOAB(), max_error = 0.01, max_step_halvings = 3
+        ),
     )
     @testset "compiled isokinetic run matches the CPU: $tname, $alg, $mass" for
         (tname, ℓ, θ0, h) in targets, alg in isokinetic_algs, mass in (:diagonal, :low_rank)
@@ -157,6 +161,30 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         # MAMS draws one velocity and two uniforms per transition; MCLMC two velocities per step.
         @test Array(args[1].used) ==
             (alg isa KineticSamplers.MAMS ? [n * m, 0, 2n * m] : [2n, 0, 0])
+    end
+
+    @testset "compiled MCLMC with substeps matches the CPU: $integrator" for
+        integrator in (KineticSamplers.McLachlan(), KineticSamplers.BAOAB())
+        _, ℓ, θ0, h = targets[2]
+        n, d = 30, length(θ0)
+        alg = KineticSamplers.MCLMC(; integrator, max_error = 0.01, max_step_halvings = 3)
+        inv_mass = exp.(0.2 .* randn(Xoshiro(9), d))
+        state = KineticSamplers.init(Xoshiro(10), ℓ, alg, θ0)
+        draws() = ScriptedDraws(randn(Xoshiro(1), d, 2n), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 1))
+        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
+        params(substeps) = KineticSamplers.IsokineticParameters(2h, 1.5, inv_mass, substeps)
+        program = @compile sample(Reactant.to_rarray(draws()), traced(params(3)), traced(state))
+        # The substeps are traced: one program runs every count.
+        for substeps in (3, 2)
+            expected_state, expected = KineticSamplers.run(draws(), ℓ, alg, params(substeps), state, n)
+            new_state, trace = program(Reactant.to_rarray(draws()), traced(params(substeps)), traced(state))
+            @test Array(trace.num_grads) == expected.num_grads
+            @test Array(trace.step_halvings) == expected.step_halvings
+            @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-10 atol = 1.0e-10
+            @test Array(new_state.θ) ≈ expected_state.θ rtol = 1.0e-10 atol = 1.0e-10
+            @test all(>=(substeps), expected.num_grads .÷ KineticSamplers.gradients_per_step(alg))
+            @test any(>(0), expected.step_halvings)
+        end
     end
 
     @testset "compiled isokinetic adaptation matches the CPU: $tname, $alg, $mass" for
@@ -541,10 +569,11 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test count("stablehlo.cosine", hlo) == 1
     end
 
-    @testset "MCLMC chains halve in one loop with batched gradients" begin
+    @testset "MCLMC chains halve in one loop with batched gradients: $integrator" for integrator in
+        (KineticSamplers.McLachlan(), KineticSamplers.BAOAB())
         d, K = 10, 3
         ℓ = EnzymeTarget(TestLogp(:tagged), d)
-        alg = KineticSamplers.MCLMC(; max_step_halvings = 3)
+        alg = KineticSamplers.MCLMC(; integrator, max_step_halvings = 3)
         params = KineticSamplers.IsokineticParameters(0.4, 1.5, ones(d))
         chains = KineticSamplers.init_chains(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
@@ -596,6 +625,13 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
             (
                 "MCLMC, halving, low rank",
                 KineticSamplers.MCLMC(; max_error = 1.0e-4, max_step_halvings = 3), :low_rank,
+            ),
+            (
+                "MCLMC with BAOAB, halving, low rank",
+                KineticSamplers.MCLMC(;
+                    integrator = KineticSamplers.BAOAB(), max_error = 1.0e-4, max_step_halvings = 3
+                ),
+                :low_rank,
             ),
             ("MAMS, low rank", KineticSamplers.MAMS(), :low_rank),
             ("MAMS, thin = 2", KineticSamplers.MAMS(; thin = 2), :diagonal),
@@ -734,6 +770,19 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test length(target.programs) == 2
         KineticSamplers.run(by_target, target, alg, params, target_chains, 2n)
         @test length(target.programs) == 3
+        # Repositioned chains keep their velocities and match the host.
+        Θ′ = randn(Xoshiro(3), d, K)
+        moved = KineticSamplers.reposition_chains(target, alg, target_chains, Θ′)
+        s = target_chains.state
+        host_chains = KineticSamplers.Chains(
+            KineticSamplers.IsokineticState(Array(s.θ), Array(s.u), Array(s.logp), Array(s.grad))
+        )
+        host_moved = KineticSamplers.reposition_chains(ℓ, alg, host_chains, Θ′)
+        @test Array(moved.state.θ) == Θ′
+        @test Array(moved.state.u) == Array(target_chains.state.u)
+        @test Array(moved.state.logp) ≈ host_moved.state.logp
+        @test Array(moved.state.grad) ≈ host_moved.state.grad
+        @test length(target.programs) == 4
     end
 
     @testset "compiled curvature matches the dense Hessian: $name" for (name, quartic) in [
@@ -905,5 +954,85 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         @test all(==(1), history.restarted)
         @test length(freezing.starts) == 1 + length(history.restarted)
         @test sort(collect(first.(keys(freezing.target.programs)))) == [:block, :start]
+    end
+
+    @testset "pooled warmup with a compiled target and batch means over every coordinate" begin
+        d, K, n = 6, 2, 20
+        scales = collect(range(0.5, 2.0; length = d))
+        ℓ = EnzymeTarget(gaussian_logp(scales), d)
+        alg = KineticSamplers.MCLMC()
+        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
+        adapt = KineticSamplers.PooledAdaptation(
+            4000; block = n, mass, window = 200, window_iterations = 2, refit_window = 60,
+            window_coordinates = :all, trajectory_quantile = 1, trajectory_factor = 1
+        )
+        Θ = randn(Xoshiro(1), d, K)
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        warm() = KineticSamplers.warmup([Xoshiro(k) for k in 1:K], target, adapt, alg, Θ)
+        chains, params, history = warm()
+        # One block program serves the adaptation and one the refit and final windows.
+        @test sort(collect(first.(keys(target.programs)))) == [:block, :block, :curvature, :start]
+        for w in history.windows
+            @test length(w.coordinates) == d && all(isfinite, w.coordinates)
+            @test all(isfinite, w.projections) && all(>(0), w.errors.coordinates)
+        end
+        @test last(history.windows).steps == 2 * first(history.windows).steps
+        @test isfinite(params.trajectory_length) && params.trajectory_length > 0
+        @test params.trajectory_length == last(history.windows).trajectory_length
+        # Equal host generators give equal warmups.
+        _, again_params, again_history = warm()
+        @test KineticSamplers.leaves(again_params) == KineticSamplers.leaves(params)
+        @test isequal(again_history, history)
+        # A compiled block records the centered moments of a run's positions.
+        seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
+        start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)
+        _, plain = KineticSamplers.run(seeds(), target, alg, params, start(), n)
+        J = KineticSamplers.monitored_count(params.inverse_mass)
+        center = collect(range(-1.0, 1.0; length = J))
+        recorder = KineticSamplers.RecordMoments(Reactant.to_rarray(center))
+        _, moments = KineticSamplers.run_block(seeds(), target, alg, params, start(), nothing, n, recorder)
+        positions = Array(plain.positions)
+        Y = stack(
+            k -> KineticSamplers.monitored_coordinates(params.inverse_mass, positions[:, :, k]),
+            1:K
+        ) .- center
+        @test Array(moments.moment_sums) ≈ dropdims(sum(Y; dims = 2); dims = 2)
+        @test Array(moments.square_sums) ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
+    end
+
+    @testset "compiled bias check" begin
+        d, K, n = 6, 2, 20
+        scales = [0.05; ones(d - 1)]
+        ℓ = EnzymeTarget(gaussian_logp(scales), d)
+        alg = KineticSamplers.MCLMC()
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        inverse_mass = LowRankInverseMass(
+            fill(0.8, d), Matrix(qr(randn(Xoshiro(2), d, 2)).Q), [3.0, 0.5]
+        )
+        params = KineticSamplers.IsokineticParameters(0.4, 2.0, inverse_mass)
+        Θ = randn(Xoshiro(1), d, K) .* scales
+        seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
+        start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)
+        # A block's moments are those of its positions.
+        _, plain = KineticSamplers.run(seeds(), target, alg, params, start(), n)
+        _, moments = KineticSamplers.run_block(
+            seeds(), target, alg, params, start(), nothing, n, KineticSamplers.RecordMoments()
+        )
+        positions = Array(plain.positions)
+        Y = stack(k -> KineticSamplers.monitored_coordinates(inverse_mass, positions[:, :, k]), 1:K)
+        @test Array(moments.moment_sums) ≈ dropdims(sum(Y; dims = 2); dims = 2)
+        @test Array(moments.square_sums) ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
+        # The coupled runs take the step size and the substeps as traced numbers: one block
+        # program serves every round. At h = 0.4 the stiff coordinate's variance bias is a clear
+        # excess in runs of 800 steps.
+        tuned, chains, rounds = KineticSamplers.tune_step_size(
+            seeds(), target, alg, params, start(),
+            KineticSamplers.BiasCheck(; steps = 800, batch = 50, max_mean_bias = 0.05, max_variance_bias = 0.03)
+        )
+        @test length(rounds) > 1
+        @test first(rounds).rejected
+        @test tuned.step_size == last(rounds).step_size < 0.4 && last(rounds).accepted
+        @test chains.state.θ isa Reactant.ConcreteRArray
+        @test count(key -> first(key) === :block, keys(target.programs)) == 2
     end
 end

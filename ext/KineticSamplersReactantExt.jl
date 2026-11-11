@@ -295,6 +295,17 @@ function KineticSamplers.start_chains(backend::AutoReactant, rngs, target, alg, 
     return program(args...)
 end
 
+function KineticSamplers.reposition_backend_chains(::AutoReactant, target, alg, chains, Θ)
+    args = (device(chains), device(Θ))
+    key = (:reposition, alg, map(signature, args)...)
+    program = compiled!(target, key) do
+        ℓ = target.ℓ
+        moved(chains, Θ) = KineticSamplers.reposition_chains(ℓ, alg, chains, Θ)
+        @compile moved(args...)
+    end
+    return program(args...)
+end
+
 function KineticSamplers.run_chains(backend::AutoReactant, rngs, target, alg, params, chains, n)
     rngs = KineticSamplers.backend_rngs(backend, rngs)
     args = (rngs, device(params), device(chains))

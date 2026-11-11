@@ -14,7 +14,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public UTurnCriterion, GeneralizedUTurn, EndpointUTurn
 @compat public StepSelection, DeterministicSelection, RandomizedSelection
 @compat public WalnutsDynamics, EuclideanDynamics, IsokineticDynamics
-@compat public IsokineticIntegrator, Leapfrog, McLachlan
+@compat public IsokineticIntegrator, Leapfrog, McLachlan, BAOAB
 @compat public MAMSRefresh, FullRefresh, LangevinRefresh
 @compat public WalnutsAdaptation, IsokineticAdaptation, PooledAdaptation
 @compat public TrajectoryRule, FixedTrajectory, AutocorrelationTrajectory
@@ -23,8 +23,8 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton
 @compat public WalnutsParameters, IsokineticParameters, LowRankInverseMass
 @compat public WalnutsState, IsokineticState, Chains
-@compat public init, init_chains, run, step, parameters, chain, warmup, refit!, replay_failure
-@compat public check_energy, energy_statistics
+@compat public init, init_chains, reposition_chains, run, step, parameters, chain, warmup, refit!, replay_failure
+@compat public check_energy, energy_statistics, BiasCheck, measure_bias, tune_step_size, RecordMoments
 @compat public metropolis_adjusted, stepping_style, OnePieceStep, LoopedStep, carried_step,
     start_step, may_advance, advancing, advance_step, finish_step, initial_carry, info_vectors,
     draws_per_step, draw_momentum, draw_direction, draw_uniform
@@ -47,6 +47,8 @@ include("adaptation.jl")
 include("host_adaptation.jl")
 include("isokinetic_adaptation.jl")
 include("curvature.jl")
+include("bias_check.jl")
+include("batch_means.jl")
 include("pooled_adaptation.jl")
 
 end

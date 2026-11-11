@@ -51,7 +51,9 @@ coefficient ``b = 0.19318``, ``A`` and ``B`` come from the product of its five s
 | 2.6 | unstable | unstable |
 
 Leapfrog widens a stiff mode and McLachlan narrows it. A bias of at most 1% needs ``x \le 0.2``
-for leapfrog and ``x \le 1.2`` for McLachlan.
+for leapfrog and ``x \le 1.2`` for McLachlan. [`mode_phase_for_bias`](@ref) inverts this factor: the largest phase at which a
+mode's variance stays within a given bias, which [`PooledAdaptation`](@ref) uses as the phase of
+its curvature cap with `max_mode_bias`.
 
 **Claim 3 (Measured).** MCLMC with its partial velocity refresh and no step halving has the
 variance factor of Claim 2. On a Gaussian with ``d = 148459`` and groups of 20 coordinates per
@@ -100,3 +102,41 @@ it is zero.
 depends on the state. On a Gaussian with ``d = 148459``, the mean energy error was
 ``-7 \times 10^{-5} \pm 0.026`` without halving and about 1.1 with halving triggered at every
 step, the same at ``d = 594000``.
+
+## Measuring the bias with coupled runs
+
+The curvature and the phase describe harmonic modes. A target can also be biased along curved
+directions, such as a hyperparameter that scales many coordinates, where no harmonic phase
+applies. [`measure_bias`](@ref) measures the bias instead of predicting it.
+
+**Claim 7 (Heuristic).** For a second-order integrator the bias of a moment at the integrator
+step ``\epsilon`` is ``c\,\epsilon^2`` to leading order, so the bias with ``n`` substeps is
+``\tfrac43`` of the difference between the moments with ``n`` and with ``2n`` substeps. Two runs
+from the same states with the same generators draw the same velocity refreshes and stay close,
+so their difference has a much smaller variance than either run's moments, and a few thousand
+steps resolve a bias that independent runs would need far longer to see.
+
+The substeps keep the time of a step, so the trajectory length and the velocity refresh do not
+change. The default tolerances of [`BiasCheck`](@ref) are the Monte Carlo errors of a mean and a
+variance at a chosen effective sample size. A few quantities, such as hyperparameters and the
+directions of a low-rank inverse mass, can be given a tighter tolerance than the many other
+coordinates (`focus`, `focus_ess`): a bias of 0.1 standard deviations is within the noise of
+100 draws but six standard errors at 4000.
+
+The check judges each estimate with a margin of standard errors that grows with the number of
+estimates in its group, so that the most extreme noise in a group rarely passes for bias. It
+rejects a step size when some estimate exceeds its tolerance by more than its margin, and
+accepts it when every estimate is within its tolerance and resolved, that is, when its margin
+is smaller than its tolerance. A slow coordinate, which moves little in the check's steps, can
+stay unresolved. [`tune_step_size`](@ref) reduces a rejected step size by the square root of
+the largest excess over a tolerance, at most by a factor of 4 per round, and runs an undecided
+round again at the same step size with coupled runs twice as long, up to `max_steps`, where it
+accepts the step size with a warning. Over long runs the coupled copies drift apart along slow
+directions, and their difference then measures how differently each copy wanders rather than
+the integrator's bias; that difference grows as the step size shrinks, so cutting the step size
+on it would not converge. On a target whose slow directions have heavy-tailed excursions, such as the neck
+of a funnel, the standard errors from blocks understate the noise, and longer rounds keep
+finding new excesses; `max_total_steps` bounds what the tuning spends, after which it warns and
+continues. The check sees only the bias at the positions
+the chains visit; it detects a bias that pushes the chains away from a region only if that shift
+shows in the moments of the visited positions.
