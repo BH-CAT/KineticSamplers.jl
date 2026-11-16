@@ -44,6 +44,8 @@ WalnutsState
 IsokineticState
 Chains
 warmup
+WarmupCheckpoint
+check_resume
 replay_failure
 ```
 

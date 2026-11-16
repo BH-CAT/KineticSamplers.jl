@@ -65,6 +65,22 @@ chunk_draws(d, n) = ScriptedDraws(
 
 traced(x) = Reactant.to_rarray(x; track_numbers = Number)
 
+# Whether `x`, or anything it holds through its fields and elements, is a Reactant array,
+# number or generator.
+function holds_device(x, seen = IdDict{Any, Nothing}())
+    x isa Union{Reactant.RArray, Reactant.RNumber, ReactantRNG} && return true
+    x isa Union{Type, Module, Symbol, AbstractString, Number} && return false
+    if ismutable(x)
+        haskey(seen, x) && return false
+        seen[x] = nothing
+    end
+    if x isa AbstractArray
+        isbitstype(eltype(x)) && return false
+        return any(i -> isassigned(x, i) && holds_device(x[i], seen), eachindex(x))
+    end
+    return any(i -> isdefined(x, i) && holds_device(getfield(x, i), seen), 1:nfields(x))
+end
+
 @testset "KineticSamplers under Reactant" begin
     targets = [
         (
@@ -983,6 +999,40 @@ traced(x) = Reactant.to_rarray(x; track_numbers = Number)
         _, again_params, again_history = warm()
         @test KineticSamplers.leaves(again_params) == KineticSamplers.leaves(params)
         @test isequal(again_history, history)
+        # A warmup resumed from a checkpoint, on a target that compiles its programs anew, is
+        # the warmup the checkpoint came from, with host generators and with ReactantRNGs.
+        positions = []
+        record(snapshot, position) = (push!(positions, position); nothing)
+        expected_rngs = [Xoshiro(k) for k in 1:K]
+        expected = KineticSamplers.warmup(expected_rngs, target, adapt, alg, Θ; checkpoint = record)
+        @test same_warmup(expected, (chains, params, history))
+        in_refit_window = findfirst(p -> p.phase === :window, positions) + 1
+        in_window = findlast(p -> p.phase === :adaptation, positions) + 3
+        for block in (in_refit_window, in_window)
+            checkpoint = stopped_checkpoint(block, [Xoshiro(k) for k in 1:K], target, adapt, alg, Θ)
+            @test checkpoint.backend_rngs isa Vector
+            @test !holds_device(checkpoint)
+            resumed_rngs = [Xoshiro(0) for _ in 1:K]
+            fresh = KineticSamplers.Target(ℓ; backend = AutoReactant())
+            resumed = KineticSamplers.warmup(resumed_rngs, fresh, adapt, alg, Θ; resume = checkpoint)
+            @test same_warmup(resumed, expected)
+            @test resumed_rngs == expected_rngs
+        end
+        device_seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 5k])) for k in 1:K]
+        device_rngs = device_seeds()
+        expected = KineticSamplers.warmup(device_rngs, target, adapt, alg, Θ)
+        checkpoint = stopped_checkpoint(in_window, device_seeds(), target, adapt, alg, Θ)
+        @test isnothing(checkpoint.backend_rngs)
+        @test !holds_device(checkpoint)
+        @test holds_device((; held = Any[1, (Reactant.to_rarray([1.0]),)]))
+        resumed_rngs = device_seeds()
+        resumed = KineticSamplers.warmup(resumed_rngs, target, adapt, alg, Θ; resume = checkpoint)
+        @test same_warmup(resumed, expected)
+        @test map(rng -> Array(rng.seed), resumed_rngs) == map(rng -> Array(rng.seed), device_rngs)
+        @test_throws "the checkpoint was made on the backend Nothing" KineticSamplers.warmup(
+            [Xoshiro(k) for k in 1:K], target, adapt, alg, Θ;
+            resume = stopped_checkpoint(3, [Xoshiro(k) for k in 1:K], ℓ, adapt, alg, Θ)
+        )
         # A compiled block records the centered moments of a run's positions.
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
         start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)

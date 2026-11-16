@@ -67,6 +67,35 @@ the chains to continue with. It is where moves specific to a problem go. `phase`
 phase so far. With Reactant the next block writes into the memory of the chains it returns, so a
 hook that keeps them must keep a copy.
 
+`checkpoint(snapshot, (; phase, block, steps))` is called after `between_blocks`, and
+`snapshot()` returns the state of the warmup at the end of that block as a
+[`KineticSamplers.WarmupCheckpoint`](@ref), on the host. Serialized, it lets another process
+continue the warmup with `warmup(...; resume = checkpoint)`, which gives the same chains,
+parameters and history as the warmup it came from:
+
+```julia
+using Serialization: serialize, deserialize
+function save_every(snapshot, position)
+    position.block % 50 == 0 || return nothing
+    # Written whole, then renamed: "warmup.jls" never holds a partly written checkpoint.
+    serialize("warmup.jls.tmp", snapshot())
+    mv("warmup.jls.tmp", "warmup.jls"; force = true)
+    return nothing
+end
+KineticSamplers.warmup(rngs, ℓ, adapt, alg, Θ; checkpoint = save_every)
+# In a new process, with generators of the same types:
+KineticSamplers.warmup(rngs, ℓ, adapt, alg, Θ; resume = deserialize("warmup.jls"))
+```
+
+The checkpoint holds the chains, the window rows and the history.
+
+From the first record to the end of the adaptation, it also holds the records of the
+inverse-mass fits: about `2 d` `mass.capacity` numbers of the `store_eltype` of `mass`. The
+warmup releases them when the adaptation ends.
+
+[`KineticSamplers.check_resume`](@ref) runs the checks of a resumed warmup without starting
+it, for a caller that restores state of its own before the warmup resumes.
+
 ## The burn-in
 
 The warmup starts with a burn-in, which stores no records. In it the step-size rule can aim at a
@@ -277,8 +306,9 @@ cap from the records costs ``2 \times 12 \times 200 = 4800`` gradients by defaul
 ``4800/K`` per chain, and the one at the chains' positions ``2 \times 12`` per chain. They are
 reported in the history and do not count toward `num_warmup`.
 
-Besides the records store, which holds at most `mass.capacity` positions and as many gradients
-(``2 d \times`` `mass.capacity` numbers), the cap gathers its at most `curvature_positions`
+Besides the records store, which holds room for `mass.capacity` positions and as many
+gradients from the first record to the end of the adaptation (``2 d \times`` `mass.capacity`
+numbers, of the `store_eltype` of `mass`), the cap gathers its at most `curvature_positions`
 positions and as many starting vectors into two ``d \times`` `curvature_positions` matrices on
 the host, and holds the Lanczos basis of `K` positions, ``d \times`` `curvature_iterations`
 ``\times K`` numbers, where the products run.

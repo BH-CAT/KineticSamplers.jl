@@ -1,6 +1,6 @@
 name = "KineticSamplers"
 uuid = "2fa3abcd-f354-4857-91b5-59f9e3d45319"
-version = "0.1.1"
+version = "0.1.2"
 authors = ["Paul Tiede <ptiede91@gmail.com> and contributors"]
 
 [deps]
@@ -32,6 +32,7 @@ Optimisers = "0.4"
 Random = "1"
 Reactant = "0.2.299"
 ReactantCore = "0.1.26"
+Serialization = "1"
 Statistics = "1"
 Test = "1"
 julia = "1.10.10"
@@ -41,8 +42,9 @@ Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
 MCMCDiagnosticTools = "be115224-59cd-429b-ad48-344e309966f0"
 OffsetArrays = "6fe1bfb0-de20-5000-8ca7-80f57d26f881"
 Reactant = "3c362404-f566-11ee-1572-e11a4b42c853"
+Serialization = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Enzyme", "MCMCDiagnosticTools", "OffsetArrays", "Reactant", "Statistics", "Test"]
+test = ["Enzyme", "MCMCDiagnosticTools", "OffsetArrays", "Reactant", "Serialization", "Statistics", "Test"]
