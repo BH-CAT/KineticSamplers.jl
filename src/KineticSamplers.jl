@@ -24,6 +24,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public WalnutsParameters, IsokineticParameters, LowRankInverseMass
 @compat public WalnutsState, IsokineticState, Chains
 @compat public init, init_chains, reposition_chains, run, step, parameters, chain, warmup, refit!, replay_failure
+@compat public WarmupCheckpoint, check_resume
 @compat public check_energy, energy_statistics, BiasCheck, measure_bias, tune_step_size, RecordMoments
 @compat public metropolis_adjusted, stepping_style, OnePieceStep, LoopedStep, carried_step,
     start_step, may_advance, advancing, advance_step, finish_step, initial_carry, info_vectors,

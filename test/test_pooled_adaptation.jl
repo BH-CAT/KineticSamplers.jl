@@ -3,6 +3,7 @@ using ADTypes: AutoForwardDiff, AutoReactant
 using LinearAlgebra: eigmax
 using Statistics: quantile
 using OffsetArrays: OffsetArray
+using Random: MersenneTwister
 
 struct AdjustedTestSampler <: KineticSamplers.AbstractKineticSampler end
 struct UnadjustedTestSampler <: KineticSamplers.AbstractKineticSampler end
@@ -35,15 +36,72 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             records, stride = expected[r]
             store.records == records && store.stride == stride &&
                 all(
-                store.positions[i] == [fill(records[i], 1, K); reshape(1:K, 1, K)]
+                KineticSamplers.held_positions(store, i) ==
+                    [fill(records[i], 1, K); reshape(1:K, 1, K)] ==
+                    -KineticSamplers.held_grads(store, i)
                     for i in eachindex(records)
             )
         end
         @test all(agree)
+        # The store holds one slot per record it can hold, and its records fill distinct slots.
+        @test size(store.positions) == (2, KineticSamplers.store_capacity(ha, K) * K)
+        @test allunique(store.slots)
+        # The slots of dropped records are zero, and a fit pads its columns with a selected one.
+        free = setdiff(1:KineticSamplers.store_capacity(ha, K), store.slots)
+        @test !isempty(free)
+        for slot in free
+            columns = KineticSamplers.record_columns(slot, K)
+            @test iszero(store.positions[:, columns]) && iszero(store.grads[:, columns])
+        end
+        columns, n_selected = KineticSamplers.fit_columns(store, ha)
+        @test length(columns) == KineticSamplers.estimate_columns(ha) > n_selected
+        @test issubset(columns[(n_selected + 1):end], columns[1:n_selected])
         selected =
             KineticSamplers.fit_selection(length(store.records), KineticSamplers.fit_records(ha, K))
-        chains_fit = reduce(hcat, store.positions[selected])[2, :]
+        chains_fit = reduce(hcat, (KineticSamplers.held_positions(store, i) for i in selected))[2, :]
         @test all(k -> count(==(k), chains_fit) == length(selected), 1:K)
+        @test_throws "a record of 3 chains for a store of $K" KineticSamplers.observe!(
+            store, ha, zeros(2, 3), zeros(2, 3)
+        )
+    end
+
+    @testset "Float32 records give a Float64 fit close to that of Float64 records" begin
+        d32, K32 = 6, 4
+        ha = scheduled_history(1000; max_rank = 4, max_wide = 2, min_draws = 12, max_fit_draws = 48)
+        narrow = scheduled_history(
+            1000; max_rank = 4, max_wide = 2, min_draws = 12, max_fit_draws = 48,
+            store_eltype = Float32
+        )
+        @test KineticSamplers.store_eltype(narrow, Float64) === Float32
+        @test KineticSamplers.store_eltype(ha, Float64) === Float64
+        # A Gaussian whose covariance has eigenvalues far from the cutoffs of the fit.
+        Q = Matrix(qr(randn(Xoshiro(6), d32, d32)).Q)
+        λ = [0.01, 0.01, 1, 1, 100, 100]
+        draws = [Q * (sqrt.(λ) .* randn(Xoshiro(r), d32, K32)) for r in 1:40]
+        precision = Q * Diagonal(1 ./ λ) * Q'
+        θ = zeros(d32)
+        fits = map((ha, narrow)) do mass
+            store = KineticSamplers.PooledMassStore(zeros(d32, K32), KineticSamplers.store_eltype(mass, Float64))
+            for X in draws
+                KineticSamplers.observe!(store, mass, X, -precision * X)
+            end
+            previous = KineticSamplers.initial_low_rank(mass, ones(d32), θ)
+            stiff = KineticSamplers.initial_stiff_summary(mass.stiff, previous)
+            first(KineticSamplers.fit_pooled(store, mass, previous, 500, stiff)), store
+        end
+        (wide_fit, wide_store), (narrow_fit, narrow_store) = fits
+        @test eltype(narrow_store.positions) === Float32
+        @test eltype(narrow_fit.stds) === eltype(narrow_fit.vals) === Float64
+        @test narrow_fit.stds ≈ wide_fit.stds rtol = 1.0e-5
+        @test narrow_fit.vals ≈ wide_fit.vals rtol = 1.0e-3
+        @test count(!isone, wide_fit.vals) > 0
+        @test eltype(KineticSamplers.record_positions(narrow_store, 10)) === Float64
+        @test_throws "store_eltype must be nothing or a floating-point type, got Int64" KineticSamplers.HistoryMassAdaptation(;
+            store_eltype = Int
+        )
+        @test_throws "store_eltype = Float32 sets the element type of the records of a PooledAdaptation" KineticSamplers.fresh_mass(
+            narrow, θ, ones(d32)
+        )
     end
 
     d, K = 8, 4
@@ -306,7 +364,8 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test isempty(pstate.store.records)
         KineticSamplers.observe_block!(pstate, adapt, chains.state.θ .+ 1, chains, trace)
         @test pstate.history.record == [false, true]
-        @test only(pstate.store.positions) == chains.state.θ
+        @test length(pstate.store.records) == 1
+        @test KineticSamplers.held_positions(pstate.store, 1) == chains.state.θ
 
         # With every chain stuck, the step size shrinks by `stuck_shrink`, no chain restarts,
         # and the burn-in goes on past its limit.
@@ -1305,12 +1364,12 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
 
     @testset "init names a sampler method the window or curvature cap needs" begin
         adapt = KineticSamplers.PooledAdaptation(1000)
-        Θ = zeros(3, 4)
+        start = zeros(3, 4)
         @test_throws "the window needs a method of KineticSamplers.window_parameters for WindowedTestSampler" KineticSamplers.init(
-            adapt, WindowedTestSampler(), Θ
+            adapt, WindowedTestSampler(), start
         )
         @test_throws "the curvature cap needs a method of KineticSamplers.default_mode_phase for CappedTestSampler" KineticSamplers.init(
-            adapt, CappedTestSampler(), Θ
+            adapt, CappedTestSampler(), start
         )
         for given in (
                 KineticSamplers.PooledAdaptation(1000; curvature_cap = false),
@@ -1319,7 +1378,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             @test isnothing(KineticSamplers.check_sampler_methods(given, CappedTestSampler()))
         end
         @test_throws "burn_in_accept sets the burn-in acceptance target of MAMS and WALNUTS; MCLMC uses burn_in_factor" KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(1000; burn_in_accept = 0.6), MCLMC(), Θ
+            KineticSamplers.PooledAdaptation(1000; burn_in_accept = 0.6), MCLMC(), start
         )
     end
 
@@ -1403,6 +1462,132 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
                 100; mass = KineticSamplers.HistoryMassAdaptation(; max_fit_draws = 12)
             ),
             MCLMC(), zeros(3, 13)
+        )
+    end
+
+    @testset "a warmup resumes from a checkpoint in every phase: $name" for (name, alg, adapt) in [
+            (
+                "MCLMC, batch means", MCLMC(),
+                KineticSamplers.PooledAdaptation(
+                    4000; block = 10, refit_window = 60, window = 200, window_iterations = 2,
+                    final = 100
+                ),
+            ),
+            (
+                "MCLMC, traced rows", MCLMC(),
+                KineticSamplers.PooledAdaptation(
+                    4000; block = 10, refit_window = 60, window = 200, window_iterations = 2,
+                    final = 100, window_coordinates = 3
+                ),
+            ),
+            ("MAMS", MAMS(), KineticSamplers.PooledAdaptation(1000)),
+        ]
+        expected_rngs = rngs()
+        expected = KineticSamplers.warmup(expected_rngs, ℓ, adapt, alg, Θ)
+        # Building a checkpoint after every block leaves the warmup as it is.
+        positions = []
+        flags = []
+        function record(snapshot, position)
+            checkpoint = snapshot()
+            @test checkpoint.position == position
+            push!(positions, position)
+            pstate = checkpoint.progress.pstate
+            refit = position.phase === :adaptation && last(pstate.history.refit)
+            push!(flags, (; pstate.burn_in, refit))
+            return nothing
+        end
+        @test same_warmup(KineticSamplers.warmup(rngs(), ℓ, adapt, alg, Θ; checkpoint = record), expected)
+        @test [p.block for p in positions] == eachindex(positions)
+        last_adaptation = findlast(p -> p.phase === :adaptation, positions)
+        refit_window = findfirst(p -> p.phase === :window, positions)
+        window = findnext(p -> p.phase === :window, positions, last_adaptation)
+        final = findfirst(p -> p.phase === :final, positions)
+        stops = [
+            ("adaptation", findfirst(p -> p.phase === :adaptation && p.steps >= 0.3 * adapt.num_warmup, positions)),
+            ("last adaptation block", last_adaptation),
+            ("window", window + 1),
+            ("last window block", final - 1),
+            ("final phase", final + 1),
+            ("last block", lastindex(positions)),
+        ]
+        burn_in = findfirst(i -> i > 1 && flags[i].burn_in, eachindex(flags))
+        @test !isnothing(burn_in)
+        push!(stops, ("burn-in", burn_in), ("last refit", findlast(f -> f.refit, flags)))
+        # The last block of the first window after the adaptation, before the next window.
+        boundary = findfirst(
+            b -> b > last_adaptation && positions[b].phase === positions[b + 1].phase === :window &&
+                positions[b + 1].steps < positions[b].steps,
+            firstindex(positions):(lastindex(positions) - 1)
+        )
+        if adapt.window_iterations > 1
+            @test !isnothing(boundary)
+            push!(stops, ("window boundary", boundary))
+        end
+        if alg isa MCLMC
+            push!(
+                stops, ("refit window", refit_window + 1),
+                ("last refit-window block", findnext(p -> p.phase === :adaptation, positions, refit_window) - 1),
+            )
+            @test flags[refit_window - 1].refit
+        end
+        @testset "stopped after a block: $stage" for (stage, block) in stops
+            checkpoint = stopped_checkpoint(block, rngs(), ℓ, adapt, alg, Θ)
+            @test checkpoint.position == positions[block]
+            # The records are released when the adaptation ends.
+            store = checkpoint.progress.pstate.store
+            if checkpoint.progress.phase === :adaptation
+                @test isempty(store.records) == flags[block].burn_in
+            else
+                @test isempty(store.records) && isempty(store.slots)
+                @test size(store.positions, 2) == size(store.grads, 2) == 0
+            end
+            resumed_rngs = [Xoshiro(1) for _ in 1:K]
+            resumed = KineticSamplers.warmup(resumed_rngs, ℓ, adapt, alg, Θ; resume = checkpoint)
+            @test same_warmup(resumed, expected)
+            @test resumed_rngs == expected_rngs
+        end
+        @testset "a resumed warmup checkpoints and resumes again" begin
+            early = stopped_checkpoint(burn_in, rngs(), ℓ, adapt, alg, Θ)
+            later = stopped_checkpoint(window + 1, [Xoshiro(1) for _ in 1:K], ℓ, adapt, alg, Θ; resume = early)
+            @test later.position == positions[window + 1]
+            resumed_rngs = [Xoshiro(2) for _ in 1:K]
+            resumed = KineticSamplers.warmup(resumed_rngs, ℓ, adapt, alg, Θ; resume = later)
+            @test same_warmup(resumed, expected)
+            @test resumed_rngs == expected_rngs
+        end
+    end
+
+    @testset "a checkpoint resumes only the warmup it came from" begin
+        alg = MCLMC()
+        adapt = KineticSamplers.PooledAdaptation(2000; block = 10, refits = (0.1, 0.3))
+        checkpoint() = stopped_checkpoint(30, rngs(), ℓ, adapt, alg, Θ)
+        @test_throws "the checkpoint was made with other adaptation settings: num_warmup, " KineticSamplers.warmup(
+            rngs(), ℓ, KineticSamplers.PooledAdaptation(3000; block = 10, refits = (0.1, 0.3)), alg, Θ;
+            resume = checkpoint()
+        )
+        @test_throws "the checkpoint was made with the sampler" KineticSamplers.warmup(
+            rngs(), ℓ, adapt, MCLMC(; integrator = KineticSamplers.Leapfrog()), Θ;
+            resume = checkpoint()
+        )
+        @test_throws "the checkpoint is of $K chains in $d dimensions, but Θ is 2 chains in $d" KineticSamplers.warmup(
+            rngs()[1:2], ℓ, adapt, alg, Θ[:, 1:2]; resume = checkpoint()
+        )
+        @test_throws "the checkpoint holds $K generators, not 2" KineticSamplers.warmup(
+            rngs()[1:2], ℓ, adapt, alg, Θ; resume = checkpoint()
+        )
+        # The generators are checked before any is set to its saved state.
+        mixed = [k == K ? MersenneTwister(k) : Xoshiro(k) for k in 1:K]
+        unchanged = copy.(mixed)
+        @test_throws "a generator of type MersenneTwister cannot take the saved state of a Xoshiro" KineticSamplers.warmup(
+            mixed, ℓ, adapt, alg, Θ; resume = checkpoint()
+        )
+        @test mixed == unchanged
+        @test isnothing(KineticSamplers.check_resume(checkpoint(), ℓ, adapt, alg, Θ, rngs()))
+        @test_throws "the checkpoint was made with the sampler" KineticSamplers.check_resume(
+            checkpoint(), ℓ, adapt, MCLMC(; integrator = KineticSamplers.Leapfrog()), Θ, rngs()
+        )
+        @test_throws "resume must be a KineticSamplers.WarmupCheckpoint, got a Int64" KineticSamplers.warmup(
+            rngs(), ℓ, adapt, alg, Θ; resume = 1
         )
     end
 end

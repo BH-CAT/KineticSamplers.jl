@@ -325,6 +325,11 @@ rebuild(t::NamedTuple{K}, leaves) where {K} = NamedTuple{K}(map(f -> rebuild(f, 
 # Rebuild the structure `template` from `new_leaves`, in the order of `leaves(template)`.
 rebuild_from(template, new_leaves) = rebuild(skeleton(template), Iterators.Stateful(new_leaves))
 
+# `x` with host copies of its array leaves and its number leaves as host numbers.
+to_host(x) = isempty(leaves(x)) ? x : rebuild_from(x, map(host_leaf, leaves(x)))
+host_leaf(x::AbstractArray) = Array(x)
+host_leaf(x::Number) = x
+
 # The values of `xs`, one per chain, stacked leaf by leaf along a new trailing dimension.
 stack_chains(xs) =
     rebuild_from(first(xs), map(stack, zip(map(leaves, xs)...)))

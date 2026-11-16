@@ -283,6 +283,39 @@ end
 
 device_rng(rng::AbstractRNG) = ReactantRNG(Reactant.to_rarray(rand(rng, UInt64, 2)))
 
+KineticSamplers.saved_generator(rng::ReactantRNG) =
+    KineticSamplers.SavedDeviceRNG(Array(rng.seed), rng.algorithm)
+
+function KineticSamplers.check_generator(
+        rng::ReactantRNG, saved::KineticSamplers.SavedDeviceRNG
+    )
+    rng.algorithm == saved.algorithm || throw(
+        ArgumentError(
+            "a ReactantRNG of algorithm $(rng.algorithm) cannot take the saved state of " *
+                "one of $(saved.algorithm)"
+        )
+    )
+    length(rng.seed) == length(saved.seed) || throw(
+        DimensionMismatch(
+            "a ReactantRNG with a seed of $(length(rng.seed)) numbers cannot take a saved " *
+                "seed of $(length(saved.seed))"
+        )
+    )
+    return nothing
+end
+
+function KineticSamplers.restore_generator!(
+        rng::ReactantRNG, saved::KineticSamplers.SavedDeviceRNG
+    )
+    copyto!(rng.seed, saved.seed)
+    return rng
+end
+
+KineticSamplers.restored_generator(saved::KineticSamplers.SavedDeviceRNG) =
+    ReactantRNG(Reactant.to_rarray(saved.seed), saved.algorithm)
+
+KineticSamplers.host_leaf(x::Reactant.ConcreteRNumber) = Reactant.to_number(x)
+
 function KineticSamplers.start_chains(backend::AutoReactant, rngs, target, alg, Θ)
     rngs = KineticSamplers.backend_rngs(backend, rngs)
     args = (rngs, device(Θ))
