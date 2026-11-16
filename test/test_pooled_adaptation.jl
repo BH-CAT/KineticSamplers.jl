@@ -35,15 +35,72 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             records, stride = expected[r]
             store.records == records && store.stride == stride &&
                 all(
-                store.positions[i] == [fill(records[i], 1, K); reshape(1:K, 1, K)]
+                KineticSamplers.held_positions(store, i) ==
+                    [fill(records[i], 1, K); reshape(1:K, 1, K)] ==
+                    -KineticSamplers.held_grads(store, i)
                     for i in eachindex(records)
             )
         end
         @test all(agree)
+        # The store holds one slot per record it can hold, and its records fill distinct slots.
+        @test size(store.positions) == (2, KineticSamplers.store_capacity(ha, K) * K)
+        @test allunique(store.slots)
+        # The slots of dropped records are zero, and a fit pads its columns with a selected one.
+        free = setdiff(1:KineticSamplers.store_capacity(ha, K), store.slots)
+        @test !isempty(free)
+        for slot in free
+            columns = KineticSamplers.record_columns(slot, K)
+            @test iszero(store.positions[:, columns]) && iszero(store.grads[:, columns])
+        end
+        columns, n_selected = KineticSamplers.fit_columns(store, ha)
+        @test length(columns) == KineticSamplers.estimate_columns(ha) > n_selected
+        @test issubset(columns[(n_selected + 1):end], columns[1:n_selected])
         selected =
             KineticSamplers.fit_selection(length(store.records), KineticSamplers.fit_records(ha, K))
-        chains_fit = reduce(hcat, store.positions[selected])[2, :]
+        chains_fit = reduce(hcat, (KineticSamplers.held_positions(store, i) for i in selected))[2, :]
         @test all(k -> count(==(k), chains_fit) == length(selected), 1:K)
+        @test_throws "a record of 3 chains for a store of $K" KineticSamplers.observe!(
+            store, ha, zeros(2, 3), zeros(2, 3)
+        )
+    end
+
+    @testset "Float32 records give a Float64 fit close to that of Float64 records" begin
+        d32, K32 = 6, 4
+        ha = scheduled_history(1000; max_rank = 4, max_wide = 2, min_draws = 12, max_fit_draws = 48)
+        narrow = scheduled_history(
+            1000; max_rank = 4, max_wide = 2, min_draws = 12, max_fit_draws = 48,
+            store_eltype = Float32
+        )
+        @test KineticSamplers.store_eltype(narrow, Float64) === Float32
+        @test KineticSamplers.store_eltype(ha, Float64) === Float64
+        # A Gaussian whose covariance has eigenvalues far from the cutoffs of the fit.
+        Q = Matrix(qr(randn(Xoshiro(6), d32, d32)).Q)
+        λ = [0.01, 0.01, 1, 1, 100, 100]
+        draws = [Q * (sqrt.(λ) .* randn(Xoshiro(r), d32, K32)) for r in 1:40]
+        precision = Q * Diagonal(1 ./ λ) * Q'
+        θ = zeros(d32)
+        fits = map((ha, narrow)) do mass
+            store = KineticSamplers.PooledMassStore(zeros(d32, K32), KineticSamplers.store_eltype(mass, Float64))
+            for X in draws
+                KineticSamplers.observe!(store, mass, X, -precision * X)
+            end
+            previous = KineticSamplers.initial_low_rank(mass, ones(d32), θ)
+            stiff = KineticSamplers.initial_stiff_summary(mass.stiff, previous)
+            first(KineticSamplers.fit_pooled(store, mass, previous, 500, stiff)), store
+        end
+        (wide_fit, wide_store), (narrow_fit, narrow_store) = fits
+        @test eltype(narrow_store.positions) === Float32
+        @test eltype(narrow_fit.stds) === eltype(narrow_fit.vals) === Float64
+        @test narrow_fit.stds ≈ wide_fit.stds rtol = 1.0e-5
+        @test narrow_fit.vals ≈ wide_fit.vals rtol = 1.0e-3
+        @test count(!isone, wide_fit.vals) > 0
+        @test eltype(KineticSamplers.record_positions(narrow_store, 10)) === Float64
+        @test_throws "store_eltype must be nothing or a floating-point type, got Int64" KineticSamplers.HistoryMassAdaptation(;
+            store_eltype = Int
+        )
+        @test_throws "store_eltype = Float32 sets the element type of the records of a PooledAdaptation" KineticSamplers.fresh_mass(
+            narrow, θ, ones(d32)
+        )
     end
 
     d, K = 8, 4
@@ -306,7 +363,8 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test isempty(pstate.store.records)
         KineticSamplers.observe_block!(pstate, adapt, chains.state.θ .+ 1, chains, trace)
         @test pstate.history.record == [false, true]
-        @test only(pstate.store.positions) == chains.state.θ
+        @test length(pstate.store.records) == 1
+        @test KineticSamplers.held_positions(pstate.store, 1) == chains.state.θ
 
         # With every chain stuck, the step size shrinks by `stuck_shrink`, no chain restarts,
         # and the burn-in goes on past its limit.

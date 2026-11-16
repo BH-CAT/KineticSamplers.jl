@@ -633,35 +633,65 @@ function median_of(x)
 end
 
 """
-    PooledMassStore
+    PooledMassStore{T, M}
 
-The records of a [`PooledAdaptation`](@ref) on the host: for each stored record, its number
-and the chains' positions and gradients (`d × K` matrices), oldest first, the number of
-records so far, and the stride (see [`HistoryMassAdaptation`](@ref)).
+The records of a [`PooledAdaptation`](@ref) on the host: the chains' positions and gradients
+of each stored record in `K` columns of the matrices `positions` and `grads`, the slot of
+each stored record (its columns are `record_columns(slot, K)`), and its number, oldest first,
+the number of records so far, the stride (see [`HistoryMassAdaptation`](@ref)) and `K`. The
+matrices hold the records in the element type of the store (see `store_eltype`) and are
+allocated, with one slot per record the store can hold, when the first record is stored.
+`T` is the element type of the positions, in which the records are read back, and `M` the
+type of the matrices. The columns of the slots that hold no record are zero.
 """
-mutable struct PooledMassStore{M}
-    positions::Vector{M}
-    grads::Vector{M}
+mutable struct PooledMassStore{T, M}
+    positions::M
+    grads::M
+    slots::Vector{Int}
     records::Vector{Int}
     nrecords::Int
     stride::Int
+    const chains::Int
 end
 
-PooledMassStore(Θ::AbstractMatrix) =
-    PooledMassStore(Matrix{eltype(Θ)}[], Matrix{eltype(Θ)}[], Int[], 0, 1)
+PooledMassStore(Θ::AbstractMatrix, ::Type{E} = eltype(Θ)) where {E} =
+    PooledMassStore{eltype(Θ), Matrix{E}}(
+    Matrix{E}(undef, size(Θ, 1), 0), Matrix{E}(undef, size(Θ, 1), 0), Int[], Int[], 0, 1,
+    size(Θ, 2)
+)
 
 store_capacity(ha::HistoryMassAdaptation, K) = ha.capacity ÷ K
 fit_records(ha::HistoryMassAdaptation, K) = ha.max_fit_draws ÷ K
+
+# The columns of the slot `slot` of a store of `K` chains.
+record_columns(slot, K) = ((slot - 1) * K + 1):(slot * K)
+
+# The columns of the stored records `held` (indices into `store.records`), in their order.
+held_columns(store::PooledMassStore, held) =
+    reduce(vcat, (record_columns(store.slots[i], store.chains) for i in held); init = Int[])
+
+"""
+    held_positions(store::PooledMassStore, i)
+    held_grads(store::PooledMassStore, i)
+
+Views of the positions and gradients (`d × K`) of the `i`-th stored record of `store`.
+"""
+held_positions(store::PooledMassStore, i) = view(store.positions, :, held_columns(store, (i,)))
+held_grads(store::PooledMassStore, i) = view(store.grads, :, held_columns(store, (i,)))
 
 """
     observe!(store::PooledMassStore, ha::HistoryMassAdaptation, Θ, G)
 
 Counts the chains' positions `Θ` and gradients `G` as one record of `store`, stored if the
 stride selects it, after dropping the records a fit can no longer use and, if the store is
-full, every other one (see [`HistoryMassAdaptation`](@ref)).
+full, every other one (see [`HistoryMassAdaptation`](@ref)). A stored record is copied into
+a free slot of the store.
 """
 function observe!(store::PooledMassStore, ha::HistoryMassAdaptation, Θ, G)
     K = size(Θ, 2)
+    K == store.chains || throw(
+        DimensionMismatch("a record of $K chains for a store of $(store.chains)")
+    )
     store.nrecords += 1
     storing = rem(store.nrecords, store.stride) == 0
     held = length(store.records)
@@ -674,12 +704,28 @@ function observe!(store::PooledMassStore, ha::HistoryMassAdaptation, Θ, G)
         keep[kept[isodd.(newer)]] .= false
         store.stride *= 2
     end
-    store.positions = store.positions[keep]
-    store.grads = store.grads[keep]
+    for slot in store.slots[.!keep]
+        columns = record_columns(slot, K)
+        store.positions[:, columns] .= 0
+        store.grads[:, columns] .= 0
+    end
+    store.slots = store.slots[keep]
     store.records = store.records[keep]
     if storing
-        push!(store.positions, Matrix(Θ))
-        push!(store.grads, Matrix(G))
+        slots = store_capacity(ha, K)
+        if size(store.positions, 2) == 0
+            # Zeroed, as are the slots of dropped records: the fits select columns by
+            # products with 0/1 weights (see `stiff_draws`), so every slot must hold finite
+            # values.
+            store.positions = fill!(similar(store.positions, (size(Θ, 1), slots * K)), 0)
+            store.grads = fill!(similar(store.grads, (size(Θ, 1), slots * K)), 0)
+        end
+        slot = findfirst(∉(store.slots), 1:slots)
+        isnothing(slot) && error("the store of $slots records has no free slot")
+        columns = record_columns(slot, K)
+        store.positions[:, columns] .= Θ
+        store.grads[:, columns] .= G
+        push!(store.slots, slot)
         push!(store.records, store.nrecords)
     end
     return store
@@ -714,14 +760,35 @@ function fit_pooled(
     )
     held = length(store.records)
     held == 0 && return nothing
-    K = size(first(store.positions), 2)
-    held * K >= ha.min_draws || return nothing
-    selected = fit_selection(held, min(fit_records(ha, K), held))
-    draws = reduce(hcat, store.positions[selected])
-    grads = reduce(hcat, store.grads[selected])
-    n = size(draws, 2)
-    columns = [1:n; fill(1, estimate_columns(ha) - n)]
-    return fit_low_rank(ha, draws, grads, columns, n, previous, steps, previous_stiff; stiff)
+    held * store.chains >= ha.min_draws || return nothing
+    columns, n = fit_columns(store, ha)
+    return fit_low_rank(
+        ha, store.positions, store.grads, columns, n, previous, steps, previous_stiff; stiff,
+        value_type = position_eltype(store)
+    )
+end
+
+position_eltype(::PooledMassStore{T}) where {T} = T
+
+# The columns of `store` a fit uses, `estimate_columns(ha)` of them, and the number `n` of
+# selected records' columns among them, which come first; the rest repeat the first selected
+# column and have weight 0 in the fit.
+function fit_columns(store::PooledMassStore, ha::HistoryMassAdaptation)
+    held = length(store.records)
+    selected = fit_selection(held, min(fit_records(ha, store.chains), held))
+    columns = held_columns(store, selected)
+    n = length(columns)
+    return [columns; fill(first(columns), estimate_columns(ha) - n)], n
+end
+
+# `store` without its records, whose memory it gives up; the count of records and the stride
+# stay.
+function release_records!(store::PooledMassStore)
+    store.positions = similar(store.positions, (size(store.positions, 1), 0))
+    store.grads = similar(store.grads, (size(store.grads, 1), 0))
+    empty!(store.slots)
+    empty!(store.records)
+    return store
 end
 
 """
@@ -817,7 +884,8 @@ function init(
     T = typeof(h)
     return PooledState(
         alg, block_adapter(rule, h), low_rank,
-        initial_stiff_summary(adapt.mass.stiff, low_rank), PooledMassStore(Θ), zeros(Int, K),
+        initial_stiff_summary(adapt.mass.stiff, low_rank),
+        PooledMassStore(Θ, store_eltype(adapt.mass, eltype(Θ))), zeros(Int, K),
         sqrt(T(d)), true, 0, 0, T(something(adapt.record_length, sqrt(T(d)))), zero(T),
         first_record_steps(adapt, K), 0, firstindex(adapt.refits), nothing, true, T[], nothing,
         Tuple{Int, T}[], Any[],
@@ -1126,11 +1194,12 @@ end
     record_positions(store::PooledMassStore, n)
 
 At most `n` positions evenly spaced among the chains' positions of the records of `store`,
-oldest first, as the columns of a matrix.
+oldest first, as the columns of a matrix in the element type of the positions.
 """
 function record_positions(store::PooledMassStore, n)
-    X = reduce(hcat, store.positions)
-    return X[:, fit_selection(size(X, 2), min(n, size(X, 2)))]
+    columns = held_columns(store, eachindex(store.records))
+    picked = columns[fit_selection(length(columns), min(n, length(columns)))]
+    return position_eltype(store).(view(store.positions, :, picked))
 end
 
 """

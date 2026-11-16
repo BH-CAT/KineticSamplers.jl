@@ -4,7 +4,7 @@
                           max_fit_draws=192, capacity=2 ⌈max_fit_draws / 0.75⌉,
                           first_fit=100, early_every=10, early_fraction=0.3,
                           late_every=80, final_fraction=0.15, skip_unmoved=true,
-                          stiff=nothing, vecs_eltype=nothing)
+                          stiff=nothing, vecs_eltype=nothing, store_eltype=nothing)
 
 Adaptation of a [`LowRankInverseMass`](@ref) over the `num_warmup` iterations that the adaptation
 holding it gives it (as for [`LowRankMassAdaptation`](@ref)) by the estimate of
@@ -31,8 +31,16 @@ than from windows, following the draw selection and `:nutpie` schedule of Comrad
 
 The draws and gradients live in fixed-size buffers of `capacity` columns, `2 d capacity`
 numbers for `d` coordinates, so the estimate traces.
+
+A [`PooledAdaptation`](@ref) keeps its records on the host with element type `store_eltype`,
+by default that of the positions; `store_eltype = Float32` halves the memory of the records
+for `Float64` positions. The fits convert the records to at least `Float64` and return the
+inverse mass in the element type of the positions, but `Float32` records keep about 7
+significant digits of each coordinate and gradient: a coordinate whose spread over the records
+is below about `1e-6` times its mean loses its variance to rounding. Only a `PooledAdaptation`
+takes `store_eltype`; the buffers of a sampler's own adaptation hold the positions' type.
 """
-struct HistoryMassAdaptation{T, S, E}
+struct HistoryMassAdaptation{T, S, E, D}
     num_warmup::Int
     gamma::T
     eigval_cutoff::T
@@ -59,7 +67,7 @@ function HistoryMassAdaptation(;
         max_wide = nothing, record_every = 2, discard = 0.5, min_draws = 12,
         max_fit_draws = 192, capacity = 2 * ceil(Int, max_fit_draws / 0.75), first_fit = 100,
         early_every = 10, early_fraction = 0.3, late_every = 80, final_fraction = 0.15,
-        skip_unmoved = true, stiff = nothing, vecs_eltype = nothing
+        skip_unmoved = true, stiff = nothing, vecs_eltype = nothing, store_eltype = nothing
     )
     gamma > 0 || throw(ArgumentError("gamma must be positive, got $gamma"))
     eigval_cutoff > 1 ||
@@ -88,8 +96,9 @@ function HistoryMassAdaptation(;
     )
     check_stiff(stiff)
     E = column_eltype_parameter(vecs_eltype)
+    D = column_eltype_parameter(store_eltype, :store_eltype)
     T = float(promote_type(typeof(gamma), typeof(eigval_cutoff), typeof(discard)))
-    return HistoryMassAdaptation{T, typeof(stiff), E}(
+    return HistoryMassAdaptation{T, typeof(stiff), E, D}(
         0, gamma, eigval_cutoff, early_fraction, final_fraction, unbounded(max_rank),
         unbounded(max_wide), record_every, discard, min_draws, max_fit_draws, capacity,
         first_fit, early_every, 0, late_every, 0, skip_unmoved, stiff
@@ -109,6 +118,18 @@ end
 estimate_columns(ha::HistoryMassAdaptation) = ha.max_fit_draws
 
 vecs_eltype(::HistoryMassAdaptation{T, S, E}, default) where {T, S, E} = column_eltype(E, default)
+
+# The element type of the records of a `PooledAdaptation`, or `default`.
+store_eltype(::HistoryMassAdaptation{T, S, E, D}, default) where {T, S, E, D} =
+    column_eltype(D, default)
+
+check_store_eltype(ha::HistoryMassAdaptation{T, S, E, D}) where {T, S, E, D} =
+    D === Nothing || throw(
+    ArgumentError(
+        "store_eltype = $D sets the element type of the records of a PooledAdaptation; " *
+            "a sampler's own history adaptation stores the positions' element type"
+    )
+)
 
 """
     fit_due(ha::HistoryMassAdaptation, done)
@@ -154,6 +175,7 @@ end
 function fresh_mass(ha::HistoryMassAdaptation, θ, inverse_mass)
     Base.require_one_based_indexing(θ)
     check_scheduled(ha)
+    check_store_eltype(ha)
     check_stiff_products(ha.stiff)
     d, capacity = length(θ), ha.capacity
     draws = fill!(similar(θ, (d, capacity)), 0)

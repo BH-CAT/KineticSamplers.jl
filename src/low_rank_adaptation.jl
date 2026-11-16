@@ -115,12 +115,11 @@ unbounded(x) = something(x, typemax(Int))
 check_max_wide(max_wide) = isnothing(max_wide) || max_wide >= 0 ||
     throw(ArgumentError("max_wide must be nonnegative or nothing, got $max_wide"))
 
-function column_eltype_parameter(vecs_eltype)
-    isnothing(vecs_eltype) && return Nothing
-    vecs_eltype isa Type{<:AbstractFloat} || throw(
-        ArgumentError("vecs_eltype must be nothing or a floating-point type, got $vecs_eltype")
-    )
-    return vecs_eltype
+function column_eltype_parameter(E, name = :vecs_eltype)
+    isnothing(E) && return Nothing
+    E isa Type{<:AbstractFloat} ||
+        throw(ArgumentError("$name must be nothing or a floating-point type, got $E"))
+    return E
 end
 
 # The element type of the stored columns of a low-rank mass adaptation, or `default`.
@@ -331,7 +330,8 @@ const FIT_BLOCK_ROWS = 8192
 
 """
     fit_low_rank(la, draws, grads, columns, count, previous, draw,
-                 previous_stiff=initial_stiff_summary(la.stiff, previous); stiff=la.stiff)
+                 previous_stiff=initial_stiff_summary(la.stiff, previous); stiff=la.stiff,
+                 value_type=eltype(draws))
 
 The [`LowRankInverseMass`](@ref) estimated by the adaptation `la` at warmup draw `draw` from
 the columns `columns[1:count]` of `draws` and `grads`, in the order they were drawn, and the
@@ -339,17 +339,21 @@ summary of its `stiff` directions (see `stiff_correction`, and `previous_stiff` 
 `stiff.from`); or `previous` and `previous_stiff` if
 the estimate is not finite, as when a coordinate of the draws does not vary.
 Outside the full space (`full_space(la, d)`), `columns` has `estimate_columns(la)` entries,
-and the draws are standardized and reduced `FIT_BLOCK_ROWS` rows at a time.
+and the draws are standardized and reduced `FIT_BLOCK_ROWS` rows at a time. `draws` and
+`grads` may hold more columns than `columns` selects. The scales and eigenvalues have element
+type `value_type`, which is also the element type the Hessian-vector products of the stiff
+directions see.
 """
 function fit_low_rank(
         la, draws, grads, columns, count, previous, draw,
-        previous_stiff = initial_stiff_summary(la.stiff, previous); stiff = la.stiff
+        previous_stiff = initial_stiff_summary(la.stiff, previous); stiff = la.stiff,
+        value_type = eltype(draws)
     )
     # The identity in XXᵀ/γ + I is about γ / ‖X‖² of XXᵀ, below Float32 resolution, so the
-    # estimate is computed in at least Float64 and returned in the element type of `draws`,
-    # with columns in that of `previous.vecs`.
-    S = eltype(draws)
-    T = promote_type(S, Float64)
+    # estimate is computed in at least Float64 and returned in `value_type`, with columns in
+    # the element type of `previous.vecs`.
+    S = value_type
+    T = promote_type(S, eltype(draws), Float64)
     k = length(columns)
     weights = ifelse.(Base.OneTo(k) .<= count, one(T), zero(T))
     n = T(count)
