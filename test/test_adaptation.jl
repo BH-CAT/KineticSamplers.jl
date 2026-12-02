@@ -116,9 +116,15 @@
             LogDensityProblems.logdensity(target, θ)
         end
         @test !any(trace.leaf_failed[66:75])
-        @test_throws "KineticSamplers.run must cover the opening" KineticSamplers.run(
-            Xoshiro(5), target, with_opening, alg, ostate, 74
-        )
+        # A run shorter than the opening stays in it, as the same steps do.
+        short, short_trace = KineticSamplers.run(Xoshiro(5), target, with_opening, alg, ostate, 74)
+        @test short isa KineticSamplers.OpeningState && short.remaining == 1
+        @test short_trace.positions == trace.positions[:, 1:74]
+        stepped, rng = ostate, Xoshiro(5)
+        for _ in 1:74
+            stepped, _ = KineticSamplers.step(rng, target, with_opening, alg, stepped)
+        end
+        @test short.astate.state.θ == stepped.astate.state.θ
         partway = ostate
         rng = Xoshiro(5)
         for _ in 1:70
@@ -883,6 +889,9 @@
             )
             @test_throws "adapt.mass must be a HostMassAdaptation" KineticSamplers.HostMassStore(
                 simple(; mass = history), astate
+            )
+            @test_throws "warmup cannot fit a HostMassAdaptation" KineticSamplers.warmup(
+                Xoshiro(2), target, hosted, alg, ones(d)
             )
             @test_throws "mass must be a DiagonalMassAdaptation" KineticSamplers.IsokineticAdaptation(
                 1000;

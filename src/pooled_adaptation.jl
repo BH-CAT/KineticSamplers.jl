@@ -1524,8 +1524,9 @@ for every block, moves the inverse mass to the device once per fit, and runs eac
 memory of the chains and the trace of the block before it. After each block,
 `between_blocks(chains, (; phase, block, steps))`, if given, returns the chains to
 continue with; `phase` is `:adaptation`, `:window` or `:final`, and `steps` counts the
-steps per chain of the phase so far. With Reactant the next block writes into the memory
-of the chains it returns, so a hook that keeps them must keep a copy.
+steps per chain of the phase so far. It may change `chains` in place and return them. With
+Reactant the next block writes into the memory of the chains it returns, so a hook that keeps
+them must keep a copy.
 
 [`StiffDirections`](@ref) of `adapt.mass` without `hvp`, and the curvature cap (see
 [`PooledAdaptation`](@ref)), take Hessian-vector products from `target`: on the host from
@@ -1554,8 +1555,8 @@ continues from it, in this process or another, as the warmup that made it contin
 the same state. `Θ`, `step_size` and `inverse_mass` are then not used beyond these checks:
 the checkpoint holds the state they started. `rngs` must be generators of the same types as
 those the checkpoint was made with; the warmup sets them to its saved states. The warmup
-continues in the checkpoint's own memory, which it changes, so a checkpoint resumes once. A
-mismatch throws.
+does not change the checkpoint, so one checkpoint resumes any number of times. A mismatch
+throws.
 
 Returns `(chains, params, history)`: the chains reached, the parameters to sample with, and the
 block history of the adaptation, with its curvature cap as `curvature` (`nothing` without
@@ -1731,8 +1732,8 @@ end
 # warmup that throws on resuming leaves them as they were.
 function warmup_start(rngs, target, adapt, alg, Θ, step_size, inverse_mass, resume)
     check_resume(resume, target, adapt, alg, Θ, rngs)
-    progress = resumed_progress(target.backend, resume.progress)
-    chains = to_backend(target.backend, resume.chains)
+    progress = resumed_progress(target.backend, deepcopy(resume.progress))
+    chains = to_backend(target.backend, deepcopy(resume.chains))
     return progress, resumed_rngs!(rngs, resume), chains
 end
 

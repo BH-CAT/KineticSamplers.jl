@@ -5,7 +5,7 @@ using LogDensityProblems: logdensity_and_gradient
 using Random: AbstractRNG
 using Reactant: Reactant, Enzyme, ReactantRNG, TracedRArray, TracedRNumber, @allowscalar,
     @compile, @trace
-using KineticSamplers: KineticSamplers
+using KineticSamplers: KineticSamplers, batch_chains
 
 # Reactant's bit generator has no 1-bit type, so take the direction from the top bit of a UInt32.
 KineticSamplers.draw_direction(rng::ReactantRNG) = rand(rng, UInt32) >= 0x80000000
@@ -31,11 +31,9 @@ to_traced(x::AbstractArray) = Reactant.promote_to(TracedRArray{eltype(x), ndims(
 repeat_chains(x, K) =
     Reactant.Ops.broadcast_in_dim(to_traced(x), collect(2:(ndims(x) + 1)), [K, size(x)...])
 
-# `f(shared, args...)` for each of `K` chains as one batched program, where `shared` is the
-# same for every chain and each of `stacked` holds the chains' values with a trailing chain
-# dimension, as does the result. `shared` is passed as an input rather than captured by the
-# batched function: captured traced values break `Ops.batch` inside a traced loop.
-function batch_chains(f, K, shared, stacked...)
+# `shared` is passed as an input rather than captured by the batched function: captured traced
+# values break `Ops.batch` inside a traced loop.
+function KineticSamplers.batch_chains(f, K, shared, stacked...)
     shared_leaves = KineticSamplers.leaves(shared)
     inputs = TracedRArray[
         [repeat_chains(x, K) for x in shared_leaves];
