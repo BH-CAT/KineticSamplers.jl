@@ -70,6 +70,24 @@ is one with its seed on the device, and otherwise one seeded with `rand(rng, UIn
 """
 backend_rngs(::Nothing, rngs) = rngs
 
+"""
+    KineticSamplers.batch_chains(f, K, shared, stacked...)
+
+`f(shared, args...)` for each of `K` chains as one batched program, inside a function compiled
+with Reactant: `shared` is the same for every chain, and each of `stacked` holds the chains'
+values with a trailing chain dimension, leaf by leaf (a vector holds one number per chain), as
+does the result, whose leaves are the arrays and numbers `f` returns. A number leaf of `shared`
+reaches `f` as a traced number.
+
+`f` must not capture traced values: pass them in `shared` or `stacked`. It may capture values
+that the compiled function holds as constants, such as the data of the log density it closes
+over. Random draws inside `f` all come from one generator, so draw each chain's random numbers
+beforehand from its own generator and pass them in `stacked`. A traced loop around the call,
+such as a loop over steps, is allowed; the batched program cannot contain one of its own over a
+condition that differs between chains.
+"""
+function batch_chains end
+
 as_target(target::Target) = target
 as_target(ℓ) = Target(ℓ)
 

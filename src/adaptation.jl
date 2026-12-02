@@ -602,7 +602,9 @@ adaptation_vectors(adapt::WalnutsAdaptation, θ, indices) = (;
 
 `n` adaptation iterations in one loop (one compiled program under Reactant). During the
 opening, the remaining opening iterations run in a first loop, the adaptation
-restarts, and the rest run in a second loop; `n` must be at least `adapt.opening`. Returns
+restarts, and the rest run in a second loop. A run with fewer iterations than the opening has
+left stays in the opening, which needs `astate.remaining` to be an ordinary integer; under
+Reactant with `remaining` traced, `n` must be at least `adapt.opening`. Returns
 `(astate′, trace)` with one column of `trace.positions` and one element of each other field
 per iteration: `trace.logp` holds the log density at each position, and the other fields are
 the `info` fields of the adaptation's [`KineticSamplers.step`](@ref). A compiled run reuses
@@ -618,6 +620,14 @@ function run(
 end
 
 function run(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, os::OpeningState, n::Integer)
+    trace = adaptation_trace(adapt, alg, os.astate.state.θ, n)
+    opening = adaptation_advance(
+        rng, ℓ, adapt, opening_algorithm(alg), adapt.opening_logp_drop
+    )
+    if os.remaining isa Integer && n < os.remaining
+        astate, _ = record_steps!(trace, opening, working_copy(os.astate), traced(0), n)
+        return OpeningState(astate, os.remaining - n), trace
+    end
     # Under Reactant `os.remaining` is traced; `init` and `step` keep it at most `opening`.
     remaining = os.remaining isa Integer ? os.remaining : adapt.opening
     n >= remaining || throw(
@@ -625,10 +635,6 @@ function run(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, os::OpeningState,
             "KineticSamplers.run must cover the opening: n = $n is less than its " *
                 "$remaining remaining iterations"
         )
-    )
-    trace = adaptation_trace(adapt, alg, os.astate.state.θ, n)
-    opening = adaptation_advance(
-        rng, ℓ, adapt, opening_algorithm(alg), adapt.opening_logp_drop
     )
     astate, i = record_steps!(trace, opening, working_copy(os.astate), traced(0), copy(os.remaining))
     astate, _ = record_steps!(
@@ -650,10 +656,16 @@ The `adapt.num_warmup` iterations of `adapt` from `θ`: [`KineticSamplers.init`]
 `step_size` and `inverse_mass`, then one [`KineticSamplers.run`](@ref). Returns
 `(state, params, trace)`: the [`WalnutsState`](@ref) reached, the
 [`WalnutsParameters`](@ref) to sample with, and the trace of the run, whose first
-`adapt.opening` iterations are the opening.
+`adapt.opening` iterations are the opening. Throws for a [`HostMassAdaptation`](@ref), which
+fits between runs (see [`refit!`](@ref)).
 """
 function warmup(
         rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, θ; step_size = 1.0, inverse_mass = nothing
+    )
+    adapt.mass isa HostMassAdaptation && throw(
+        ArgumentError(
+            "warmup cannot fit a HostMassAdaptation; call KineticSamplers.run in runs that end at each fit, with refit! between them"
+        )
     )
     astate = init(rng, ℓ, adapt, alg, θ; step_size, inverse_mass)
     astate, trace = run(rng, ℓ, adapt, alg, astate, adapt.num_warmup)
