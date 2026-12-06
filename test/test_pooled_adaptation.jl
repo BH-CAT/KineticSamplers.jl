@@ -1541,10 +1541,12 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
                 @test isempty(store.records) && isempty(store.slots)
                 @test size(store.positions, 2) == size(store.grads, 2) == 0
             end
-            resumed_rngs = [Xoshiro(1) for _ in 1:K]
-            resumed = KineticSamplers.warmup(resumed_rngs, ℓ, adapt, alg, Θ; resume = checkpoint)
-            @test same_warmup(resumed, expected)
-            @test resumed_rngs == expected_rngs
+            for _ in 1:2
+                resumed_rngs = [Xoshiro(1) for _ in 1:K]
+                resumed = KineticSamplers.warmup(resumed_rngs, ℓ, adapt, alg, Θ; resume = checkpoint)
+                @test same_warmup(resumed, expected)
+                @test resumed_rngs == expected_rngs
+            end
         end
         @testset "a resumed warmup checkpoints and resumes again" begin
             early = stopped_checkpoint(burn_in, rngs(), ℓ, adapt, alg, Θ)
