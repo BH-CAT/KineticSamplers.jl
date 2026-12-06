@@ -196,9 +196,48 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         @test_throws "give the block length n of a sampler with fixed parameters" KineticSampler(
             MCLMC(); adaptation = IsokineticParameters(0.4, 1.5, ones(d))
         )
-        windowed = KineticSampler(MCLMC(); adaptation = KineticSamplers.PooledAdaptation(3000; block = 10))
-        @test_throws "a KineticSampler does not run the windows of a PooledAdaptation yet" KineticSamplers.step(
-            Xoshiro.(1:K), ℓ, windowed; initial_params = Θ
+    end
+
+    windowed = [
+        ("MAMS", MAMS(; thin = 2, shared_steps = false), KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, window_iterations = 2)),
+        ("MCLMC, refit windows", MCLMC(), KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, window_iterations = 2, refit_window = 100)),
+        ("MCLMC, all coordinates", MCLMC(), KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, window_coordinates = :all)),
+    ]
+    @testset "the windows of a PooledAdaptation, a block per step: $name" for (name, alg, adapt) in windowed
+        chains, params, history = KineticSamplers.warmup(Xoshiro.(1:K), ℓ, adapt, alg, Θ)
+        phases = Symbol[]
+        steps = Int[]
+        KineticSamplers.warmup(
+            Xoshiro.(1:K), ℓ, adapt, alg, Θ;
+            between_blocks = (chains, info) -> (push!(phases, info.phase); push!(steps, info.steps); chains)
         )
+        sampler = KineticSampler(alg; adaptation = adapt)
+        rngs = Xoshiro.(1:K)
+        _, state = KineticSamplers.step(rngs, ℓ, sampler; initial_params = Θ)
+        State = typeof(state)
+        stepped_phases = Symbol[]
+        stepped_steps = Int[]
+        while !KineticSamplers.warmup_done(sampler, state)
+            _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
+            @test typeof(state) == State
+            stats = KineticSamplers.getstats(state)
+            @test !isnan(alg isa MAMS ? stats.acceptance : stats.energy_variance)
+            push!(stepped_phases, stats.phase)
+            push!(stepped_steps, stats.steps)
+        end
+        @test stepped_phases == phases
+        @test stepped_steps == steps
+        @test :window in phases
+        @test KineticSamplers.getparams(state) == chains.state.θ
+        @test KineticSamplers.leaves(KineticSamplers.parameters(state)) == KineticSamplers.leaves(params)
+        warmup = state.warmup
+        @test isequal(
+            merge(
+                KineticSamplers.warmup_history(warmup.pstate),
+                (; warmup.pstate.trajectory_length, windows = Tuple(warmup.windows))
+            ),
+            history
+        )
+        @test KineticSamplers.getstats(state).block == length(phases)
     end
 end

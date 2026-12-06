@@ -1060,6 +1060,47 @@ end
         @test sampled.chains === state.chains
     end
 
+    @testset "compiled warmup steps of a KineticSampler with windows match the warmup" begin
+        d, K, n = 6, 2, 20
+        scales = collect(range(0.5, 2.0; length = d))
+        ℓ = EnzymeTarget(gaussian_logp(scales), d)
+        alg = KineticSamplers.MCLMC()
+        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
+        adapt = KineticSamplers.PooledAdaptation(
+            4000; block = n, mass, window = 200, window_iterations = 2, refit_window = 60,
+            window_coordinates = :all
+        )
+        Θ = randn(Xoshiro(1), d, K)
+        seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
+        chains, params, history = KineticSamplers.warmup(
+            seeds(), KineticSamplers.Target(ℓ; backend = AutoReactant()), adapt, alg, Θ
+        )
+        @test length(history.refit_windows) > 0
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        sampler = KineticSampler(alg; adaptation = adapt)
+        rngs = seeds()
+        _, state = KineticSamplers.step(rngs, target, sampler; initial_params = Θ)
+        chain_leaves = KineticSamplers.leaves(state.chains)
+        State = typeof(state)
+        phases = Symbol[]
+        while !KineticSamplers.warmup_done(sampler, state)
+            _, state = KineticSamplers.step_warmup(rngs, target, sampler, state)
+            @test typeof(state) == State
+            push!(phases, KineticSamplers.getstats(state).phase)
+        end
+        @test :window in phases
+        @test all(map(===, KineticSamplers.leaves(state.chains), chain_leaves))
+        @test Array(KineticSamplers.getparams(state)) ≈ Array(chains.state.θ)
+        @test all(map(
+            ≈, KineticSamplers.leaves(KineticSamplers.to_host(KineticSamplers.parameters(state))),
+            KineticSamplers.leaves(KineticSamplers.to_host(params))
+        ))
+        pstate = state.warmup.pstate
+        @test length(pstate.refit_windows) == length(history.refit_windows)
+        @test pstate.trajectory_length ≈ history.trajectory_length
+        @test length(state.warmup.windows) == length(history.windows) == 2
+    end
+
     @testset "pooled warmup with a compiled target and batch means over every coordinate" begin
         d, K, n = 6, 2, 20
         scales = collect(range(0.5, 2.0; length = d))

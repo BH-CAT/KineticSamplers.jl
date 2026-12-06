@@ -72,10 +72,13 @@ const PooledSampler = KineticSampler{<:Any, <:PooledAdaptation}
 
 The state of the chains of a [`KineticSampler`](@ref): its sampler `alg`, the chains, the
 trace of the last sampling block (uninitialized before the first), the parameters the next
-block runs with, the phase (`:adaptation` in the warmup of a [`PooledAdaptation`](@ref), then
-`:sampling` from the first sampling step on, and always `:sampling` with fixed parameters), the
-blocks and integrator steps per chain taken in it, and the warmup's adaptation state and
-buffers (`nothing` with fixed parameters). Its type stays the same from step to step. Read it
+block runs with, the phase, the blocks and integrator steps per chain taken in it, and the
+warmup's adaptation state and buffers (`nothing` with fixed parameters). With fixed parameters
+the phase is always `:sampling`. In the warmup of a [`PooledAdaptation`](@ref) it is that of
+the last block, as in [`KineticSamplers.warmup`](@ref)'s `between_blocks`: `:adaptation` (with
+the adaptation's steps per chain), `:window` (a window, with the window's steps per chain) or
+`:final` (with the final phase's steps per chain), and the blocks count all warmup blocks; it
+is `:sampling` from the first sampling step on, which counts blocks and steps afresh. Its type stays the same from step to step. Read it
 with [`KineticSamplers.getparams`](@ref), [`KineticSamplers.getstats`](@ref) and
 [`KineticSamplers.parameters`](@ref); a step or [`KineticSamplers.setparameters!!`](@ref) may
 reuse its memory, after which only the state returned may be used.
@@ -95,18 +98,28 @@ end
     PooledWarmup
 
 The warmup of a [`PooledAdaptation`](@ref) in a [`KineticState`](@ref): the `PooledState`, the
-inverse mass on the target's backend, the trace of the last warmup block, host buffers for the
-chains' positions at the start and end of a block and for the gradients of a record, the
-energy errors that [`check_energy`](@ref) checks at the end, and whether the warmup is done.
+inverse mass on the target's backend, the trace of the last adaptation or final block and that
+of the last window block, host buffers for the chains' positions at the start and end of a
+block and for the gradients of a record, the energy errors that [`check_energy`](@ref) checks
+at the end (see `WarmupProgress`), the stage of the schedule (`:adaptation`, `:window` or
+`:final`), the window rows (`nothing` until the first block of a window computes them from the
+chains' positions), the window in progress, the windows completed, the steps per chain of the
+final stage, and whether the warmup is done.
 """
 mutable struct PooledWarmup{S <: PooledState, M, T, H, G}
     const pstate::S
     mass::M
     trace::T
+    window_trace::Any
     const from::H
     const ends::H
     const grads::G
-    const energies::Vector{Any}
+    energies::Vector{Any}
+    stage::Symbol
+    rows::Any
+    window::Union{WindowRun, Nothing}
+    const windows::Vector{Any}
+    final_steps::Int
     done::Bool
 end
 
@@ -141,29 +154,18 @@ end
 function step(rngs, ℓ, sampler::PooledSampler; initial_params)
     target = as_target(ℓ)
     (; alg, adaptation, n) = sampler
-    check_no_windows(adaptation, alg)
     pstate = init(adaptation, alg, initial_params)
     chains = init_chains(rngs, target, alg, initial_params)
     mass = to_backend(target.backend, pstate.inverse_mass)
     params = to_backend(target.backend, current_parameters(adaptation, pstate, mass))
     backend = target.backend
     warmup = PooledWarmup(
-        pstate, mass, block_trace(backend, NoPositions(), alg, chains, n, params),
+        pstate, mass, block_trace(backend, NoPositions(), alg, chains, n, params), nothing,
         host_matrix(chains.state.θ), host_matrix(chains.state.θ), host_matrix(chains.state.grad),
-        Any[], false
+        Any[], :adaptation, nothing, nothing, Any[], 0, false
     )
     trace = block_trace(backend, sampler.recorder, alg, chains, n, params)
     return nothing, KineticState(alg, chains, trace, params, :adaptation, 0, 0, warmup)
-end
-
-function check_no_windows(adapt::PooledAdaptation, alg)
-    has_window(adapt, alg) || refit_window_length(adapt, alg) > 0 || return nothing
-    throw(
-        ArgumentError(
-            "a KineticSampler does not run the windows of a PooledAdaptation yet: set " *
-                "`window = 0` and no `refit_window`"
-        )
-    )
 end
 
 function step(rngs, ℓ, sampler::KineticSampler, state::KineticState)
@@ -188,12 +190,14 @@ transition(::NoPositions, trace) = nothing
 
 One block of `sampler`'s warmup from `state`, as `(transition, state′)` like
 [`KineticSamplers.step`](@ref). With fixed parameters there is nothing to adapt and it is
-[`KineticSamplers.step`](@ref). With a [`PooledAdaptation`](@ref) it runs a block of the
-adaptation, records no positions (the transition is `nothing`) and updates the adaptation as
-[`KineticSamplers.warmup`](@ref) does after each block, restarting chains in the memory of the
-chains of `state`. The call that ends the warmup also caps the step size, checks the energy
-(see [`KineticSampler`](@ref)) and sets the parameters of `state′` to those reached. It throws
-once the warmup is done or a sampling step has been taken.
+[`KineticSamplers.step`](@ref). With a [`PooledAdaptation`](@ref) it runs the next block of
+the schedule of [`KineticSamplers.warmup`](@ref) (adaptation, window or final phase), records
+no positions (the transition is `nothing`) and updates the adaptation as `warmup` does after
+that block, restarting chains in the memory of the chains of `state`. A window takes its rows
+from the chains' positions at the start of its first block, after any
+[`KineticSamplers.setparams!!`](@ref) since the block before. The call that ends the warmup
+also checks the energy (see [`KineticSampler`](@ref)) and sets the parameters of `state′` to
+those reached. It throws once the warmup is done or a sampling step has been taken.
 """
 step_warmup(rngs, ℓ, sampler::FixedSampler, state::KineticState) = step(rngs, ℓ, sampler, state)
 
@@ -208,13 +212,36 @@ function step_warmup(rngs, ℓ, sampler::PooledSampler, state::KineticState)
     warmup.done && throw(
         ArgumentError("the warmup is done (see warmup_done): take sampling steps")
     )
-    pstate = warmup.pstate
     backend = target.backend
     rngs = backend_rngs(backend, rngs)
-    copyto!(warmup.from, state.chains.state.θ)
-    chains, warmup.trace = run_block(
-        rngs, target, alg, state.params, state.chains, warmup.trace, n, NoPositions()
+    chains = state.chains
+    d = size(chains.state.θ, 1)
+    if !isnothing(warmup.window)
+        isnothing(warmup.rows) && (
+            warmup.rows = window_rows(adaptation, alg, target, warmup.pstate.inverse_mass, chains, n)
+        )
+        chains = window_block!(warmup, rngs, target, alg, state.params, chains, n)
+        phase, steps = :window, warmup.window.steps
+    elseif warmup.stage === :adaptation
+        chains = adaptation_block!(warmup, rngs, target, sampler, state.params, chains)
+        phase, steps = :adaptation, warmup.pstate.steps
+    else
+        chains = final_block!(warmup, rngs, target, sampler, state.params, chains, d)
+        phase, steps = :final, warmup.final_steps
+    end
+    params = advance!(warmup, sampler, target, d, phase)
+    next = KineticState(
+        alg, chains, state.trace, to_backend(backend, params), phase, state.block + 1, steps,
+        warmup
     )
+    return nothing, next
+end
+
+function adaptation_block!(warmup::PooledWarmup, rngs, target, sampler, params, chains)
+    (; alg, adaptation, n) = sampler
+    pstate = warmup.pstate
+    copyto!(warmup.from, chains.state.θ)
+    chains, warmup.trace = run_block(rngs, target, alg, params, chains, warmup.trace, n, NoPositions())
     restart = observe_block!(
         pstate, adaptation, warmup.from, chains, warmup.trace;
         stiff = stiff_with_products(adaptation.mass.stiff, target), target,
@@ -222,28 +249,120 @@ function step_warmup(rngs, ℓ, sampler::PooledSampler, state::KineticState)
     )
     isnothing(restart) || restart_chains!(rngs, target, alg, chains, restart)
     if last(pstate.history.refit)
-        warmup.mass = to_backend(backend, pstate.inverse_mass)
+        warmup.mass = to_backend(target.backend, pstate.inverse_mass)
         empty!(warmup.energies)
     else
         metropolis_adjusted(alg) || push!(warmup.energies, host_energy(warmup.trace))
     end
-    if pstate.steps >= adaptation.num_warmup
-        end_adaptation!(warmup, sampler, target, size(chains.state.θ, 1))
-        params = sampler_parameters(adaptation, pstate, capped_step_size(pstate), warmup.mass)
-    else
-        params = current_parameters(adaptation, pstate, warmup.mass)
-    end
-    next = KineticState(
-        alg, chains, state.trace, to_backend(backend, params), :adaptation, state.block + 1,
-        pstate.steps, warmup
-    )
-    return nothing, next
+    return chains
 end
 
-# The end of a warmup without windows, as in `warmup`.
-function end_adaptation!(warmup::PooledWarmup, sampler, target, d)
+function window_block!(warmup::PooledWarmup, rngs, target, alg, params, chains, n)
+    (; rows, window) = warmup
+    trace = reusable_trace(warmup.window_trace, rows, warmup.mass)
+    chains, warmup.window_trace = run_block(rngs, target, alg, params, chains, trace, n, rows.recorder)
+    observe_window!(rows, warmup.window_trace)
+    push!(window.energies, host_energy(warmup.window_trace))
+    window.steps += n
+    return chains
+end
+
+function final_block!(warmup::PooledWarmup, rngs, target, sampler, params, chains, d)
+    (; alg, adaptation, n) = sampler
+    pstate = warmup.pstate
+    chains, warmup.trace = run_block(rngs, target, alg, params, chains, warmup.trace, n, NoPositions())
+    pstate.step_size, _ = update_block(pstate.step_size, adaptation, alg, warmup.trace, d)
+    pstate.step_size = capped_adapter(pstate.step_size, step_size_cap(pstate))
+    push!(warmup.energies, host_energy(warmup.trace))
+    warmup.final_steps += n
+    return chains
+end
+
+# Moves the schedule past the block of `phase` just run, as `warmup` does, and returns the
+# parameters of the next block. Work that reads the chains' positions (the window rows) waits
+# for the next `step_warmup`, so that it follows the caller's `setparams!!`.
+function advance!(warmup::PooledWarmup, sampler, target, d, phase)
     (; alg, adaptation) = sampler
     pstate = warmup.pstate
+    window = warmup.window
+    if !isnothing(window)
+        window.steps < window.length && return window_parameters(alg, window.h, window.L, warmup.mass)
+        end_window!(warmup, adaptation, alg)
+    end
+    if warmup.stage === :adaptation
+        refit_window = refit_window_length(adaptation, alg)
+        if phase === :adaptation && last(pstate.history.refit) && refit_window > 0
+            return start_window!(warmup, alg, current_step_size(pstate), pstate.trajectory_length, refit_window)
+        end
+        pstate.steps < adaptation.num_warmup && return current_parameters(adaptation, pstate, warmup.mass)
+        end_adaptation!(pstate, sampler, target)
+        has_window(adaptation, alg) || return end_warmup!(warmup, sampler, d)
+        warmup.stage = :window
+        return start_window!(warmup, alg, capped_step_size(pstate), pstate.trajectory_length, adaptation.window)
+    end
+    windows = warmup.windows
+    if warmup.stage === :window
+        if length(windows) < adaptation.window_iterations
+            L = last(windows).trajectory_length
+            return start_window!(warmup, alg, capped_step_size(pstate), L, adaptation.window)
+        end
+        end_windows!(warmup, adaptation, alg)
+    end
+    warmup.final_steps < final_length(adaptation, alg) &&
+        return current_parameters(adaptation, pstate, warmup.mass)
+    return end_warmup!(warmup, sampler, d)
+end
+
+function start_window!(warmup::PooledWarmup, alg, h, L, len)
+    warmup.window = WindowRun(h, L, len)
+    return window_parameters(alg, warmup.window.h, warmup.window.L, warmup.mass)
+end
+
+# The end of a refit window in the adaptation, or of a window of the window stage, whose rows
+# carry over to the next window of the stage.
+function end_window!(warmup::PooledWarmup, adapt, alg)
+    (; pstate, rows, window) = warmup
+    (; h, L) = window
+    times = window_times(rows)
+    if warmup.stage === :adaptation
+        estimate = window_trajectory_length(adapt, alg, times, h, L)
+        s = adapt.refit_trajectory_step
+        pstate.trajectory_length = L^(1 - s) * estimate^s
+        push!(
+            pstate.refit_windows,
+            (; steps = pstate.steps, times..., estimate, trajectory_length = pstate.trajectory_length)
+        )
+        warmup.rows = nothing
+    else
+        push!(
+            warmup.windows, (;
+                times..., steps = window_steps(rows),
+                trajectory_length = window_trajectory_length(adapt, alg, times, h, L),
+            )
+        )
+        warmup.energies = window.energies
+    end
+    warmup.window = nothing
+    return warmup
+end
+
+function end_windows!(warmup::PooledWarmup, adapt, alg)
+    pstate = warmup.pstate
+    windows = warmup.windows
+    warmup.rows = nothing
+    warn_window_limited(adapt, alg, last(windows), last(windows).steps)
+    pstate.trajectory_length = last(windows).trajectory_length
+    pstate.tied = false
+    warmup.stage = :final
+    if final_length(adapt, alg) > 0
+        pstate.step_size = block_adapter(step_size_rule(adapt, alg), capped_step_size(pstate))
+        warmup.energies = []
+    end
+    return warmup
+end
+
+function end_adaptation!(pstate::PooledState, sampler, target)
+    (; alg, adaptation) = sampler
     if curvature_capped(adaptation, alg) && isnothing(pstate.last_fit)
         if !isempty(pstate.store.records)
             cap_step_size!(pstate, adaptation, target)
@@ -252,11 +371,18 @@ function end_adaptation!(warmup::PooledWarmup, sampler, target, d)
         end
     end
     release_records!(pstate.store)
+    return pstate
+end
+
+# Ends the warmup and returns the parameters reached.
+function end_warmup!(warmup::PooledWarmup, sampler, d)
+    (; alg, adaptation) = sampler
+    pstate = warmup.pstate
     warn_restarts(pstate.history)
     !metropolis_adjusted(alg) && sampler.check &&
         check_energy(warmup.energies, d; desired_energy_var = block_target(adaptation, alg))
     warmup.done = true
-    return warmup
+    return sampler_parameters(adaptation, pstate, capped_step_size(pstate), warmup.mass)
 end
 
 """
@@ -323,7 +449,8 @@ function getstats(state::KineticState)
     )
 end
 
-last_trace(state::KineticState) = state.phase === :sampling ? state.trace : state.warmup.trace
+last_trace(state::KineticState) = state.phase === :sampling ? state.trace :
+    state.phase === :window ? state.warmup.window_trace : state.warmup.trace
 
 host_trajectory_length(::WalnutsParameters) = nothing
 host_trajectory_length(params::IsokineticParameters) = host_leaf(params.trajectory_length)
