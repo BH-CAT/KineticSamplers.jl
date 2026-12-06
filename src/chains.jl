@@ -70,14 +70,14 @@ The state of chain `k`.
 chain(chains::Chains, k) = unstack_chain(chains.state, k)
 
 """
-    KineticSamplers.step(rngs, ℓ, alg::AbstractKineticSampler, params, chains::Chains)
+    KineticSamplers.kernel_step(rngs, ℓ, alg::AbstractKineticSampler, params, chains::Chains)
 
-One [`KineticSamplers.step`](@ref) of each chain in `chains`, chain `k` drawing from `rngs[k]`,
+One [`KineticSamplers.kernel_step`](@ref) of each chain in `chains`, chain `k` drawing from `rngs[k]`,
 with the shared parameters `params`. Returns `(chains′, info)`, where each field of `info` holds
 the chains' values of that field of a single chain's `info`, as a vector. Under Reactant, the
 chains step together in one batched program.
 """
-function step(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains)
+function kernel_step(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )
@@ -86,7 +86,7 @@ function step(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, ch
     return Chains(state), info
 end
 
-step(rng, ℓ, alg::AbstractKineticSampler, params, ::Chains) = throw(one_generator_for_chains(rng))
+kernel_step(rng, ℓ, alg::AbstractKineticSampler, params, ::Chains) = throw(one_generator_for_chains(rng))
 
 one_generator_for_chains(rng) =
     ArgumentError("Chains need a vector of generators, one per chain, got a $(typeof(rng))")
@@ -94,7 +94,7 @@ one_generator_for_chains(rng) =
 """
     KineticSamplers.draws_per_step(alg)
 
-Upper bounds on the random values one [`KineticSamplers.step`](@ref) of `alg` draws, as
+Upper bounds on the random values one [`KineticSamplers.kernel_step`](@ref) of `alg` draws, as
 `(momenta, directions, uniforms)`: momentum vectors, trajectory directions and uniform numbers.
 For [`MAMS`](@ref) with [`LangevinRefresh`](@ref), the noise of the partial refreshes comes in
 addition, one momentum vector per integrator step (see `draw_noise`). Under Reactant, each
@@ -134,7 +134,7 @@ shared_uniforms(source, ::Type{T}, n) where {T} = T[draw_uniform(source, T) for 
 """
     KineticSamplers.run(rngs, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n)
 
-`n` calls of the [`KineticSamplers.step`](@ref) of `chains` in one loop, which is one compiled
+`n` calls of the [`KineticSamplers.kernel_step`](@ref) of `chains` in one loop, which is one compiled
 program under Reactant. Returns `(chains′, trace)`, where each field of `trace` is that of a
 single chain's [`KineticSamplers.run`](@ref) with a trailing chain dimension: `trace.positions`
 is `d × n × K` and `trace.logp` is `n × K`.

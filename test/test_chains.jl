@@ -38,7 +38,7 @@
         @test_throws "1 generators for 3 chains" KineticSamplers.init_chains(
             [Xoshiro(1)], ℓ, alg, Θ
         )
-        @test_throws "Chains need a vector of generators" KineticSamplers.step(
+        @test_throws "Chains need a vector of generators" KineticSamplers.kernel_step(
             Xoshiro(1), ℓ, alg, params, chains
         )
         @test_throws "Chains need a vector of generators" KineticSamplers.run(
@@ -72,7 +72,7 @@
         alg, params = WALNUTS(), WalnutsParameters(0.5, ones(d))
         state = KineticSamplers.init(Xoshiro(1), ℓ, alg, Θ[:, 1])
         @test_throws MethodError KineticSamplers.init(alg, ℓ, Θ[:, 1])
-        @test_throws MethodError KineticSamplers.step(Xoshiro(1), alg, ℓ, params, state)
+        @test_throws MethodError KineticSamplers.kernel_step(Xoshiro(1), alg, ℓ, params, state)
         @test_throws MethodError KineticSamplers.run(Xoshiro(1), alg, ℓ, params, state, n)
         @test_throws MethodError KineticSamplers.init_chains(alg, ℓ, Θ; rngs = Xoshiro.(1:K))
     end
@@ -90,7 +90,7 @@
         for i in 1:n
             uniforms = KineticSamplers.shared_uniforms(rngs[1], Float64, alg.thin)
             for k in 1:K
-                states[k], info = KineticSamplers.step(
+                states[k], info = KineticSamplers.kernel_step(
                     KineticSamplers.SharedSteps(rngs[k], uniforms), ℓ, alg, params, states[k]
                 )
                 @test trace.positions[:, i, k] == states[k].θ
@@ -139,7 +139,7 @@
             draws = ScriptedDraws(
                 randn(Xoshiro(i), d, 10), rand(Xoshiro(i), Bool, 100), rand(Xoshiro(i), 1000)
             )
-            state, info = KineticSamplers.step(draws, ℓ, alg, params, state)
+            state, info = KineticSamplers.kernel_step(draws, ℓ, alg, params, state)
             @test all(draws.used .<= collect(bounds))
             info
         end

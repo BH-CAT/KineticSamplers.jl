@@ -243,7 +243,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test WALNUTS().dynamics === EuclideanDynamics()
         @test WALNUTS(; dynamics = IsokineticDynamics()).dynamics === IsokineticDynamics()
         alg = WALNUTS(; dynamics = IsokineticDynamics())
-        @test_throws "isokinetic dynamics need at least 2 dimensions" KineticSamplers.step(
+        @test_throws "isokinetic dynamics need at least 2 dimensions" KineticSamplers.kernel_step(
             Xoshiro(1), DiagonalGaussian([1.0]), alg, WalnutsParameters(0.5, [1.0]),
             KineticSamplers.init(Xoshiro(0), DiagonalGaussian([1.0]), alg, [0.0])
         )
@@ -296,14 +296,14 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test any(!a.stats.leaf_failed for a in tight)
     end
 
-    @testset "KineticSamplers.run equals repeated KineticSamplers.step" begin
+    @testset "KineticSamplers.run equals repeated KineticSamplers.kernel_step" begin
         θ0 = [2.0, 0.1, -0.2, 0.3, 0.05]
         alg = WALNUTS()
         params = WalnutsParameters(0.6, ones(5); min_micro_steps = 2)
         stepped = KineticSamplers.init(Xoshiro(0), Funnel(5), alg, θ0)
         rng = Xoshiro(4)
         infos = map(1:40) do _
-            stepped, info = KineticSamplers.step(rng, Funnel(5), alg, params, stepped)
+            stepped, info = KineticSamplers.kernel_step(rng, Funnel(5), alg, params, stepped)
             (; stepped.θ, info)
         end
         state, trace = KineticSamplers.run(
@@ -371,7 +371,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test all(parent(s.θ) == p.θ for (s, p) in zip(shifted, plain))
 
         state = KineticSamplers.init(Xoshiro(0), DiagonalGaussian(scales), WALNUTS(), zeros(5))
-        @test_throws DimensionMismatch KineticSamplers.step(
+        @test_throws DimensionMismatch KineticSamplers.kernel_step(
             Xoshiro(1), DiagonalGaussian(scales), WALNUTS(),
             WalnutsParameters(0.7, ones(4)), state
         )

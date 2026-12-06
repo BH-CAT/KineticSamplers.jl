@@ -19,9 +19,9 @@ must be constructible from its fields in order (the default constructor). The st
 - fields `θ` (the position) and `logp` (its log density), which every trace records;
 - `Base.copy`, which copies its arrays.
 
-## Stepping: `step`, `run` and `Chains`
+## Stepping: `kernel_step`, `run` and `Chains`
 
-[`KineticSamplers.step`](@ref), [`KineticSamplers.run`](@ref) and the methods for
+[`KineticSamplers.kernel_step`](@ref), [`KineticSamplers.run`](@ref) and the methods for
 [`Chains`](@ref) all step a sampler through [`carried_step`](@ref). A sampler defines
 [`KineticSamplers.init`](@ref), [`info_vectors`](@ref), and either a method of `carried_step`
 or, with [`LoopedStep`](@ref) as its [`stepping_style`](@ref), the five functions of the loop.

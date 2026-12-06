@@ -77,7 +77,7 @@ state, trace = KineticSamplers.run(rng, ℓ, alg, params, state, 1000)
 
 `trace.positions` has one column per draw and `trace.logp` the log density at each; the other
 fields of `trace` hold the depth, trajectory size, number of macro steps and gradients, mean
-acceptance statistic and leaf failure of each transition. `KineticSamplers.step` takes a single
+acceptance statistic and leaf failure of each transition. `KineticSamplers.kernel_step` takes a single
 transition or adaptation iteration.
 
 ### Several chains

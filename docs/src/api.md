@@ -37,7 +37,7 @@ init
 init_chains
 reposition_chains
 run
-step
+kernel_step
 parameters
 chain
 WalnutsState

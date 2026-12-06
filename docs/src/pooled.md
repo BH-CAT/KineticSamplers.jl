@@ -19,7 +19,7 @@ chains, params, history = KineticSamplers.warmup(rngs, ℓ, adapt, KineticSample
 ```
 
 The budget `num_warmup` and every length of the schedule count steps, calls of
-[`KineticSamplers.step`](@ref) (for MAMS, whole transitions), whatever the number of gradients
+[`KineticSamplers.kernel_step`](@ref) (for MAMS, whole transitions), whatever the number of gradients
 each one takes. Where trajectories run long, each step takes more gradients and the warmup keeps
 its steps. The history holds both the steps and the gradients per chain after each block, so the
 cost of the warmup in gradients can be read from it.

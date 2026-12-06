@@ -122,13 +122,13 @@
         @test short_trace.positions == trace.positions[:, 1:74]
         stepped, rng = ostate, Xoshiro(5)
         for _ in 1:74
-            stepped, _ = KineticSamplers.step(rng, target, with_opening, alg, stepped)
+            stepped, _ = KineticSamplers.kernel_step(rng, target, with_opening, alg, stepped)
         end
         @test short.astate.state.θ == stepped.astate.state.θ
         partway = ostate
         rng = Xoshiro(5)
         for _ in 1:70
-            partway, _ = KineticSamplers.step(rng, target, with_opening, alg, partway)
+            partway, _ = KineticSamplers.kernel_step(rng, target, with_opening, alg, partway)
         end
         @test partway.remaining == 5
         finished, _ = KineticSamplers.run(rng, target, with_opening, alg, partway, 5)
@@ -138,7 +138,7 @@
         stepped = ostate
         rng = Xoshiro(5)
         for _ in 1:100
-            stepped, _ = KineticSamplers.step(rng, target, with_opening, alg, stepped)
+            stepped, _ = KineticSamplers.kernel_step(rng, target, with_opening, alg, stepped)
         end
         @test stepped.state.θ == astate.state.θ
         for name in fieldnames(WalnutsParameters)
@@ -154,13 +154,13 @@
         @test params.inverse_mass ≈ KineticSamplers.parameters(with_opening, astate).inverse_mass
     end
 
-    @testset "KineticSamplers.run equals repeated KineticSamplers.step" begin
+    @testset "KineticSamplers.run equals repeated KineticSamplers.kernel_step" begin
         target = DiagonalGaussian([1.0, 2.0, 3.0])
         astate = KineticSamplers.init(Xoshiro(0), target, adapt, alg, zeros(3); step_size = 0.5)
         stepped = astate
         rng = Xoshiro(1)
         step_sizes = map(1:100) do _
-            stepped, info = KineticSamplers.step(rng, target, adapt, alg, stepped)
+            stepped, info = KineticSamplers.kernel_step(rng, target, adapt, alg, stepped)
             info.step_size
         end
         ran, trace = KineticSamplers.run(Xoshiro(1), target, adapt, alg, astate, 100)

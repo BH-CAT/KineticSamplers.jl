@@ -331,14 +331,14 @@ initial_trajectory(adapt::IsokineticAdaptation, ::MCLMC, h, d) =
     (zero(adapt.warmup_steps), sqrt(oftype(h, d)))
 
 """
-    KineticSamplers.step(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, astate)
+    KineticSamplers.kernel_step(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, astate)
 
-One adaptation iteration: a [`KineticSamplers.step`](@ref) of `alg` with the current parameters,
+One adaptation iteration: a [`KineticSamplers.kernel_step`](@ref) of `alg` with the current parameters,
 then an update of the step size, the mass estimate and (while it is tied to the step size) the
 trajectory length. Returns `(astate′, info)`, where `info` adds the `step_size` and
 `trajectory_length` used to the fields of the sampler's `info`.
 """
-step(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, astate::IsokineticAdaptationState) =
+kernel_step(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, astate::IsokineticAdaptationState) =
     step_with_mass(rng, ℓ, adapt, alg, mass_adaptation(adapt, alg), astate)
 
 # `mass_adapt` is `mass_adaptation(adapt, alg)`, which `run` schedules once for all its steps.
@@ -346,7 +346,7 @@ function step_with_mass(rng, ℓ, adapt, alg, mass_adapt, astate)
     h = step_size(astate.step_size)
     L = astate.trajectory_length
     params = IsokineticParameters(h, L, mass_estimate(astate.mass))
-    state, info = step(rng, ℓ, alg, params, astate.state)
+    state, info = kernel_step(rng, ℓ, alg, params, astate.state)
     adapter = update_step_size(alg, astate.step_size, info, length(state.θ))
     kept = kept_draw(alg, info)
     mass = observe_mass(mass_adapt, astate.mass, astate.iteration, state.θ, state.grad, kept)
@@ -361,7 +361,7 @@ end
 """
     KineticSamplers.run(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, astate, n)
 
-`n` adaptation iterations ([`KineticSamplers.step`](@ref)) in one loop, which is one compiled
+`n` adaptation iterations ([`KineticSamplers.kernel_step`](@ref)) in one loop, which is one compiled
 program under Reactant. Returns `(astate′, trace)` as for the sampler's
 [`KineticSamplers.run`](@ref), with `step_size` and `trajectory_length` vectors added. A
 compiled run reuses `astate`'s buffers for `astate′`, so `astate` cannot be used after the call.

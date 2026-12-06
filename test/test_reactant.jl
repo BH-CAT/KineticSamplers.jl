@@ -682,7 +682,7 @@ end
             steps = map(1:n) do i
                 uniforms = KineticSamplers.shared_uniforms(sources[1], Float64, alg.thin)
                 map(1:K) do k
-                    states[k], info = KineticSamplers.step(
+                    states[k], info = KineticSamplers.kernel_step(
                         KineticSamplers.SharedSteps(sources[k], uniforms), ℓ, alg, params, states[k]
                     )
                     (; θ = states[k].θ, states[k].logp, info.num_steps, info.accepted)

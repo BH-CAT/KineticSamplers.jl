@@ -16,7 +16,7 @@ Adaptation of one set of parameters shared by `K` [`Chains`](@ref) over `num_war
 per chain, run by [`KineticSamplers.warmup`](@ref) on the host between compiled runs of `block`
 steps of all chains. Every length and fraction of the schedule (`num_warmup`, `refits`,
 `window`, `final`, `mass.num_warmup` and so `mass.stiff.from`) counts steps, calls of
-[`KineticSamplers.step`](@ref) (for MAMS, transitions of `trajectory_steps` integrator steps),
+[`KineticSamplers.kernel_step`](@ref) (for MAMS, transitions of `trajectory_steps` integrator steps),
 whatever the number of gradients each one takes. By default `block` gives about 300 blocks per
 warmup, and consecutive refits must be at least `min_refit_blocks` blocks apart. After each
 block, the adaptation:
