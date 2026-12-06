@@ -1,8 +1,8 @@
 """
     KineticSampler(alg; adaptation, n = nothing, recorder = RecordPositions(), check = true, warmup_alg = alg)
 
-The configuration of `K` chains of the sampler `alg` that [`KineticSamplers.step`](@ref)
-advances one block of `n` integrator steps at a time. `adaptation` is either the sampler's
+The configuration of `K` chains of the sampler `alg` that [`KineticSamplers.initialize`](@ref)
+starts and [`KineticSamplers.step`](@ref) advances one block of `n` integrator steps at a time. `adaptation` is either the sampler's
 fixed parameters, [`WalnutsParameters`](@ref) for [`WALNUTS`](@ref) or
 [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref), or a
 [`PooledAdaptation`](@ref) that [`KineticSamplers.step_warmup`](@ref) runs one block at a time
@@ -16,8 +16,8 @@ of its steps, `d × n × K`, and [`NoPositions`](@ref)`()` none (`nothing`); war
 none.
 
 The sampler holds no chain values: positions, parameters in use, counters and buffers live in
-the [`KineticState`](@ref) that the steps return. The functions of the stepping interface,
-[`KineticSamplers.step`](@ref), [`KineticSamplers.step_warmup`](@ref),
+the [`KineticState`](@ref) that `initialize` and the steps return. The functions of the
+stepping interface, [`KineticSamplers.initialize`](@ref), [`KineticSamplers.step`](@ref), [`KineticSamplers.step_warmup`](@ref),
 [`KineticSamplers.warmup_done`](@ref), [`KineticSamplers.getparams`](@ref),
 [`KineticSamplers.getstats`](@ref) and [`KineticSamplers.setparams!!`](@ref), have the names
 and meanings of those of ComradeSamplers.
@@ -118,39 +118,26 @@ mutable struct PooledWarmup{S <: PooledState, M, T, H, G}
 end
 
 """
-    KineticSamplers.step(rngs, target, sampler::KineticSampler; initial_params)
-    KineticSamplers.step(rngs, target, sampler::KineticSampler, state)
+    KineticSamplers.initialize(rngs, target, sampler::KineticSampler, Θ)
 
-Returns `(transition, state′)`. The first form starts the chains at the columns of
-`initial_params` (`d × K`), one chain per generator in `rngs`, and its transition is
-`nothing`; with a [`PooledAdaptation`](@ref) it also starts the adaptation (see
-[`KineticSamplers.init`](@ref)). The second runs one sampling block of `sampler.n` integrator
-steps of every chain from `state` with the parameters of `state` (see
-[`KineticSamplers.parameters`](@ref)); its transition holds what `sampler.recorder` records. A
-sampling step from a state whose warmup is not done samples with the parameters adapted so far
-and ends the warmup: [`KineticSamplers.step_warmup`](@ref) throws afterward.
-
-`target` is a [`KineticSamplers.Target`](@ref) or a log density, run as `Target(ℓ)`. With
-Reactant, a block writes the chains and the trace into the memory of `state`, which must not
-be used afterward, and the transition and [`KineticSamplers.getparams`](@ref) share that memory
-until the next step: copy them to keep them. Host generators in `rngs` seed the device
-generators afresh at every step; device generators from
-[`KineticSamplers.backend_rngs`](@ref) advance in place.
+The [`KineticState`](@ref) of chains of `sampler` started at the columns of `Θ` (`d × K`), one
+chain per generator in `rngs`; with a [`PooledAdaptation`](@ref) it also starts the adaptation
+(see [`KineticSamplers.init`](@ref)). `target` is as for [`KineticSamplers.step`](@ref).
 """
-function step(rngs, ℓ, sampler::FixedSampler; initial_params)
+function initialize(rngs, ℓ, sampler::FixedSampler, Θ)
     target = as_target(ℓ)
-    chains = init_chains(rngs, target, sampler.alg, initial_params)
+    chains = init_chains(rngs, target, sampler.alg, Θ)
     params = to_backend(target.backend, sampler.adaptation)
     trace = block_trace(target.backend, sampler.recorder, sampler.alg, chains, sampler.n, params)
-    return nothing, KineticState(sampler.alg, chains, trace, params, :sampling, 0, 0, nothing)
+    return KineticState(sampler.alg, chains, trace, params, :sampling, 0, 0, nothing)
 end
 
-function step(rngs, ℓ, sampler::PooledSampler; initial_params)
+function initialize(rngs, ℓ, sampler::PooledSampler, Θ)
     target = as_target(ℓ)
     (; adaptation, n) = sampler
     alg = sampler.warmup_alg
-    pstate = init(adaptation, alg, initial_params)
-    chains = init_chains(rngs, target, alg, initial_params)
+    pstate = init(adaptation, alg, Θ)
+    chains = init_chains(rngs, target, alg, Θ)
     mass = to_backend(target.backend, pstate.inverse_mass)
     params = to_backend(target.backend, current_parameters(adaptation, pstate, mass))
     backend = target.backend
@@ -160,9 +147,25 @@ function step(rngs, ℓ, sampler::PooledSampler; initial_params)
         Any[], :adaptation, nothing, nothing, Any[], 0, false
     )
     trace = block_trace(backend, sampler.recorder, sampler.alg, chains, n, params)
-    return nothing, KineticState(alg, chains, trace, params, :adaptation, 0, 0, warmup)
+    return KineticState(alg, chains, trace, params, :adaptation, 0, 0, warmup)
 end
 
+"""
+    KineticSamplers.step(rngs, target, sampler::KineticSampler, state)
+
+Returns `(transition, state′)`: one sampling block of `sampler.n` integrator steps of every
+chain from `state` (see [`KineticSamplers.initialize`](@ref)) with the parameters of `state`
+(see [`KineticSamplers.parameters`](@ref)); the transition holds what `sampler.recorder`
+records. A sampling step from a state whose warmup is not done samples with the parameters adapted so far
+and ends the warmup: [`KineticSamplers.step_warmup`](@ref) throws afterward.
+
+`target` is a [`KineticSamplers.Target`](@ref) or a log density, run as `Target(ℓ)`. With
+Reactant, a block writes the chains and the trace into the memory of `state`, which must not
+be used afterward, and the transition and [`KineticSamplers.getparams`](@ref) share that memory
+until the next step: copy them to keep them. Host generators in `rngs` seed the device
+generators afresh at every step; device generators from
+[`KineticSamplers.backend_rngs`](@ref) advance in place.
+"""
 function step(rngs, ℓ, sampler::KineticSampler, state::KineticState)
     target = as_target(ℓ)
     (; alg, n, recorder) = sampler

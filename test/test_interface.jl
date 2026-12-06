@@ -14,8 +14,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
 
     @testset "a block is a run of the chains: $name" for (name, alg, params, statistic) in samplers
         sampler = KineticSampler(alg; adaptation = params, n)
-        transition, state = KineticSamplers.step(Xoshiro.(1:K), ℓ, sampler; initial_params = Θ)
-        @test isnothing(transition)
+        state = KineticSamplers.initialize(Xoshiro.(1:K), ℓ, sampler, Θ)
         @test KineticSamplers.getparams(state) == Θ
         @test KineticSamplers.warmup_done(sampler, state)
         stats = KineticSamplers.getstats(state)
@@ -61,7 +60,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
 
     @testset "blocks without positions" begin
         sampler = KineticSampler(MCLMC(); adaptation = IsokineticParameters(0.4, 1.5, ones(d)), n, recorder = KineticSamplers.NoPositions())
-        _, state = KineticSamplers.step(Xoshiro.(1:K), ℓ, sampler; initial_params = Θ)
+        state = KineticSamplers.initialize(Xoshiro.(1:K), ℓ, sampler, Θ)
         State = typeof(state)
         transition, state = KineticSamplers.step(Xoshiro.(1:K), ℓ, sampler, state)
         @test isnothing(transition)
@@ -72,7 +71,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
     @testset "overridden parameters run the next blocks" begin
         alg, params = MCLMC(), IsokineticParameters(0.4, 1.5, ones(d))
         sampler = KineticSampler(alg; adaptation = params, n)
-        _, state = KineticSamplers.step(Xoshiro.(1:K), ℓ, sampler; initial_params = Θ)
+        state = KineticSamplers.initialize(Xoshiro.(1:K), ℓ, sampler, Θ)
         overridden = IsokineticParameters(0.2, 0.9, ones(d))
         state = KineticSamplers.setparameters!!(ℓ, state, overridden)
         @test KineticSamplers.parameters(state) === overridden
@@ -88,7 +87,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
 
     @testset "positions set in the chains' memory: $name" for (name, alg, params, _) in samplers
         sampler = KineticSampler(alg; adaptation = params, n)
-        _, state = KineticSamplers.step(Xoshiro.(1:K), ℓ, sampler; initial_params = Θ)
+        state = KineticSamplers.initialize(Xoshiro.(1:K), ℓ, sampler, Θ)
         _, state = KineticSamplers.step(Xoshiro.(10 .+ (1:K)), ℓ, sampler, state)
         chain_leaves = KineticSamplers.leaves(state.chains)
         velocities = alg isa WALNUTS ? nothing : copy(state.chains.state.u)
@@ -115,9 +114,8 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         @test_throws "the block length n must be at least 1, got 0" KineticSampler(
             WALNUTS(); adaptation = WalnutsParameters(0.5, ones(d)), n = 0
         )
-        @test_throws "1 generators for 3 chains" KineticSamplers.step(
-            [Xoshiro(1)], ℓ, KineticSampler(WALNUTS(); adaptation = WalnutsParameters(0.5, ones(d)), n);
-            initial_params = Θ
+        @test_throws "1 generators for 3 chains" KineticSamplers.initialize(
+            [Xoshiro(1)], ℓ, KineticSampler(WALNUTS(); adaptation = WalnutsParameters(0.5, ones(d)), n), Θ
         )
     end
 
@@ -128,8 +126,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         sampler = KineticSampler(alg; adaptation = adapt)
         @test sampler.n == 10
         rngs = Xoshiro.(1:K)
-        transition, state = KineticSamplers.step(rngs, ℓ, sampler; initial_params = Θ)
-        @test isnothing(transition)
+        state = KineticSamplers.initialize(rngs, ℓ, sampler, Θ)
         @test !KineticSamplers.warmup_done(sampler, state)
         stats = KineticSamplers.getstats(state)
         @test (stats.phase, stats.block, stats.steps) == (:adaptation, 0, 0)
@@ -169,7 +166,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
         sampler = KineticSampler(MCLMC(); adaptation = adapt)
         rngs = Xoshiro.(1:K)
-        _, state = KineticSamplers.step(rngs, ℓ, sampler; initial_params = Θ)
+        state = KineticSamplers.initialize(rngs, ℓ, sampler, Θ)
         _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
         params = KineticSamplers.parameters(state)
         _, expected = KineticSamplers.run(Xoshiro.(10 .+ (1:K)), ℓ, MCLMC(), params, copy(state.chains), 10)
@@ -209,7 +206,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         )
         sampler = KineticSampler(alg; adaptation = adapt)
         rngs = Xoshiro.(1:K)
-        _, state = KineticSamplers.step(rngs, ℓ, sampler; initial_params = Θ)
+        state = KineticSamplers.initialize(rngs, ℓ, sampler, Θ)
         State = typeof(state)
         stepped_phases = Symbol[]
         stepped_steps = Int[]
@@ -236,7 +233,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         chains, params, history = KineticSamplers.warmup(Xoshiro.(1:K), ℓ, adapt, warmup_alg, Θ; check = false)
         sampler = KineticSampler(alg; adaptation = adapt, warmup_alg, check = false)
         rngs = Xoshiro.(1:K)
-        _, state = KineticSamplers.step(rngs, ℓ, sampler; initial_params = Θ)
+        state = KineticSamplers.initialize(rngs, ℓ, sampler, Θ)
         State = typeof(state)
         while !KineticSamplers.warmup_done(sampler, state)
             _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
@@ -260,7 +257,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         @test isequal(KineticSamplers.warmup_history(state), history)
 
         other = KineticSampler(alg; adaptation = adapt, warmup_alg = MCLMC(; max_step_halvings = 1))
-        _, fresh = KineticSamplers.step(rngs, ℓ, sampler; initial_params = Θ)
+        fresh = KineticSamplers.initialize(rngs, ℓ, sampler, Θ)
         @test_throws "is not MCLMC" KineticSamplers.step_warmup(rngs, ℓ, other, fresh)
         @test_throws "is not MCLMC" KineticSamplers.step(rngs, ℓ, other, fresh)
     end

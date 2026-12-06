@@ -799,7 +799,7 @@ end
         mass = exp.(0.1 .* randn(Xoshiro(2), d))
         params = KineticSamplers.IsokineticParameters(0.5, 2.0, mass)
         sampler = KineticSampler(alg; adaptation = params, n)
-        _, state = KineticSamplers.step(seeds(), target, sampler; initial_params = Θ)
+        state = KineticSamplers.initialize(seeds(), target, sampler, Θ)
         @test KineticSamplers.parameters(state).step_size isa ConcreteRNumber
         plain_chains, plain =
             KineticSamplers.run(seeds(), target, alg, params, KineticSamplers.init_chains(seeds(), target, alg, Θ), n)
@@ -1036,7 +1036,7 @@ end
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
         sampler = KineticSampler(alg; adaptation = adapt)
         rngs = seeds()
-        _, state = KineticSamplers.step(rngs, target, sampler; initial_params = Θ)
+        state = KineticSamplers.initialize(rngs, target, sampler, Θ)
         chain_leaves = KineticSamplers.leaves(state.chains)
         warmup_trace = state.warmup.trace
         State = typeof(state)
@@ -1079,7 +1079,7 @@ end
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
         sampler = KineticSampler(alg; adaptation = adapt)
         rngs = seeds()
-        _, state = KineticSamplers.step(rngs, target, sampler; initial_params = Θ)
+        state = KineticSamplers.initialize(rngs, target, sampler, Θ)
         chain_leaves = KineticSamplers.leaves(state.chains)
         State = typeof(state)
         phases = Symbol[]

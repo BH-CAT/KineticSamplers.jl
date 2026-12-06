@@ -35,6 +35,7 @@ LangevinRefresh
 ```@docs
 KineticSampler
 KineticState
+initialize
 step
 step_warmup
 warmup_done
