@@ -179,6 +179,12 @@ reposition_chains!(target::Target, chains::Chains, Θ) =
 reposition_backend_chains!(::Nothing, target, chains, Θ) =
     reposition_chains!(target.ℓ, chains, Θ)
 
+restart_chains!(rngs, target::Target, alg, chains::Chains, Θ) =
+    restart_backend_chains!(target.backend, rngs, target, alg, chains, Θ)
+
+restart_backend_chains!(::Nothing, rngs, target, alg, chains, Θ) =
+    restart_chains!(rngs, target.ℓ, alg, chains, Θ)
+
 """
     KineticSamplers.run(rngs, target::KineticSamplers.Target, alg, params, chains::Chains, n)
 

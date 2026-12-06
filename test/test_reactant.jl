@@ -1020,6 +1020,46 @@ end
         @test sort(collect(first.(keys(freezing.target.programs)))) == [:block, :start]
     end
 
+    @testset "compiled warmup steps of a KineticSampler match the warmup" begin
+        d, K, n = 6, 2, 20
+        scales = collect(range(0.5, 2.0; length = d))
+        ℓ = EnzymeTarget(gaussian_logp(scales), d)
+        alg = KineticSamplers.MCLMC()
+        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
+        adapt = KineticSamplers.PooledAdaptation(4000; block = n, mass, window = 0)
+        Θ = randn(Xoshiro(1), d, K)
+        seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
+        chains, params, history = KineticSamplers.warmup(
+            seeds(), KineticSamplers.Target(ℓ; backend = AutoReactant()), adapt, alg, Θ
+        )
+        @test count(history.refit) > 0
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        sampler = KineticSampler(alg; adaptation = adapt)
+        rngs = seeds()
+        _, state = KineticSamplers.step(rngs, target, sampler; initial_params = Θ)
+        chain_leaves = KineticSamplers.leaves(state.chains)
+        warmup_trace = state.warmup.trace
+        State = typeof(state)
+        while !KineticSamplers.warmup_done(sampler, state)
+            _, state = KineticSamplers.step_warmup(rngs, target, sampler, state)
+            @test typeof(state) == State
+        end
+        @test all(map(===, KineticSamplers.leaves(state.chains), chain_leaves))
+        @test state.warmup.trace === warmup_trace
+        @test KineticSamplers.parameters(state).step_size isa ConcreteRNumber
+        @test Array(KineticSamplers.getparams(state)) ≈ Array(chains.state.θ)
+        @test all(map(
+            ≈, KineticSamplers.leaves(KineticSamplers.to_host(KineticSamplers.parameters(state))),
+            KineticSamplers.leaves(KineticSamplers.to_host(params))
+        ))
+        steps_history = KineticSamplers.warmup_history(state.warmup.pstate)
+        @test steps_history.refit == history.refit && steps_history.restarted == history.restarted
+        @test steps_history.step_size ≈ history.step_size
+        @test sort(collect(first.(keys(target.programs)))) == [:block, :curvature, :restart, :start]
+        _, sampled = KineticSamplers.step(rngs, target, sampler, state)
+        @test sampled.chains === state.chains
+    end
+
     @testset "pooled warmup with a compiled target and batch means over every coordinate" begin
         d, K, n = 6, 2, 20
         scales = collect(range(0.5, 2.0; length = d))

@@ -343,6 +343,24 @@ function KineticSamplers.reposition_backend_chains!(::AutoReactant, target, chai
     return first(args)
 end
 
+# The program writes the restarted chains into the memory of `chains` with `copyto!`, so it
+# donates them and reuses their memory.
+function KineticSamplers.restart_backend_chains!(backend::AutoReactant, rngs, target, alg, chains, Θ)
+    rngs = KineticSamplers.backend_rngs(backend, rngs)
+    args = (rngs, device(chains), device(Θ))
+    key = (:restart, alg, map(signature, args)...)
+    program = compiled!(target, key) do
+        ℓ = target.ℓ
+        function restart!(rngs, chains, Θ)
+            KineticSamplers.restart_chains!(rngs, ℓ, alg, chains, Θ)
+            return nothing
+        end
+        @compile restart!(args...)
+    end
+    program(args...)
+    return args[2]
+end
+
 function KineticSamplers.run_chains(backend::AutoReactant, rngs, target, alg, params, chains, n)
     rngs = KineticSamplers.backend_rngs(backend, rngs)
     args = (rngs, device(params), device(chains))

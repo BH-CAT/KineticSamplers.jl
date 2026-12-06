@@ -127,4 +127,78 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
             initial_params = Θ
         )
     end
+
+    @testset "the warmup of a PooledAdaptation, a block per step: $name" for (name, alg, _, statistic) in samplers
+        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
+        chains, params, history = KineticSamplers.warmup(Xoshiro.(1:K), ℓ, adapt, alg, Θ)
+        @test count(history.refit) > 0
+        sampler = KineticSampler(alg; adaptation = adapt)
+        @test sampler.n == 10
+        rngs = Xoshiro.(1:K)
+        transition, state = KineticSamplers.step(rngs, ℓ, sampler; initial_params = Θ)
+        @test isnothing(transition)
+        @test !KineticSamplers.warmup_done(sampler, state)
+        stats = KineticSamplers.getstats(state)
+        @test (stats.phase, stats.block, stats.steps) == (:adaptation, 0, 0)
+        @test isnan(getfield(stats, statistic))
+        State = typeof(state)
+        blocks = 0
+        while !KineticSamplers.warmup_done(sampler, state)
+            transition, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
+            blocks += 1
+            @test isnothing(transition)
+            @test typeof(state) == State
+        end
+        @test blocks == 300
+        @test KineticSamplers.getparams(state) == chains.state.θ
+        @test KineticSamplers.leaves(KineticSamplers.parameters(state)) == KineticSamplers.leaves(params)
+        @test isequal(KineticSamplers.warmup_history(state.warmup.pstate), history)
+        stats = KineticSamplers.getstats(state)
+        @test (stats.phase, stats.block, stats.steps) == (:adaptation, 300, 3000)
+        @test stats.step_size == params.step_size
+        @test !isnan(getfield(stats, statistic))
+        @test_throws "the warmup is done (see warmup_done): take sampling steps" KineticSamplers.step_warmup(
+            rngs, ℓ, sampler, state
+        )
+
+        _, expected = KineticSamplers.run(Xoshiro.(10 .+ (1:K)), ℓ, alg, params, chains, 10)
+        positions, state = KineticSamplers.step(Xoshiro.(10 .+ (1:K)), ℓ, sampler, state)
+        @test positions == expected.positions
+        @test typeof(state) == State
+        stats = KineticSamplers.getstats(state)
+        @test (stats.phase, stats.block, stats.steps) == (:sampling, 1, 10)
+        @test KineticSamplers.warmup_done(sampler, state)
+    end
+
+    @testset "a sampling step ends the warmup early" begin
+        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
+        sampler = KineticSampler(MCLMC(); adaptation = adapt)
+        rngs = Xoshiro.(1:K)
+        _, state = KineticSamplers.step(rngs, ℓ, sampler; initial_params = Θ)
+        _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
+        params = KineticSamplers.parameters(state)
+        _, expected = KineticSamplers.run(Xoshiro.(10 .+ (1:K)), ℓ, MCLMC(), params, copy(state.chains), 10)
+        positions, state = KineticSamplers.step(Xoshiro.(10 .+ (1:K)), ℓ, sampler, state)
+        @test positions == expected.positions
+        @test KineticSamplers.warmup_done(sampler, state)
+        @test (KineticSamplers.getstats(state).phase, KineticSamplers.getstats(state).block) == (:sampling, 1)
+        @test_throws "the warmup has ended: the state has taken a sampling step" KineticSamplers.step_warmup(
+            rngs, ℓ, sampler, state
+        )
+    end
+
+    @testset "a PooledAdaptation sets the block length" begin
+        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
+        @test KineticSampler(MCLMC(); adaptation = adapt, n = 10).n == 10
+        @test_throws "the block length n = 20 differs from the PooledAdaptation's, 10" KineticSampler(
+            MCLMC(); adaptation = adapt, n = 20
+        )
+        @test_throws "give the block length n of a sampler with fixed parameters" KineticSampler(
+            MCLMC(); adaptation = IsokineticParameters(0.4, 1.5, ones(d))
+        )
+        windowed = KineticSampler(MCLMC(); adaptation = KineticSamplers.PooledAdaptation(3000; block = 10))
+        @test_throws "a KineticSampler does not run the windows of a PooledAdaptation yet" KineticSamplers.step(
+            Xoshiro.(1:K), ℓ, windowed; initial_params = Θ
+        )
+    end
 end

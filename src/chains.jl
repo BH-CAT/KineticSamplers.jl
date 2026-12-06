@@ -45,6 +45,14 @@ function reposition_chains!(ℓ, chains::Chains, Θ)
     return chains
 end
 
+# Writes chains started at the columns of `Θ`, with fresh velocities from `rngs`, into the
+# memory of `chains`.
+function restart_chains!(rngs, ℓ, alg, chains::Chains, Θ)
+    fresh = init_chains(rngs, ℓ, alg, Θ)
+    foreach(copyto!, leaves(chains), leaves(fresh))
+    return chains
+end
+
 """
     KineticSamplers.chain(chains::Chains, k)
 
