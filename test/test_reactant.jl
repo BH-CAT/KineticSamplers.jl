@@ -1052,7 +1052,7 @@ end
             ≈, KineticSamplers.leaves(KineticSamplers.to_host(KineticSamplers.parameters(state))),
             KineticSamplers.leaves(KineticSamplers.to_host(params))
         ))
-        steps_history = KineticSamplers.warmup_history(state.warmup.pstate)
+        steps_history = KineticSamplers.warmup_history(state)
         @test steps_history.refit == history.refit && steps_history.restarted == history.restarted
         @test steps_history.step_size ≈ history.step_size
         @test sort(collect(first.(keys(target.programs)))) == [:block, :curvature, :restart, :start]
@@ -1095,10 +1095,10 @@ end
             ≈, KineticSamplers.leaves(KineticSamplers.to_host(KineticSamplers.parameters(state))),
             KineticSamplers.leaves(KineticSamplers.to_host(params))
         ))
-        pstate = state.warmup.pstate
-        @test length(pstate.refit_windows) == length(history.refit_windows)
-        @test pstate.trajectory_length ≈ history.trajectory_length
-        @test length(state.warmup.windows) == length(history.windows) == 2
+        steps_history = KineticSamplers.warmup_history(state)
+        @test length(steps_history.refit_windows) == length(history.refit_windows)
+        @test steps_history.trajectory_length ≈ history.trajectory_length
+        @test length(steps_history.windows) == length(history.windows) == 2
     end
 
     @testset "pooled warmup with a compiled target and batch means over every coordinate" begin

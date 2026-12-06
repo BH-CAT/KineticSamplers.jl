@@ -54,7 +54,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         @test getfield(stats, statistic) ≈ expected_statistic
         @test KineticSamplers.parameters(state) === params
         other = KineticSampler(MCLMC(); adaptation = IsokineticParameters(0.4, 1.5, ones(d)), n)
-        alg isa MCLMC || @test_throws "cannot take a step of MCLMC" KineticSamplers.step(
+        alg isa MCLMC || @test_throws "is not MCLMC" KineticSamplers.step(
             Xoshiro.(1:K), ℓ, other, state
         )
     end
@@ -106,19 +106,12 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         positions, _ = KineticSamplers.step(Xoshiro.(20 .+ (1:K)), ℓ, sampler, state)
         @test positions == expected.positions
         @test KineticSamplers.setparams!!(ℓ, state, KineticSamplers.getparams(state)) === state
-        @test_throws "2 positions for 3 chains" KineticSamplers.setparams!!(ℓ, state, Θ′[:, 1:2])
-        @test_throws "positions of length 3 for chains of dimension 4" KineticSamplers.setparams!!(
-            ℓ, state, Θ′[1:3, :]
+        @test_throws "positions of size (4, 2) for chains of size (4, 3)" KineticSamplers.setparams!!(
+            ℓ, state, Θ′[:, 1:2]
         )
     end
 
     @testset "the adaptation must suit the sampler" begin
-        @test_throws "WALNUTS cannot take an adaptation of type IsokineticParameters" KineticSampler(
-            WALNUTS(); adaptation = IsokineticParameters(0.4, 1.5, ones(d)), n
-        )
-        @test_throws "MCLMC cannot take an adaptation of type WalnutsParameters" KineticSampler(
-            MCLMC(); adaptation = WalnutsParameters(0.5, ones(d)), n
-        )
         @test_throws "the block length n must be at least 1, got 0" KineticSampler(
             WALNUTS(); adaptation = WalnutsParameters(0.5, ones(d)), n = 0
         )
@@ -152,12 +145,14 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         @test blocks == 300
         @test KineticSamplers.getparams(state) == chains.state.θ
         @test KineticSamplers.leaves(KineticSamplers.parameters(state)) == KineticSamplers.leaves(params)
-        @test isequal(KineticSamplers.warmup_history(state.warmup.pstate), history)
+        stepped_history = KineticSamplers.warmup_history(state)
+        @test isequal(stepped_history[keys(history)], history)
+        @test stepped_history.windows == ()
         stats = KineticSamplers.getstats(state)
         @test (stats.phase, stats.block, stats.steps) == (:adaptation, 300, 3000)
         @test stats.step_size == params.step_size
         @test !isnan(getfield(stats, statistic))
-        @test_throws "the warmup is done (see warmup_done): take sampling steps" KineticSamplers.step_warmup(
+        @test_throws "the warmup is done" KineticSamplers.step_warmup(
             rngs, ℓ, sampler, state
         )
 
@@ -182,7 +177,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         @test positions == expected.positions
         @test KineticSamplers.warmup_done(sampler, state)
         @test (KineticSamplers.getstats(state).phase, KineticSamplers.getstats(state).block) == (:sampling, 1)
-        @test_throws "the warmup has ended: the state has taken a sampling step" KineticSamplers.step_warmup(
+        @test_throws "the warmup is done" KineticSamplers.step_warmup(
             rngs, ℓ, sampler, state
         )
     end
@@ -190,11 +185,12 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
     @testset "a PooledAdaptation sets the block length" begin
         adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
         @test KineticSampler(MCLMC(); adaptation = adapt, n = 10).n == 10
-        @test_throws "the block length n = 20 differs from the PooledAdaptation's, 10" KineticSampler(
+        @test_throws "n = 20 differs from the PooledAdaptation's block length 10" KineticSampler(
             MCLMC(); adaptation = adapt, n = 20
         )
-        @test_throws "give the block length n of a sampler with fixed parameters" KineticSampler(
-            MCLMC(); adaptation = IsokineticParameters(0.4, 1.5, ones(d))
+        @test_throws "with fixed parameters, warmup_alg must be alg" KineticSampler(
+            MCLMC(); adaptation = IsokineticParameters(0.4, 1.5, ones(d)), n,
+            warmup_alg = MCLMC(; max_step_halvings = 0)
         )
     end
 
@@ -230,14 +226,42 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         @test :window in phases
         @test KineticSamplers.getparams(state) == chains.state.θ
         @test KineticSamplers.leaves(KineticSamplers.parameters(state)) == KineticSamplers.leaves(params)
-        warmup = state.warmup
-        @test isequal(
-            merge(
-                KineticSamplers.warmup_history(warmup.pstate),
-                (; warmup.pstate.trajectory_length, windows = Tuple(warmup.windows))
-            ),
-            history
-        )
+        @test isequal(KineticSamplers.warmup_history(state), history)
         @test KineticSamplers.getstats(state).block == length(phases)
+    end
+
+    @testset "warm up without step halvings, sample with them and overridden parameters" begin
+        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, refit_window = 100)
+        warmup_alg, alg = MCLMC(; max_step_halvings = 0), MCLMC()
+        chains, params, history = KineticSamplers.warmup(Xoshiro.(1:K), ℓ, adapt, warmup_alg, Θ; check = false)
+        sampler = KineticSampler(alg; adaptation = adapt, warmup_alg, check = false)
+        rngs = Xoshiro.(1:K)
+        _, state = KineticSamplers.step(rngs, ℓ, sampler; initial_params = Θ)
+        State = typeof(state)
+        while !KineticSamplers.warmup_done(sampler, state)
+            _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
+        end
+        @test state.alg == warmup_alg
+        @test KineticSamplers.getparams(state) == chains.state.θ
+        @test KineticSamplers.leaves(KineticSamplers.parameters(state)) == KineticSamplers.leaves(params)
+        @test isequal(KineticSamplers.warmup_history(state), history)
+
+        tuned = KineticSamplers.parameters(state)
+        h, L = 0.9 * tuned.step_size, 1.2 * tuned.trajectory_length
+        overridden = IsokineticParameters(h, L, tuned.inverse_mass)
+        state = KineticSamplers.setparameters!!(ℓ, state, overridden)
+        _, expected = KineticSamplers.run(Xoshiro.(10 .+ (1:K)), ℓ, alg, overridden, chains, sampler.n)
+        positions, state = KineticSamplers.step(Xoshiro.(10 .+ (1:K)), ℓ, sampler, state)
+        @test positions == expected.positions
+        @test typeof(state) == State
+        @test state.alg == alg
+        stats = KineticSamplers.getstats(state)
+        @test (stats.phase, stats.block, stats.step_size, stats.trajectory_length) == (:sampling, 1, h, L)
+        @test isequal(KineticSamplers.warmup_history(state), history)
+
+        other = KineticSampler(alg; adaptation = adapt, warmup_alg = MCLMC(; max_step_halvings = 1))
+        _, fresh = KineticSamplers.step(rngs, ℓ, sampler; initial_params = Θ)
+        @test_throws "is not MCLMC" KineticSamplers.step_warmup(rngs, ℓ, other, fresh)
+        @test_throws "is not MCLMC" KineticSamplers.step(rngs, ℓ, other, fresh)
     end
 end

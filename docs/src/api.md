@@ -42,6 +42,7 @@ getparams
 getstats
 setparams!!
 setparameters!!
+warmup_history
 RecordPositions
 NoPositions
 ```

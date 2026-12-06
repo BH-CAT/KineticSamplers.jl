@@ -1,15 +1,16 @@
 """
-    KineticSampler(alg; adaptation, n = nothing, recorder = RecordPositions(), check = true)
+    KineticSampler(alg; adaptation, n = nothing, recorder = RecordPositions(), check = true, warmup_alg = alg)
 
 The configuration of `K` chains of the sampler `alg` that [`KineticSamplers.step`](@ref)
 advances one block of `n` integrator steps at a time. `adaptation` is either the sampler's
 fixed parameters, [`WalnutsParameters`](@ref) for [`WALNUTS`](@ref) or
 [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref), or a
-[`PooledAdaptation`](@ref) that [`KineticSamplers.step_warmup`](@ref) runs one block at a time.
-With fixed parameters there is no warmup: [`KineticSamplers.warmup_done`](@ref) is always true,
-[`KineticSamplers.step_warmup`](@ref) is [`KineticSamplers.step`](@ref), and `n` must be given.
-With a `PooledAdaptation`, `n` is its block length (see `block_length`), and with `check` the
-MCLMC warmup ends with [`check_energy`](@ref) as in [`KineticSamplers.warmup`](@ref). `recorder`
+[`PooledAdaptation`](@ref) that [`KineticSamplers.step_warmup`](@ref) runs one block at a time
+with the sampler `warmup_alg`, of the type of `alg` (for example [`MCLMC`](@ref) without step
+halvings). With fixed parameters there is no warmup: [`KineticSamplers.warmup_done`](@ref) is always true,
+[`KineticSamplers.step_warmup`](@ref) is [`KineticSamplers.step`](@ref), `n` must be given
+and `warmup_alg` must be `alg`. With a `PooledAdaptation`, `n` is its block length for
+`warmup_alg` (see `block_length`), and with `check` the MCLMC warmup ends with [`check_energy`](@ref) as in [`KineticSamplers.warmup`](@ref). `recorder`
 decides what a sampling block's transition holds: [`RecordPositions`](@ref)`()` the positions
 of its steps, `d × n × K`, and [`NoPositions`](@ref)`()` none (`nothing`); warmup blocks record
 none.
@@ -27,41 +28,33 @@ struct KineticSampler{A <: AbstractKineticSampler, P, R <: Union{RecordPositions
     n::Int
     recorder::R
     check::Bool
-    function KineticSampler{A, P, R}(alg, adaptation, n, recorder, check) where {A, P, R}
-        check_adaptation(alg, adaptation)
-        n = sampler_block_length(alg, adaptation, n)
+    warmup_alg::A
+    function KineticSampler{A, P, R}(alg, adaptation, n, recorder, check, warmup_alg) where {A, P, R}
+        n = sampler_block_length(adaptation, alg, warmup_alg, n)
         n >= 1 || throw(ArgumentError("the block length n must be at least 1, got $n"))
-        return new{A, P, R}(alg, adaptation, n, recorder, check)
+        return new{A, P, R}(alg, adaptation, n, recorder, check, warmup_alg)
     end
 end
 
-KineticSampler(alg; adaptation, n = nothing, recorder = RecordPositions(), check = true) =
+KineticSampler(alg; adaptation, n = nothing, recorder = RecordPositions(), check = true, warmup_alg = alg) =
     KineticSampler{typeof(alg), typeof(adaptation), typeof(recorder)}(
-    alg, adaptation, n, recorder, check
+    alg, adaptation, n, recorder, check, warmup_alg
 )
 
-check_adaptation(::WALNUTS, ::WalnutsParameters) = nothing
-check_adaptation(::AbstractIsokinetic, ::IsokineticParameters) = nothing
-check_adaptation(alg, ::PooledAdaptation) = nothing
-check_adaptation(alg, adaptation) = throw(
-    ArgumentError(
-        "$(nameof(typeof(alg))) cannot take an adaptation of type " *
-            "$(nameof(typeof(adaptation))): give WalnutsParameters for WALNUTS, " *
-            "IsokineticParameters for MAMS and MCLMC, or a PooledAdaptation"
-    )
-)
-
-sampler_block_length(alg, adaptation, n) = isnothing(n) ?
-    throw(ArgumentError("give the block length n of a sampler with fixed parameters")) : n
-function sampler_block_length(alg, adapt::PooledAdaptation, n)
-    m = block_length(adapt, alg)
-    something(n, m) == m || throw(
-        ArgumentError(
-            "the block length n = $n differs from the PooledAdaptation's, $m: set it with " *
-                "the adaptation's `block`"
-        )
-    )
+function sampler_block_length(adapt::PooledAdaptation, alg, warmup_alg, n)
+    m = block_length(adapt, warmup_alg)
+    something(n, m) == m || throw(ArgumentError("n = $n differs from the PooledAdaptation's block length $m"))
     return m
+end
+
+sampler_block_length(params::WalnutsParameters, alg::WALNUTS, warmup_alg, n) =
+    fixed_block_length(alg, warmup_alg, n)
+sampler_block_length(params::IsokineticParameters, alg::AbstractIsokinetic, warmup_alg, n) =
+    fixed_block_length(alg, warmup_alg, n)
+
+function fixed_block_length(alg, warmup_alg, n)
+    warmup_alg == alg || throw(ArgumentError("with fixed parameters, warmup_alg must be alg"))
+    return n
 end
 
 const FixedSampler = KineticSampler{<:Any, <:Union{WalnutsParameters, IsokineticParameters}}
@@ -70,7 +63,8 @@ const PooledSampler = KineticSampler{<:Any, <:PooledAdaptation}
 """
     KineticState
 
-The state of the chains of a [`KineticSampler`](@ref): its sampler `alg`, the chains, the
+The state of the chains of a [`KineticSampler`](@ref): the sampler of its last block (its
+`warmup_alg` in the warmup, its `alg` from the first sampling step on), the chains, the
 trace of the last sampling block (uninitialized before the first), the parameters the next
 block runs with, the phase, the blocks and integrator steps per chain taken in it, and the
 warmup's adaptation state and buffers (`nothing` with fixed parameters). With fixed parameters
@@ -153,7 +147,8 @@ end
 
 function step(rngs, ℓ, sampler::PooledSampler; initial_params)
     target = as_target(ℓ)
-    (; alg, adaptation, n) = sampler
+    (; adaptation, n) = sampler
+    alg = sampler.warmup_alg
     pstate = init(adaptation, alg, initial_params)
     chains = init_chains(rngs, target, alg, initial_params)
     mass = to_backend(target.backend, pstate.inverse_mass)
@@ -164,23 +159,22 @@ function step(rngs, ℓ, sampler::PooledSampler; initial_params)
         host_matrix(chains.state.θ), host_matrix(chains.state.θ), host_matrix(chains.state.grad),
         Any[], :adaptation, nothing, nothing, Any[], 0, false
     )
-    trace = block_trace(backend, sampler.recorder, alg, chains, n, params)
+    trace = block_trace(backend, sampler.recorder, sampler.alg, chains, n, params)
     return nothing, KineticState(alg, chains, trace, params, :adaptation, 0, 0, warmup)
 end
 
 function step(rngs, ℓ, sampler::KineticSampler, state::KineticState)
     target = as_target(ℓ)
     (; alg, n, recorder) = sampler
-    check_state_alg(alg, state)
+    state.phase === :sampling ? check_state_alg(alg, state) : check_state_alg(sampler.warmup_alg, state)
     chains, trace = run_block(rngs, target, alg, state.params, state.chains, state.trace, n, recorder)
     block, steps = state.phase === :sampling ? (state.block, state.steps) : (0, 0)
     next = KineticState(alg, chains, trace, state.params, :sampling, block + 1, steps + n, state.warmup)
     return transition(recorder, trace), next
 end
 
-check_state_alg(alg, state) = state.alg == alg || throw(
-    ArgumentError("a state of $(nameof(typeof(state.alg))) cannot take a step of $(nameof(typeof(alg)))")
-)
+check_state_alg(alg, state) =
+    state.alg == alg || throw(ArgumentError("the state's sampler $(state.alg) is not $alg"))
 
 transition(::RecordPositions, trace) = trace.positions
 transition(::NoPositions, trace) = nothing
@@ -203,15 +197,11 @@ step_warmup(rngs, ℓ, sampler::FixedSampler, state::KineticState) = step(rngs, 
 
 function step_warmup(rngs, ℓ, sampler::PooledSampler, state::KineticState)
     target = as_target(ℓ)
-    (; alg, adaptation, n) = sampler
+    (; adaptation, n) = sampler
+    alg = sampler.warmup_alg
+    warmup_done(sampler, state) && throw(ArgumentError("the warmup is done"))
     check_state_alg(alg, state)
-    state.phase === :sampling && throw(
-        ArgumentError("the warmup has ended: the state has taken a sampling step")
-    )
     warmup = state.warmup
-    warmup.done && throw(
-        ArgumentError("the warmup is done (see warmup_done): take sampling steps")
-    )
     backend = target.backend
     rngs = backend_rngs(backend, rngs)
     chains = state.chains
@@ -238,7 +228,8 @@ function step_warmup(rngs, ℓ, sampler::PooledSampler, state::KineticState)
 end
 
 function adaptation_block!(warmup::PooledWarmup, rngs, target, sampler, params, chains)
-    (; alg, adaptation, n) = sampler
+    (; adaptation, n) = sampler
+    alg = sampler.warmup_alg
     pstate = warmup.pstate
     copyto!(warmup.from, chains.state.θ)
     chains, warmup.trace = run_block(rngs, target, alg, params, chains, warmup.trace, n, NoPositions())
@@ -268,7 +259,8 @@ function window_block!(warmup::PooledWarmup, rngs, target, alg, params, chains, 
 end
 
 function final_block!(warmup::PooledWarmup, rngs, target, sampler, params, chains, d)
-    (; alg, adaptation, n) = sampler
+    (; adaptation, n) = sampler
+    alg = sampler.warmup_alg
     pstate = warmup.pstate
     chains, warmup.trace = run_block(rngs, target, alg, params, chains, warmup.trace, n, NoPositions())
     pstate.step_size, _ = update_block(pstate.step_size, adaptation, alg, warmup.trace, d)
@@ -282,7 +274,8 @@ end
 # parameters of the next block. Work that reads the chains' positions (the window rows) waits
 # for the next `step_warmup`, so that it follows the caller's `setparams!!`.
 function advance!(warmup::PooledWarmup, sampler, target, d, phase)
-    (; alg, adaptation) = sampler
+    (; adaptation) = sampler
+    alg = sampler.warmup_alg
     pstate = warmup.pstate
     window = warmup.window
     if !isnothing(window)
@@ -362,7 +355,8 @@ function end_windows!(warmup::PooledWarmup, adapt, alg)
 end
 
 function end_adaptation!(pstate::PooledState, sampler, target)
-    (; alg, adaptation) = sampler
+    (; adaptation) = sampler
+    alg = sampler.warmup_alg
     if curvature_capped(adaptation, alg) && isnothing(pstate.last_fit)
         if !isempty(pstate.store.records)
             cap_step_size!(pstate, adaptation, target)
@@ -376,7 +370,8 @@ end
 
 # Ends the warmup and returns the parameters reached.
 function end_warmup!(warmup::PooledWarmup, sampler, d)
-    (; alg, adaptation) = sampler
+    (; adaptation) = sampler
+    alg = sampler.warmup_alg
     pstate = warmup.pstate
     warn_restarts(pstate.history)
     !metropolis_adjusted(alg) && sampler.check &&
@@ -414,11 +409,8 @@ new values.
 """
 function setparams!!(ℓ, state::KineticState, Θ)
     target = as_target(ℓ)
-    d, K = size(getparams(state))
-    size(Θ, 2) == K || throw(DimensionMismatch("$(size(Θ, 2)) positions for $K chains"))
-    size(Θ, 1) == d || throw(
-        DimensionMismatch("positions of length $(size(Θ, 1)) for chains of dimension $d")
-    )
+    size(Θ) == size(getparams(state)) ||
+        throw(DimensionMismatch("positions of size $(size(Θ)) for chains of size $(size(getparams(state)))"))
     # Under Reactant the chains' memory is donated, so it cannot also be read as `Θ`.
     Θ === getparams(state) && return state
     reposition_chains!(target, state.chains, Θ)
@@ -473,6 +465,20 @@ The parameters the next block from `state` runs with, on the target's backend.
 parameters(state::KineticState) = state.params
 
 """
+    KineticSamplers.warmup_history(state::KineticState)
+
+The history of the warmup of a [`PooledAdaptation`](@ref) in `state` so far, as
+[`KineticSamplers.warmup`](@ref) returns it at the end: the adaptation's history per block
+(`step_size`, `refit`, `restarted`, ...), the curvature caps, the refit windows, the trajectory length and
+the windows completed.
+"""
+function warmup_history(state::KineticState)
+    warmup = state.warmup
+    pstate = warmup.pstate
+    return merge(warmup_history(pstate), (; pstate.trajectory_length, windows = Tuple(warmup.windows)))
+end
+
+"""
     KineticSamplers.setparameters!!(target, state::KineticState, params)
 
 `state` with the parameters `params` for the next blocks, moved to the backend of `target`.
@@ -486,12 +492,8 @@ the parameters again. Only the state returned may be used afterward.
 function setparameters!!(ℓ, state::KineticState, params)
     target = as_target(ℓ)
     moved = to_backend(target.backend, params)
-    typeof(moved) == typeof(state.params) || throw(
-        ArgumentError(
-            "the parameters must keep the type $(typeof(state.params)) of the state's, got " *
-                "$(typeof(moved))"
-        )
-    )
+    typeof(moved) == typeof(state.params) ||
+        throw(ArgumentError("the parameters must keep the type $(typeof(state.params))"))
     return KineticState(
         state.alg, state.chains, state.trace, moved, state.phase, state.block, state.steps,
         state.warmup
