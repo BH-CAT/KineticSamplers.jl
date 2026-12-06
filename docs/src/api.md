@@ -30,6 +30,21 @@ FullRefresh
 LangevinRefresh
 ```
 
+## Stepping
+
+```@docs
+KineticSampler
+KineticState
+step
+step_warmup
+warmup_done
+getparams
+getstats
+setparameters!!
+RecordPositions
+NoPositions
+```
+
 ## Running
 
 ```@docs

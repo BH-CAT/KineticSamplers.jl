@@ -212,3 +212,7 @@ run_block(rngs, target::Target, alg, params, chains, trace, n, recorder) =
 
 run_block_chains(::Nothing, rngs, target, alg, params, chains, trace, n, recorder) =
     run_recorded(rngs, target.ℓ, alg, params, chains, n, recorder)
+
+# An uninitialized trace of the type `run_block` returns for `n` steps of `chains` on `backend`.
+block_trace(::Nothing, recorder, alg, chains, n, params) =
+    chains_trace(recorder, alg, chains.state.θ, n, params)

@@ -357,8 +357,7 @@ function KineticSamplers.run_block_chains(
     rngs = KineticSamplers.backend_rngs(backend, rngs)
     params, chains, recorder = device(params), device(chains), device(recorder)
     if isnothing(trace)
-        Θ = Array{Reactant.unwrapped_eltype(chains.state.θ)}(undef, size(chains.state.θ))
-        trace = device(KineticSamplers.chains_trace(recorder, alg, Θ, n, params))
+        trace = KineticSamplers.block_trace(backend, recorder, alg, chains, n, params)
     end
     args = (rngs, params, chains, trace, recorder)
     key = (:block, alg, n, map(signature, args)...)
@@ -375,6 +374,12 @@ function KineticSamplers.run_block_chains(
     end
     program(args...)
     return chains, trace
+end
+
+function KineticSamplers.block_trace(::AutoReactant, recorder, alg, chains, n, params)
+    params, recorder = device(params), device(recorder)
+    Θ = Array{Reactant.unwrapped_eltype(chains.state.θ)}(undef, size(chains.state.θ))
+    return device(KineticSamplers.chains_trace(recorder, alg, Θ, n, params))
 end
 
 KineticSamplers.to_backend(::AutoReactant, x) = device(x)

@@ -52,6 +52,7 @@ same_warmup((chains, params, history), (other_chains, other_params, other_histor
     include("test_kernel.jl")
     include("test_isokinetic.jl")
     include("test_chains.jl")
+    include("test_interface.jl")
     include("test_involution.jl")
     include("test_adaptation.jl")
     include("test_pooled_adaptation.jl")

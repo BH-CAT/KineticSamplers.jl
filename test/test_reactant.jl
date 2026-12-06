@@ -801,6 +801,44 @@ end
         @test length(target.programs) == 4
     end
 
+    @testset "compiled steps of a KineticSampler reuse the state's memory" begin
+        d, K, n = 6, 2, 20
+        scales = collect(range(0.5, 2.0; length = d))
+        ℓ = EnzymeTarget(gaussian_logp(scales), d)
+        alg = KineticSamplers.MCLMC()
+        Θ = randn(Xoshiro(1), d, K)
+        seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 5k])) for k in 1:K]
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        mass = exp.(0.1 .* randn(Xoshiro(2), d))
+        params = KineticSamplers.IsokineticParameters(0.5, 2.0, mass)
+        sampler = KineticSampler(alg; adaptation = params, n)
+        _, state = KineticSamplers.step(seeds(), target, sampler; initial_params = Θ)
+        @test KineticSamplers.parameters(state).step_size isa ConcreteRNumber
+        plain_chains, plain =
+            KineticSamplers.run(seeds(), target, alg, params, KineticSamplers.init_chains(seeds(), target, alg, Θ), n)
+        rngs = seeds()
+        positions, first_state = KineticSamplers.step(rngs, target, sampler, state)
+        @test first_state.chains === state.chains && first_state.trace === state.trace
+        @test typeof(first_state) == typeof(state)
+        @test positions === first_state.trace.positions
+        @test Array(positions) ≈ Array(plain.positions)
+        @test Array(KineticSamplers.getparams(first_state)) ≈ Array(plain_chains.state.θ)
+        stats = KineticSamplers.getstats(first_state)
+        @test (stats.phase, stats.block, stats.steps) == (:sampling, 1, n)
+        @test stats.step_size == 0.5 && stats.trajectory_length == 2.0
+        @test stats.energy_variance ≈ mean(abs2, Array(plain.energy_error)) / d
+        positions, second_state = KineticSamplers.step(rngs, target, sampler, first_state)
+        @test second_state.chains === state.chains && second_state.trace === first_state.trace
+        programs = length(target.programs)
+        overridden = KineticSamplers.setparameters!!(
+            target, second_state, KineticSamplers.IsokineticParameters(0.25, 1.0, mass)
+        )
+        _, overridden = KineticSamplers.step(rngs, target, sampler, overridden)
+        @test length(target.programs) == programs
+        @test typeof(overridden) == typeof(state)
+        @test KineticSamplers.getstats(overridden).step_size == 0.25
+    end
+
     @testset "compiled curvature matches the dense Hessian: $name" for (name, quartic) in [
             ("forward over Enzyme's gradient", A -> EnzymeTarget(TestLogp(:quartic; A), 5)),
             ("forward over an analytic gradient", Quartic),
