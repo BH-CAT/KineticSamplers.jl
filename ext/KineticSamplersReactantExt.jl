@@ -326,15 +326,21 @@ function KineticSamplers.start_chains(backend::AutoReactant, rngs, target, alg, 
     return program(args...)
 end
 
-function KineticSamplers.reposition_backend_chains(::AutoReactant, target, alg, chains, Θ)
+# The program writes the new positions into the memory of `chains` with `copyto!`, so it donates
+# them and reuses their memory.
+function KineticSamplers.reposition_backend_chains!(::AutoReactant, target, chains, Θ)
     args = (device(chains), device(Θ))
-    key = (:reposition, alg, map(signature, args)...)
+    key = (:reposition, map(signature, args)...)
     program = compiled!(target, key) do
         ℓ = target.ℓ
-        moved(chains, Θ) = KineticSamplers.reposition_chains(ℓ, alg, chains, Θ)
-        @compile moved(args...)
+        function reposition!(chains, Θ)
+            KineticSamplers.reposition_chains!(ℓ, chains, Θ)
+            return nothing
+        end
+        @compile reposition!(args...)
     end
-    return program(args...)
+    program(args...)
+    return first(args)
 end
 
 function KineticSamplers.run_chains(backend::AutoReactant, rngs, target, alg, params, chains, n)

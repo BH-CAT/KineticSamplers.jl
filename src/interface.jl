@@ -13,8 +13,9 @@ what a block's transition holds: [`RecordPositions`](@ref)`()` the positions of 
 The sampler holds no chain values: positions, parameters in use, counters and buffers live in
 the [`KineticState`](@ref) that the steps return. The functions of the stepping interface,
 [`KineticSamplers.step`](@ref), [`KineticSamplers.step_warmup`](@ref),
-[`KineticSamplers.warmup_done`](@ref), [`KineticSamplers.getparams`](@ref) and
-[`KineticSamplers.getstats`](@ref), have the names and meanings of those of ComradeSamplers.
+[`KineticSamplers.warmup_done`](@ref), [`KineticSamplers.getparams`](@ref),
+[`KineticSamplers.getstats`](@ref) and [`KineticSamplers.setparams!!`](@ref), have the names
+and meanings of those of ComradeSamplers.
 """
 struct KineticSampler{A <: AbstractKineticSampler, P, R <: Union{RecordPositions, NoPositions}}
     alg::A
@@ -128,6 +129,30 @@ warmup_done(::FixedSampler, ::KineticState) = true
 The chains' positions, `d × K`. They may share memory with `state` until the next step.
 """
 getparams(state::KineticState) = state.chains.state.θ
+
+"""
+    KineticSamplers.setparams!!(target, state::KineticState, Θ)
+
+`state` with its chains at the columns of `Θ` (`d × K`), written into the memory of the chains
+of `state` together with the log density and gradient of `target` at them. Isokinetic chains
+keep their velocities, which are independent of the position in the dynamics' stationary
+distribution, so this suits a move that leaves the target invariant in the position alone.
+Only the state returned may be used afterward; arrays from
+[`KineticSamplers.getparams`](@ref) and [`KineticSamplers.getstats`](@ref) of `state` hold the
+new values.
+"""
+function setparams!!(ℓ, state::KineticState, Θ)
+    target = as_target(ℓ)
+    d, K = size(getparams(state))
+    size(Θ, 2) == K || throw(DimensionMismatch("$(size(Θ, 2)) positions for $K chains"))
+    size(Θ, 1) == d || throw(
+        DimensionMismatch("positions of length $(size(Θ, 1)) for chains of dimension $d")
+    )
+    # Under Reactant the chains' memory is donated, so it cannot also be read as `Θ`.
+    Θ === getparams(state) && return state
+    reposition_chains!(target, state.chains, Θ)
+    return state
+end
 
 """
     KineticSamplers.getstats(state::KineticState)

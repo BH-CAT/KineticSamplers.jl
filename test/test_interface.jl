@@ -86,6 +86,32 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         )
     end
 
+    @testset "positions set in the chains' memory: $name" for (name, alg, params, _) in samplers
+        sampler = KineticSampler(alg; adaptation = params, n)
+        _, state = KineticSamplers.step(Xoshiro.(1:K), ℓ, sampler; initial_params = Θ)
+        _, state = KineticSamplers.step(Xoshiro.(10 .+ (1:K)), ℓ, sampler, state)
+        chain_leaves = KineticSamplers.leaves(state.chains)
+        velocities = alg isa WALNUTS ? nothing : copy(state.chains.state.u)
+        Θ′ = randn(Xoshiro(3), d, K)
+        state = KineticSamplers.setparams!!(ℓ, state, Θ′)
+        @test all(map(===, KineticSamplers.leaves(state.chains), chain_leaves))
+        @test KineticSamplers.getparams(state) == Θ′
+        alg isa WALNUTS || @test state.chains.state.u == velocities
+        for k in 1:K
+            logp, grad = KineticSamplers.logdensity_and_gradient(ℓ, Θ′[:, k])
+            @test KineticSamplers.getstats(state).logp[k] == logp
+            @test state.chains.state.grad[:, k] == grad
+        end
+        _, expected = KineticSamplers.run(Xoshiro.(20 .+ (1:K)), ℓ, alg, params, copy(state.chains), n)
+        positions, _ = KineticSamplers.step(Xoshiro.(20 .+ (1:K)), ℓ, sampler, state)
+        @test positions == expected.positions
+        @test KineticSamplers.setparams!!(ℓ, state, KineticSamplers.getparams(state)) === state
+        @test_throws "2 positions for 3 chains" KineticSamplers.setparams!!(ℓ, state, Θ′[:, 1:2])
+        @test_throws "positions of length 3 for chains of dimension 4" KineticSamplers.setparams!!(
+            ℓ, state, Θ′[1:3, :]
+        )
+    end
+
     @testset "the adaptation must suit the sampler" begin
         @test_throws "WALNUTS cannot take an adaptation of type IsokineticParameters" KineticSampler(
             WALNUTS(); adaptation = IsokineticParameters(0.4, 1.5, ones(d)), n

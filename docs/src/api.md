@@ -40,6 +40,7 @@ step_warmup
 warmup_done
 getparams
 getstats
+setparams!!
 setparameters!!
 RecordPositions
 NoPositions
@@ -50,7 +51,6 @@ NoPositions
 ```@docs
 init
 init_chains
-reposition_chains
 run
 kernel_step
 parameters

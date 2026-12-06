@@ -10,7 +10,7 @@ with gradients (`capabilities`, `dimension` and `logdensity_and_gradient`) and, 
   loaded, and run on Reactant's default device. The log density must trace under Reactant.
 
 [`KineticSamplers.warmup`](@ref) with a [`PooledAdaptation`](@ref),
-[`KineticSamplers.init_chains`](@ref), [`KineticSamplers.reposition_chains`](@ref) and the
+[`KineticSamplers.init_chains`](@ref), [`KineticSamplers.setparams!!`](@ref) and the
 [`KineticSamplers.run`](@ref) of [`Chains`](@ref) take a target in place of `ℓ`; given `ℓ`
 itself, they run it as `Target(ℓ)`. With Reactant they
 compile each program the first time they need it and keep it in the target, keyed on the
@@ -173,17 +173,11 @@ init_chains(rngs, target::Target, alg, Θ) = start_chains(target.backend, rngs, 
 
 start_chains(::Nothing, rngs, target, alg, Θ) = init_chains(rngs, target.ℓ, alg, Θ)
 
-"""
-    KineticSamplers.reposition_chains(target::KineticSamplers.Target, alg, chains::Chains, Θ)
+reposition_chains!(target::Target, chains::Chains, Θ) =
+    reposition_backend_chains!(target.backend, target, chains, Θ)
 
-The [`KineticSamplers.reposition_chains`](@ref) of `chains` to the columns of `Θ` for the log
-density of `target`, on its backend (see [`KineticSamplers.Target`](@ref)).
-"""
-reposition_chains(target::Target, alg, chains::Chains, Θ) =
-    reposition_backend_chains(target.backend, target, alg, chains, Θ)
-
-reposition_backend_chains(::Nothing, target, alg, chains, Θ) =
-    reposition_chains(target.ℓ, alg, chains, Θ)
+reposition_backend_chains!(::Nothing, target, chains, Θ) =
+    reposition_chains!(target.ℓ, chains, Θ)
 
 """
     KineticSamplers.run(rngs, target::KineticSamplers.Target, alg, params, chains::Chains, n)

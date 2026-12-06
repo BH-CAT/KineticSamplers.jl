@@ -786,19 +786,6 @@ end
         @test length(target.programs) == 2
         KineticSamplers.run(by_target, target, alg, params, target_chains, 2n)
         @test length(target.programs) == 3
-        # Repositioned chains keep their velocities and match the host.
-        Θ′ = randn(Xoshiro(3), d, K)
-        moved = KineticSamplers.reposition_chains(target, alg, target_chains, Θ′)
-        s = target_chains.state
-        host_chains = KineticSamplers.Chains(
-            KineticSamplers.IsokineticState(Array(s.θ), Array(s.u), Array(s.logp), Array(s.grad))
-        )
-        host_moved = KineticSamplers.reposition_chains(ℓ, alg, host_chains, Θ′)
-        @test Array(moved.state.θ) == Θ′
-        @test Array(moved.state.u) == Array(target_chains.state.u)
-        @test Array(moved.state.logp) ≈ host_moved.state.logp
-        @test Array(moved.state.grad) ≈ host_moved.state.grad
-        @test length(target.programs) == 4
     end
 
     @testset "compiled steps of a KineticSampler reuse the state's memory" begin
@@ -837,6 +824,29 @@ end
         @test length(target.programs) == programs
         @test typeof(overridden) == typeof(state)
         @test KineticSamplers.getstats(overridden).step_size == 0.25
+        # Positions set between steps go into the chains' memory and keep the velocities.
+        Θ′ = randn(Xoshiro(3), d, K)
+        chain_leaves = KineticSamplers.leaves(overridden.chains)
+        u = Array(overridden.chains.state.u)
+        programs = length(target.programs)
+        moved = KineticSamplers.setparams!!(target, overridden, Θ′)
+        @test all(map(===, KineticSamplers.leaves(moved.chains), chain_leaves))
+        @test Array(KineticSamplers.getparams(moved)) == Θ′
+        @test Array(moved.chains.state.u) == u
+        for k in 1:K
+            logp, grad = KineticSamplers.logdensity_and_gradient(ℓ, Θ′[:, k])
+            @test Array(moved.chains.state.logp)[k] ≈ logp
+            @test Array(moved.chains.state.grad)[:, k] ≈ grad
+        end
+        @test length(target.programs) == programs + 1
+        moved = KineticSamplers.setparams!!(target, moved, Θ′ .+ 1)
+        @test length(target.programs) == programs + 1
+        moved = KineticSamplers.setparams!!(target, moved, copy(KineticSamplers.getparams(moved)))
+        @test Array(KineticSamplers.getparams(moved)) == Θ′ .+ 1
+        moved = KineticSamplers.setparams!!(target, moved, KineticSamplers.getparams(moved))
+        @test Array(KineticSamplers.getparams(moved)) == Θ′ .+ 1
+        _, after = KineticSamplers.step(rngs, target, sampler, moved)
+        @test after.chains === state.chains
     end
 
     @testset "compiled curvature matches the dense Hessian: $name" for (name, quartic) in [
