@@ -1192,14 +1192,18 @@ end
         # The coupled runs take the step size and the substeps as traced numbers: one block
         # program serves every round. At h = 0.4 the stiff coordinate's variance bias is a clear
         # excess in runs of 800 steps.
-        tuned, chains, rounds = KineticSamplers.tune_step_size(
-            seeds(), target, alg, params, start(),
+        sampler = KineticSamplers.KineticSampler(alg; adaptation = params, n)
+        state = KineticSamplers.initialize([Xoshiro(k) for k in 1:K], target, sampler, Θ)
+        checked, rounds = KineticSamplers.tune_step_size(
+            seeds(), target, sampler, state,
             KineticSamplers.BiasCheck(; steps = 800, batch = 50, max_mean_bias = 0.05, max_variance_bias = 0.03)
         )
+        tuned = KineticSamplers.parameters(checked)
         @test length(rounds) > 1
         @test first(rounds).rejected
-        @test tuned.step_size == last(rounds).step_size < 0.4 && last(rounds).accepted
-        @test chains.state.θ isa Reactant.ConcreteRArray
+        @test typeof(tuned) == typeof(KineticSamplers.parameters(state))
+        @test KineticSamplers.host_leaf(tuned.step_size) == last(rounds).step_size < 0.4 && last(rounds).accepted
+        @test KineticSamplers.getparams(checked) isa Reactant.ConcreteRArray
         @test count(key -> first(key) === :block, keys(target.programs)) == 2
     end
 end

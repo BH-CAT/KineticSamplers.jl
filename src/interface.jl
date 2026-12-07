@@ -171,7 +171,7 @@ generators afresh at every step; device generators from
 function step(rngs, ℓ, sampler::KineticSampler, state::KineticState)
     target = as_target(ℓ)
     (; alg, n, recorder) = sampler
-    state.phase === :sampling ? check_state_alg(alg, state) : check_state_alg(sampler.warmup_alg, state)
+    check_state_alg(sampler, state)
     chains, trace = run_block(rngs, target, alg, state.params, state.chains, state.trace, n, recorder)
     block, steps = state.phase === :sampling ? (state.block, state.steps) : (0, 0)
     next = KineticState(alg, chains, trace, state.params, :sampling, block + 1, steps + n, state.warmup)
@@ -180,6 +180,12 @@ end
 
 check_state_alg(alg, state) =
     state.alg == alg || throw(ArgumentError("the state's sampler $(state.alg) is not $alg"))
+check_state_alg(sampler::KineticSampler, state) =
+    check_state_alg(state.phase === :sampling ? sampler.alg : sampler.warmup_alg, state)
+
+with_chains(state::KineticState, chains) = KineticState(
+    state.alg, chains, state.trace, state.params, state.phase, state.block, state.steps, state.warmup
+)
 
 transition(::RecordPositions, trace) = trace.positions
 transition(::NoPositions, trace) = nothing
@@ -460,6 +466,29 @@ block_statistic(::Unadjusted, alg, trace, d, h) =
 
 block_mean(f, ::Nothing, name, h) = oftype(h, NaN)
 block_mean(f, trace, name, h) = mean_of(f.(Array(getfield(trace, name))))
+
+"""
+    energy_statistics(state::KineticState)
+
+The energy statistics of the last block of `state` (see [`KineticSamplers.getstats`](@ref)),
+whose algorithm must record energy errors (MCLMC or MAMS).
+"""
+energy_statistics(state::KineticState) =
+    energy_statistics(last_trace_checked(state), size(getparams(state), 1))
+
+"""
+    check_energy(state::KineticState; kwargs...)
+
+[`check_energy`](@ref) of the last block of `state`, as for
+[`energy_statistics`](@ref)`(state)`. Between sampling steps, or after overriding the
+parameters with [`KineticSamplers.setparameters!!`](@ref) and taking a step, it checks the
+parameters where the chains are.
+"""
+check_energy(state::KineticState; kwargs...) =
+    check_energy(last_trace_checked(state), size(getparams(state), 1); kwargs...)
+
+last_trace_checked(state::KineticState) =
+    state.block == 0 ? throw(ArgumentError("the state has run no block")) : last_trace(state)
 
 """
     KineticSamplers.parameters(state::KineticState)
