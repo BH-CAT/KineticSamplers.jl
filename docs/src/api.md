@@ -44,6 +44,8 @@ getstats
 setparams!!
 setparameters!!
 warmup_history
+to_host
+to_backend
 RecordPositions
 NoPositions
 ```
@@ -61,8 +63,6 @@ WalnutsState
 IsokineticState
 Chains
 warmup
-WarmupCheckpoint
-check_resume
 replay_failure
 ```
 

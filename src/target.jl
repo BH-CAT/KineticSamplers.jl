@@ -9,7 +9,8 @@ with gradients (`capabilities`, `dimension` and `logdensity_and_gradient`) and, 
 - `ADTypes.AutoReactant()`: programs that the samplers compile with Reactant, which must be
   loaded, and run on Reactant's default device. The log density must trace under Reactant.
 
-[`KineticSamplers.warmup`](@ref) with a [`PooledAdaptation`](@ref),
+The stepping functions of a [`KineticSampler`](@ref) ([`KineticSamplers.initialize`](@ref),
+[`KineticSamplers.step`](@ref), [`KineticSamplers.step_warmup`](@ref)),
 [`KineticSamplers.init_chains`](@ref), [`KineticSamplers.setparams!!`](@ref) and the
 [`KineticSamplers.run`](@ref) of [`Chains`](@ref) take a target in place of `ℓ`; given `ℓ`
 itself, they run it as `Target(ℓ)`. With Reactant they
@@ -22,7 +23,7 @@ before repeated runs are not copied again. Each run returns a new chain state an
 device, whose memory Reactant frees when Julia's garbage collector finalizes them. A generator
 is either a `Reactant.ReactantRNG` whose seed is on the device, which advances there, or a host
 `Random.AbstractRNG`, from which each call draws two `UInt64`s to seed a `ReactantRNG` for its
-chain (see [`KineticSamplers.backend_rngs`](@ref)); the warmup draws them once, at its start.
+chain (see [`KineticSamplers.backend_rngs`](@ref)).
 Equal host generators thus give equal draws.
 """
 struct Target{L, B}
@@ -93,7 +94,7 @@ as_target(ℓ) = Target(ℓ)
 
 log_density_state(target::Target, θ) = throw(
     ArgumentError(
-        "only KineticSamplers.warmup with a PooledAdaptation, KineticSamplers.init_chains " *
+        "only the stepping functions of a KineticSampler, KineticSamplers.init_chains " *
             "and the KineticSamplers.run of Chains take a KineticSamplers.Target; pass the " *
             "log density `target.ℓ` here"
     )

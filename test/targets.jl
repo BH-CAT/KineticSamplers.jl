@@ -186,8 +186,8 @@ end
 """
     FreezingTarget(target::KineticSamplers.Target; frozen=0)
 
-A target for [`KineticSamplers.warmup`](@ref) that runs `target`, records in `starts` the
-positions of every start of the chains, and keeps chain 2 where it was in the first `frozen`
+A target for the pooled warmup that runs `target`, records in `starts` the positions of every
+start and restart of the chains, and keeps chain 2 where it was in the first `frozen`
 blocks: on the host by restoring its state, and on a device by restarting all chains with chain
 2 at its position before the block.
 """
@@ -211,6 +211,14 @@ function KineticSamplers.init_chains(
     f = target.ℓ
     push!(f.starts, Array(Θ))
     return KineticSamplers.init_chains(rngs, f.target, alg, Θ)
+end
+
+function KineticSamplers.restart_chains!(
+        rngs, target::KineticSamplers.Target{<:FreezingTarget}, alg, chains::KineticSamplers.Chains, Θ
+    )
+    f = target.ℓ
+    push!(f.starts, Array(Θ))
+    return KineticSamplers.restart_chains!(rngs, f.target, alg, chains, Θ)
 end
 
 function KineticSamplers.run_block(

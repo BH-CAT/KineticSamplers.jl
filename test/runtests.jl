@@ -19,31 +19,31 @@ scheduled_history(num_warmup; kwargs...) = KineticSamplers.scheduled_mass(
 )
 include("reference_walnuts.jl")
 
-struct WarmupStopped <: Exception end
-
 """
-    stopped_checkpoint(block, args...; kwargs...)
+    pooled_warmup(rngs, ℓ, adapt, alg, Θ; each_block = nothing, kwargs...)
 
-The checkpoint of the warmup `KineticSamplers.warmup(args...; kwargs...)` at the end of block
-`block`, after which the warmup stops, read back from its serialization as another process
-would read it.
+Runs the warmup of `adapt` with `alg` from `Θ` by `step_warmup` and returns
+`(chains, params, history)`, `params` on the host. Calls `each_block((; phase, block, steps))`
+after each block.
 """
-function stopped_checkpoint(block, args...; kwargs...)
-    io = IOBuffer()
-    function stop(snapshot, position)
-        position.block == block || return nothing
-        serialize(io, snapshot())
-        throw(WarmupStopped())
+function pooled_warmup(rngs, ℓ, adapt, alg, Θ; each_block = nothing, kwargs...)
+    sampler = KineticSamplers.KineticSampler(alg; adaptation = adapt, kwargs...)
+    state = KineticSamplers.initialize(rngs, ℓ, sampler, Θ)
+    while !KineticSamplers.warmup_done(sampler, state)
+        _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
+        isnothing(each_block) || each_block((; state.phase, state.block, state.steps))
     end
-    @test_throws WarmupStopped KineticSamplers.warmup(args...; checkpoint = stop, kwargs...)
-    return deserialize(seekstart(io))
+    return state.chains, KineticSamplers.to_host(KineticSamplers.parameters(state)),
+        KineticSamplers.warmup_history(state)
 end
 
-# Whether two results of `KineticSamplers.warmup` are the same.
-same_warmup((chains, params, history), (other_chains, other_params, other_history)) =
-    map(Array, KineticSamplers.leaves(chains)) == map(Array, KineticSamplers.leaves(other_chains)) &&
-    KineticSamplers.leaves(params) == KineticSamplers.leaves(other_params) &&
-    isequal(history, other_history)
+# Whether two states have equal chains, parameters, positions and histories.
+same_state(a, b) =
+    map(Array, KineticSamplers.leaves(a.chains)) == map(Array, KineticSamplers.leaves(b.chains)) &&
+    KineticSamplers.leaves(KineticSamplers.to_host(a.params)) ==
+    KineticSamplers.leaves(KineticSamplers.to_host(b.params)) &&
+    (a.phase, a.block, a.steps) == (b.phase, b.block, b.steps) &&
+    (isnothing(a.warmup) || isequal(KineticSamplers.warmup_history(a), KineticSamplers.warmup_history(b)))
 
 @testset "KineticSamplers.jl" begin
     include("test_draws.jl")

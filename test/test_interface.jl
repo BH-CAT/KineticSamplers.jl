@@ -34,6 +34,13 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         @test positions == expected.positions
         @test size(KineticSamplers.getparams(state)) == (d, K)
         @test typeof(state) == State
+        io = IOBuffer()
+        serialize(io, KineticSamplers.to_host(state))
+        restored = KineticSamplers.to_backend(ℓ, sampler, deserialize(seekstart(io)))
+        @test typeof(restored) == State
+        @test same_state(restored, state)
+        positions, _ = KineticSamplers.step(Xoshiro.(20 .+ (1:K)), ℓ, sampler, restored)
+        @test positions == expected_second.positions
         positions, state = KineticSamplers.step_warmup(Xoshiro.(20 .+ (1:K)), ℓ, sampler, state)
         @test positions == expected_second.positions
         @test typeof(state) == State
@@ -121,7 +128,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
 
     @testset "the warmup of a PooledAdaptation, a block per step: $name" for (name, alg, _, statistic) in samplers
         adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
-        chains, params, history = KineticSamplers.warmup(Xoshiro.(1:K), ℓ, adapt, alg, Θ)
+        chains, params, history = pooled_warmup(Xoshiro.(1:K), ℓ, adapt, alg, Θ)
         @test count(history.refit) > 0
         sampler = KineticSampler(alg; adaptation = adapt)
         @test sampler.n == 10
@@ -197,12 +204,12 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         ("MCLMC, all coordinates", MCLMC(), KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, window_coordinates = :all)),
     ]
     @testset "the windows of a PooledAdaptation, a block per step: $name" for (name, alg, adapt) in windowed
-        chains, params, history = KineticSamplers.warmup(Xoshiro.(1:K), ℓ, adapt, alg, Θ)
+        chains, params, history = pooled_warmup(Xoshiro.(1:K), ℓ, adapt, alg, Θ)
         phases = Symbol[]
         steps = Int[]
-        KineticSamplers.warmup(
+        pooled_warmup(
             Xoshiro.(1:K), ℓ, adapt, alg, Θ;
-            between_blocks = (chains, info) -> (push!(phases, info.phase); push!(steps, info.steps); chains)
+            each_block = info -> (push!(phases, info.phase); push!(steps, info.steps))
         )
         sampler = KineticSampler(alg; adaptation = adapt)
         rngs = Xoshiro.(1:K)
@@ -230,7 +237,7 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
     @testset "warm up without step halvings, sample with them and overridden parameters" begin
         adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, refit_window = 100)
         warmup_alg, alg = MCLMC(; max_step_halvings = 0), MCLMC()
-        chains, params, history = KineticSamplers.warmup(Xoshiro.(1:K), ℓ, adapt, warmup_alg, Θ; check = false)
+        chains, params, history = pooled_warmup(Xoshiro.(1:K), ℓ, adapt, warmup_alg, Θ; check = false)
         sampler = KineticSampler(alg; adaptation = adapt, warmup_alg, check = false)
         rngs = Xoshiro.(1:K)
         state = KineticSamplers.initialize(rngs, ℓ, sampler, Θ)

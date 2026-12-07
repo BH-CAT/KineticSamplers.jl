@@ -10,7 +10,8 @@ with the sampler `warmup_alg`, of the type of `alg` (for example [`MCLMC`](@ref)
 halvings). With fixed parameters there is no warmup: [`KineticSamplers.warmup_done`](@ref) is always true,
 [`KineticSamplers.step_warmup`](@ref) is [`KineticSamplers.step`](@ref), `n` must be given
 and `warmup_alg` must be `alg`. With a `PooledAdaptation`, `n` is its block length for
-`warmup_alg` (see `block_length`), and with `check` the MCLMC warmup ends with [`check_energy`](@ref) as in [`KineticSamplers.warmup`](@ref). `recorder`
+`warmup_alg` (see `block_length`), and with `check` the MCLMC warmup ends with
+[`check_energy`](@ref) on the blocks of its last phase. `recorder`
 decides what a sampling block's transition holds: [`RecordPositions`](@ref)`()` the positions
 of its steps, `d × n × K`, and [`NoPositions`](@ref)`()` none (`nothing`); warmup blocks record
 none.
@@ -69,7 +70,7 @@ trace of the last sampling block (uninitialized before the first), the parameter
 block runs with, the phase, the blocks and integrator steps per chain taken in it, and the
 warmup's adaptation state and buffers (`nothing` with fixed parameters). With fixed parameters
 the phase is always `:sampling`. In the warmup of a [`PooledAdaptation`](@ref) it is that of
-the last block, as in [`KineticSamplers.warmup`](@ref)'s `between_blocks`: `:adaptation` (with
+the last block: `:adaptation` (with
 the adaptation's steps per chain), `:window` (a window, with the window's steps per chain) or
 `:final` (with the final phase's steps per chain), and the blocks count all warmup blocks; it
 is `:sampling` from the first sampling step on, which counts blocks and steps afresh. Its type stays the same from step to step. Read it
@@ -91,16 +92,17 @@ end
 """
     PooledWarmup
 
-The warmup of a [`PooledAdaptation`](@ref) in a [`KineticState`](@ref): the `PooledState`, the
-inverse mass on the target's backend, the trace of the last adaptation or final block and that
+The warmup of a [`PooledAdaptation`](@ref) in a [`KineticState`](@ref): the adaptation, the
+`PooledState`, the inverse mass on the target's backend, the trace of the last adaptation or final block and that
 of the last window block, host buffers for the chains' positions at the start and end of a
 block and for the gradients of a record, the energy errors that [`check_energy`](@ref) checks
-at the end (see `WarmupProgress`), the stage of the schedule (`:adaptation`, `:window` or
+at the end, the stage of the schedule (`:adaptation`, `:window` or
 `:final`), the window rows (`nothing` until the first block of a window computes them from the
 chains' positions), the window in progress, the windows completed, the steps per chain of the
 final stage, and whether the warmup is done.
 """
-mutable struct PooledWarmup{S <: PooledState, M, T, H, G}
+mutable struct PooledWarmup{A <: PooledAdaptation, S <: PooledState, M, T, H, G}
+    const adaptation::A
     const pstate::S
     mass::M
     trace::T
@@ -142,7 +144,7 @@ function initialize(rngs, ℓ, sampler::PooledSampler, Θ)
     params = to_backend(target.backend, current_parameters(adaptation, pstate, mass))
     backend = target.backend
     warmup = PooledWarmup(
-        pstate, mass, block_trace(backend, NoPositions(), alg, chains, n, params), nothing,
+        adaptation, pstate, mass, block_trace(backend, NoPositions(), alg, chains, n, params), nothing,
         host_matrix(chains.state.θ), host_matrix(chains.state.θ), host_matrix(chains.state.grad),
         Any[], :adaptation, nothing, nothing, Any[], 0, false
     )
@@ -188,9 +190,8 @@ transition(::NoPositions, trace) = nothing
 One block of `sampler`'s warmup from `state`, as `(transition, state′)` like
 [`KineticSamplers.step`](@ref). With fixed parameters there is nothing to adapt and it is
 [`KineticSamplers.step`](@ref). With a [`PooledAdaptation`](@ref) it runs the next block of
-the schedule of [`KineticSamplers.warmup`](@ref) (adaptation, window or final phase), records
-no positions (the transition is `nothing`) and updates the adaptation as `warmup` does after
-that block, restarting chains in the memory of the chains of `state`. A window takes its rows
+its schedule (adaptation, window or final phase) with transition `nothing`, updates the
+adaptation and restarts stuck chains in place. A window takes its rows
 from the chains' positions at the start of its first block, after any
 [`KineticSamplers.setparams!!`](@ref) since the block before. The call that ends the warmup
 also checks the energy (see [`KineticSampler`](@ref)) and sets the parameters of `state′` to
@@ -470,10 +471,10 @@ parameters(state::KineticState) = state.params
 """
     KineticSamplers.warmup_history(state::KineticState)
 
-The history of the warmup of a [`PooledAdaptation`](@ref) in `state` so far, as
-[`KineticSamplers.warmup`](@ref) returns it at the end: the adaptation's history per block
-(`step_size`, `refit`, `restarted`, ...), the curvature caps, the refit windows, the trajectory length and
-the windows completed.
+The warmup history of a [`PooledAdaptation`](@ref) in `state` so far: the history per block
+(see `PooledState`), the curvature cap `curvature` (`nothing` without one), the caps, the
+refit windows, the trajectory length and the windows completed with their autocorrelation
+times.
 """
 function warmup_history(state::KineticState)
     warmup = state.warmup
@@ -502,3 +503,50 @@ function setparameters!!(ℓ, state::KineticState, params)
         state.warmup
     )
 end
+
+"""
+    KineticSamplers.to_host(state::KineticState)
+
+A host copy of `state`, sharing no memory with it, that serializes. Save the generators
+beside it (see `saved_generator`).
+"""
+function to_host(state::KineticState)
+    return KineticState(
+        state.alg, to_host(state.chains), to_host(state.trace), to_host(state.params),
+        state.phase, state.block, state.steps, host_warmup(state.warmup)
+    )
+end
+
+host_warmup(::Nothing) = nothing
+host_warmup(warmup::PooledWarmup) = deepcopy(on_backend(to_host, warmup))
+
+"""
+    KineticSamplers.to_backend(target, sampler::KineticSampler, state::KineticState)
+
+`state` from [`KineticSamplers.to_host`](@ref) on the backend of `target`, to continue with
+`sampler`. Throws unless `sampler` has the adaptation `state` started with. The result may
+share memory with `state`.
+"""
+function to_backend(ℓ, sampler::KineticSampler, state::KineticState)
+    backend = as_target(ℓ).backend
+    check_adaptation(sampler.adaptation, state.warmup)
+    move(x) = to_backend(backend, x)
+    warmup = isnothing(state.warmup) ? nothing : on_backend(move, state.warmup)
+    return KineticState(
+        state.alg, move(state.chains), move(state.trace), move(state.params), state.phase,
+        state.block, state.steps, warmup
+    )
+end
+
+check_adaptation(adaptation, ::Nothing) = nothing
+check_adaptation(adaptation, warmup::PooledWarmup) =
+    same_settings(adaptation, warmup.adaptation) || throw(
+    ArgumentError("the state's adaptation differs from the sampler's in $(differing_fields(adaptation, warmup.adaptation))")
+)
+
+# `warmup` with its device values moved by `move`.
+on_backend(move, warmup::PooledWarmup) = PooledWarmup(
+    warmup.adaptation, warmup.pstate, move(warmup.mass), move(warmup.trace), move(warmup.window_trace),
+    warmup.from, warmup.ends, warmup.grads, warmup.energies, warmup.stage,
+    rows_on(move, warmup.rows), warmup.window, warmup.windows, warmup.final_steps, warmup.done
+)
