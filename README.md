@@ -26,23 +26,13 @@ steps: all loops are written with `ReactantCore.@trace`, with fixed-size buffers
 
 ## Installation
 
-KineticSamplers is registered in the private BH-CAT registry. With read access to this
-repository and to [BHCATRegistry](https://github.com/BH-CAT/BHCATRegistry), add the registry
-once and then install the package by name:
+KineticSamplers is registered in Julia's General registry:
 
 ```julia-repl
-pkg> registry add https://github.com/BH-CAT/BHCATRegistry.git
 pkg> add KineticSamplers
 ```
 
-Pkg needs Git credentials for both private repositories. One way is the GitHub CLI as Git's
-credential helper, with Pkg running the system `git`:
-
-```bash
-gh auth login
-gh auth setup-git
-export JULIA_PKG_USE_CLI_GIT=true
-```
+Versions before 1.0 are in the private [BHCATRegistry](https://github.com/BH-CAT/BHCATRegistry).
 
 ## Usage
 
