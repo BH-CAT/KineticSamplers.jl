@@ -31,6 +31,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
     draws_per_step, draw_momentum, draw_direction, draw_uniform
 @compat public KineticSampler, KineticState, step, step_warmup, warmup_done, getparams,
     getstats, setparams!!, setparameters!!, warmup_history, initialize, to_host, to_backend
+@compat public saved_generator, restore_generator!, restored_generator, SavedDeviceRNG
 @compat public Target, backend_rngs, batch_chains, has_hessian_vector_product,
     logdensity_and_hessian_vector_product
 

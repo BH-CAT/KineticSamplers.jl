@@ -46,6 +46,10 @@ setparameters!!
 warmup_history
 to_host
 to_backend
+saved_generator
+restore_generator!
+restored_generator
+SavedDeviceRNG
 RecordPositions
 NoPositions
 ```

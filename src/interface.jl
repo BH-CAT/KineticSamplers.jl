@@ -161,8 +161,9 @@ chain from `state` (see [`KineticSamplers.initialize`](@ref)) with the parameter
 records. A sampling step from a state whose warmup is not done samples with the parameters adapted so far
 and ends the warmup: [`KineticSamplers.step_warmup`](@ref) throws afterward.
 
-`target` is a [`KineticSamplers.Target`](@ref) or a log density, run as `Target(ℓ)`. With
-Reactant, a block writes the chains and the trace into the memory of `state`, which must not
+`target` is a [`KineticSamplers.Target`](@ref) or a log density, run as `Target(ℓ)`. With a
+Reactant target the steps compile their programs themselves and keep them in the target, so
+call them directly, not inside `Reactant.@compile`. A block writes the chains and the trace into the memory of `state`, which must not
 be used afterward, and the transition and [`KineticSamplers.getparams`](@ref) share that memory
 until the next step: copy them to keep them. Host generators in `rngs` seed the device
 generators afresh at every step; device generators from
@@ -537,7 +538,7 @@ end
     KineticSamplers.to_host(state::KineticState)
 
 A host copy of `state`, sharing no memory with it, that serializes. Save the generators
-beside it (see `saved_generator`).
+beside it (see [`KineticSamplers.saved_generator`](@ref)).
 """
 function to_host(state::KineticState)
     return KineticState(

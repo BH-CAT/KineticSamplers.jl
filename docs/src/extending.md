@@ -11,7 +11,7 @@ of [`MAMS`](@ref) and [`MCLMC`](@ref) (src/isokinetic.jl) are worked examples.
 
 ## Values the package takes apart
 
-[`Chains`](@ref) and the Reactant extension stack, batch and rebuild a sampler's state, its
+[`Chains`](@ref) and the Reactant extension stack, batch and rebuild an algorithm's state, its
 parameters, the carry between steps and, for a looped step, the step in progress, field by
 field: each must be an array, a number, or a struct, tuple or named tuple of these, and a struct
 must be constructible from its fields in order (the default constructor). The state also needs:
@@ -22,11 +22,11 @@ must be constructible from its fields in order (the default constructor). The st
 ## Stepping: `kernel_step`, `run` and `Chains`
 
 [`KineticSamplers.kernel_step`](@ref), [`KineticSamplers.run`](@ref) and the methods for
-[`Chains`](@ref) all step a sampler through [`carried_step`](@ref). A sampler defines
+[`Chains`](@ref), and so the steps of a [`KineticSampler`](@ref), all step an algorithm through [`carried_step`](@ref). An algorithm defines
 [`KineticSamplers.init`](@ref), [`info_vectors`](@ref), and either a method of `carried_step`
 or, with [`LoopedStep`](@ref) as its [`stepping_style`](@ref), the five functions of the loop.
 It may define [`initial_carry`](@ref) and [`metropolis_adjusted`](@ref). [`Chains`](@ref) under
-Reactant also need [`draws_per_step`](@ref). A sampler draws its random values with
+Reactant also need [`draws_per_step`](@ref). An algorithm draws its random values with
 [`draw_momentum`](@ref), [`draw_direction`](@ref) and [`draw_uniform`](@ref) on the source it is
 given, not with `rand`, so that the same code runs on an `AbstractRNG`, on the pre-drawn values
 of a `ScriptedDraws` and under Reactant.
@@ -52,15 +52,15 @@ draw_uniform
 
 ## Adaptations
 
-The functions in this section follow the current design of the adaptations and are not
-public: they may change without notice. Each adaptation reads fields of the step `info`, depending on [`metropolis_adjusted`](@ref):
+The functions in this section are not public and may change without notice. Each adaptation
+reads these fields of the step `info`, depending on [`metropolis_adjusted`](@ref):
 
 | `metropolis_adjusted(alg)` | Fields read | Read when present |
 |:-------------------------- |:----------- |:----------------- |
 | `true` | `num_grads`, `accept_prob`, `accepted` | `energy_error` |
 | `false` | `num_grads`, `energy_error`, `diverged` | `step_halvings` |
 
-An unadjusted sampler that reports `step_halvings` also defines [`max_energy_error`](@ref).
+An unadjusted algorithm that reports `step_halvings` also defines [`max_energy_error`](@ref).
 [`WALNUTS`](@ref) reports `accept_stat` in place of `accept_prob` and has its own methods of the
 functions that read it. [`WalnutsAdaptation`](@ref) adapts [`WALNUTS`](@ref) only.
 
@@ -71,11 +71,11 @@ default_step_size
 
 ### `PooledAdaptation`
 
-[`PooledAdaptation`](@ref) adapts any sampler that defines [`block_target`](@ref),
+[`PooledAdaptation`](@ref) adapts any algorithm that defines [`block_target`](@ref),
 [`block_time`](@ref), [`has_window`](@ref), [`sampler_parameters`](@ref) and, unless
 `step_size` is given, [`default_step_size`](@ref).
 With a window it also needs [`window_parameters`](@ref), [`window_factor`](@ref) and
-[`window_trajectory_length`](@ref); with the curvature cap (by default for unadjusted samplers)
+[`window_trajectory_length`](@ref); with the curvature cap (by default for unadjusted algorithms)
 and no `max_mode_phase`, [`default_mode_phase`](@ref). `init` checks these, since the warmup
 first calls them partway through. [`default_final_length`](@ref) and [`block_range`](@ref) are
 optional.

@@ -1533,15 +1533,26 @@ end
 WindowRun(h, L, len) = WindowRun(promote(h, L)..., len, 0, [])
 
 """
-    saved_generator(rng)
+    KineticSamplers.saved_generator(rng)
 
-A host copy of `rng` that serializes, `copy(rng)` by default. `restore_generator!(rng,
-saved)` sets `rng` to it and `restored_generator(saved)` makes a new generator from it.
+A host copy of `rng` that serializes, `copy(rng)` by default and a [`SavedDeviceRNG`](@ref)
+for a `Reactant.ReactantRNG`. See [`KineticSamplers.restore_generator!`](@ref) and
+[`KineticSamplers.restored_generator`](@ref).
 """
 saved_generator(rng) = copy(rng)
 
+"""
+    KineticSamplers.restore_generator!(rng, saved)
+
+Sets `rng` to the generator `saved` from [`KineticSamplers.saved_generator`](@ref) and returns it.
+"""
 restore_generator!(rng, saved) = copy!(rng, saved)
 
+"""
+    KineticSamplers.restored_generator(saved)
+
+A new generator from `saved` (see [`KineticSamplers.saved_generator`](@ref)).
+"""
 restored_generator(saved) = copy(saved)
 
 """
