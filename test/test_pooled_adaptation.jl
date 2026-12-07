@@ -5,15 +5,15 @@ using Statistics: quantile
 using OffsetArrays: OffsetArray
 using Random: MersenneTwister
 
-struct AdjustedTestSampler <: KineticSamplers.AbstractKineticSampler end
-struct UnadjustedTestSampler <: KineticSamplers.AbstractKineticSampler end
+struct AdjustedTestSampler <: KineticSamplers.AbstractKineticAlgorithm end
+struct UnadjustedTestSampler <: KineticSamplers.AbstractKineticAlgorithm end
 KineticSamplers.metropolis_adjusted(::UnadjustedTestSampler) = false
 KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::AdjustedTestSampler) = 0.7
 KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::UnadjustedTestSampler) = 1.0e-3
 
 # Samplers without the methods of the window or the curvature cap.
-struct WindowedTestSampler <: KineticSamplers.AbstractKineticSampler end
-struct CappedTestSampler <: KineticSamplers.AbstractKineticSampler end
+struct WindowedTestSampler <: KineticSamplers.AbstractKineticAlgorithm end
+struct CappedTestSampler <: KineticSamplers.AbstractKineticAlgorithm end
 KineticSamplers.metropolis_adjusted(::CappedTestSampler) = false
 KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::WindowedTestSampler) = true
 KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTestSampler) = false

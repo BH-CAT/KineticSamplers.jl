@@ -195,7 +195,7 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
         other = KineticSamplers.KineticSampler(
             MCLMC(; max_step_halvings = 0); adaptation = params, n = 1000
         )
-        @test_throws "the state's sampler" KineticSamplers.measure_bias(
+        @test_throws "the state's algorithm" KineticSamplers.measure_bias(
             r, target, other, state, KineticSamplers.BiasCheck()
         )
     end

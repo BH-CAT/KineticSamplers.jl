@@ -854,7 +854,7 @@ The adaptation state for chains at the columns of `Θ` (on the host), starting f
 [`LowRankInverseMass`](@ref) of the rank of the fits), in the burn-in.
 """
 function init(
-        adapt::PooledAdaptation, alg::AbstractKineticSampler, Θ::AbstractMatrix;
+        adapt::PooledAdaptation, alg::AbstractKineticAlgorithm, Θ::AbstractMatrix;
         step_size = nothing, inverse_mass = nothing
     )
     check_targets(adapt, alg)

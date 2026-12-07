@@ -2,9 +2,9 @@
 CurrentModule = KineticSamplers
 ```
 
-# Adding a sampler
+# Adding an algorithm
 
-A sampler is a subtype of [`AbstractKineticSampler`](@ref) together with methods of the
+An algorithm is a subtype of [`AbstractKineticAlgorithm`](@ref) together with methods of the
 functions below. None of them are exported, so extend them by qualified name, as in
 `KineticSamplers.carried_step(...) = ...`. The methods of [`WALNUTS`](@ref) (src/kernel.jl) and
 of [`MAMS`](@ref) and [`MCLMC`](@ref) (src/isokinetic.jl) are worked examples.

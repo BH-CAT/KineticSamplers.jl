@@ -4,10 +4,10 @@
 CurrentModule = KineticSamplers
 ```
 
-## Samplers
+## Algorithms
 
 ```@docs
-AbstractKineticSampler
+AbstractKineticAlgorithm
 AbstractIsokinetic
 WALNUTS
 UTurnCriterion

@@ -61,14 +61,14 @@ The state of chain `k`.
 chain(chains::Chains, k) = unstack_chain(chains.state, k)
 
 """
-    KineticSamplers.kernel_step(rngs, ℓ, alg::AbstractKineticSampler, params, chains::Chains)
+    KineticSamplers.kernel_step(rngs, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains)
 
 One [`KineticSamplers.kernel_step`](@ref) of each chain in `chains`, chain `k` drawing from `rngs[k]`,
 with the shared parameters `params`. Returns `(chains′, info)`, where each field of `info` holds
 the chains' values of that field of a single chain's `info`, as a vector. Under Reactant, the
 chains step together in one batched program.
 """
-function kernel_step(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains)
+function kernel_step(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )
@@ -77,7 +77,7 @@ function kernel_step(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, par
     return Chains(state), info
 end
 
-kernel_step(rng, ℓ, alg::AbstractKineticSampler, params, ::Chains) = throw(one_generator_for_chains(rng))
+kernel_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, ::Chains) = throw(one_generator_for_chains(rng))
 
 one_generator_for_chains(rng) =
     ArgumentError("Chains need a vector of generators, one per chain, got a $(typeof(rng))")
@@ -123,16 +123,16 @@ end
 shared_uniforms(source, ::Type{T}, n) where {T} = T[draw_uniform(source, T) for _ in 1:n]
 
 """
-    KineticSamplers.run(rngs, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n)
+    KineticSamplers.run(rngs, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains, n)
 
 `n` calls of the [`KineticSamplers.kernel_step`](@ref) of `chains` in one loop, which is one compiled
 program under Reactant. Returns `(chains′, trace)`, where each field of `trace` is that of a
 single chain's [`KineticSamplers.run`](@ref) with a trailing chain dimension: `trace.positions`
 is `d × n × K` and `trace.logp` is `n × K`.
 """
-run(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n::Integer) =
+run(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains, n::Integer) =
     run_recorded(rngs, ℓ, alg, params, chains, n, RecordPositions())
-run(rng, ℓ, alg::AbstractKineticSampler, params, ::Chains, n::Integer) =
+run(rng, ℓ, alg::AbstractKineticAlgorithm, params, ::Chains, n::Integer) =
     throw(one_generator_for_chains(rng))
 
 """
@@ -141,7 +141,7 @@ run(rng, ℓ, alg::AbstractKineticSampler, params, ::Chains, n::Integer) =
 The [`KineticSamplers.run`](@ref) of `chains`, with a trace whose positions are recorded as
 `recorder` says: `RecordPositions`, `NoPositions`, `RecordWindow` or `RecordMoments`.
 """
-function run_recorded(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n, recorder)
+function run_recorded(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains, n, recorder)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )

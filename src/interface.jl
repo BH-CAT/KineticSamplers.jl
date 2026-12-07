@@ -1,12 +1,12 @@
 """
     KineticSampler(alg; adaptation, n = nothing, recorder = RecordPositions(), check = true, warmup_alg = alg)
 
-The configuration of `K` chains of the sampler `alg` that [`KineticSamplers.initialize`](@ref)
-starts and [`KineticSamplers.step`](@ref) advances one block of `n` integrator steps at a time. `adaptation` is either the sampler's
+The configuration of `K` chains of the algorithm `alg` that [`KineticSamplers.initialize`](@ref)
+starts and [`KineticSamplers.step`](@ref) advances one block of `n` integrator steps at a time. `adaptation` is either the algorithm's
 fixed parameters, [`WalnutsParameters`](@ref) for [`WALNUTS`](@ref) or
 [`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref), or a
 [`PooledAdaptation`](@ref) that [`KineticSamplers.step_warmup`](@ref) runs one block at a time
-with the sampler `warmup_alg`, of the type of `alg` (for example [`MCLMC`](@ref) without step
+with the algorithm `warmup_alg`, of the type of `alg` (for example [`MCLMC`](@ref) without step
 halvings). With fixed parameters there is no warmup: [`KineticSamplers.warmup_done`](@ref) is always true,
 [`KineticSamplers.step_warmup`](@ref) is [`KineticSamplers.step`](@ref), `n` must be given
 and `warmup_alg` must be `alg`. With a `PooledAdaptation`, `n` is its block length for
@@ -23,7 +23,7 @@ stepping interface, [`KineticSamplers.initialize`](@ref), [`KineticSamplers.step
 [`KineticSamplers.getstats`](@ref) and [`KineticSamplers.setparams!!`](@ref), have the names
 and meanings of those of ComradeSamplers.
 """
-struct KineticSampler{A <: AbstractKineticSampler, P, R <: Union{RecordPositions, NoPositions}}
+struct KineticSampler{A <: AbstractKineticAlgorithm, P, R <: Union{RecordPositions, NoPositions}}
     alg::A
     adaptation::P
     n::Int
@@ -64,7 +64,7 @@ const PooledSampler = KineticSampler{<:Any, <:PooledAdaptation}
 """
     KineticState
 
-The state of the chains of a [`KineticSampler`](@ref): the sampler of its last block (its
+The state of the chains of a [`KineticSampler`](@ref): the algorithm of its last block (its
 `warmup_alg` in the warmup, its `alg` from the first sampling step on), the chains, the
 trace of the last sampling block (uninitialized before the first), the parameters the next
 block runs with, the phase, the blocks and integrator steps per chain taken in it, and the
@@ -78,7 +78,7 @@ with [`KineticSamplers.getparams`](@ref), [`KineticSamplers.getstats`](@ref) and
 [`KineticSamplers.parameters`](@ref); a step or [`KineticSamplers.setparameters!!`](@ref) may
 reuse its memory, after which only the state returned may be used.
 """
-struct KineticState{A <: AbstractKineticSampler, C <: Chains, T, P, W}
+struct KineticState{A <: AbstractKineticAlgorithm, C <: Chains, T, P, W}
     alg::A
     chains::C
     trace::T
@@ -179,7 +179,7 @@ function step(rngs, ℓ, sampler::KineticSampler, state::KineticState)
 end
 
 check_state_alg(alg, state) =
-    state.alg == alg || throw(ArgumentError("the state's sampler $(state.alg) is not $alg"))
+    state.alg == alg || throw(ArgumentError("the state's algorithm $(state.alg) is not $alg"))
 check_state_alg(sampler::KineticSampler, state) =
     check_state_alg(state.phase === :sampling ? sampler.alg : sampler.warmup_alg, state)
 
@@ -434,7 +434,7 @@ The named tuple `(; phase, block, steps, step_size, trajectory_length, statistic
 the phase of `state`, the blocks and integrator steps per chain taken in it, the step size and
 trajectory length of its parameters (`nothing` for [`WALNUTS`](@ref), which has none), the
 block's mean statistic, and the log density of each chain at its position. The statistic is
-`acceptance` for an adjusted sampler (the mean `accept_prob` of [`MAMS`](@ref), the mean
+`acceptance` for an adjusted algorithm (the mean `accept_prob` of [`MAMS`](@ref), the mean
 `accept_stat` of [`WALNUTS`](@ref)) and `energy_variance` for [`MCLMC`](@ref) (the mean
 squared energy error per coordinate), both `NaN` before the first block. `logp` may share
 memory with `state` until the next step.

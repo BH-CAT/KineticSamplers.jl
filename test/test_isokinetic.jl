@@ -5,11 +5,11 @@ using LinearAlgebra: Adjoint, dot, norm
 struct TrajectoryIsokinetic <: KineticSamplers.AbstractIsokinetic end
 
 @testset "sampler types" begin
-    @test WALNUTS() isa KineticSamplers.AbstractKineticSampler
+    @test WALNUTS() isa KineticSamplers.AbstractKineticAlgorithm
     @test !(WALNUTS() isa KineticSamplers.AbstractIsokinetic)
     @test MAMS() isa KineticSamplers.AbstractIsokinetic
     @test MCLMC() isa KineticSamplers.AbstractIsokinetic
-    @test KineticSamplers.AbstractIsokinetic <: KineticSamplers.AbstractKineticSampler
+    @test KineticSamplers.AbstractIsokinetic <: KineticSamplers.AbstractKineticAlgorithm
 end
 
 function correlated_target(d)

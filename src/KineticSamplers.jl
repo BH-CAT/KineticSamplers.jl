@@ -10,7 +10,7 @@ using Optimisers: Optimisers
 using Random: AbstractRNG, Xoshiro, randn!
 using ReactantCore: @trace, promote_to_traced, within_compile
 
-@compat public AbstractKineticSampler, AbstractIsokinetic, WALNUTS, MAMS, MCLMC
+@compat public AbstractKineticAlgorithm, AbstractIsokinetic, WALNUTS, MAMS, MCLMC
 @compat public UTurnCriterion, GeneralizedUTurn, EndpointUTurn
 @compat public StepSelection, DeterministicSelection, RandomizedSelection
 @compat public WalnutsDynamics, EuclideanDynamics, IsokineticDynamics

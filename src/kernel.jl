@@ -115,7 +115,7 @@ point in the orbit, in macro steps from the start).
 """
 struct WALNUTS{
         T, R, D <: WalnutsDynamics, U <: UTurnCriterion, S <: StepSelection,
-    } <: AbstractKineticSampler
+    } <: AbstractKineticAlgorithm
     max_error::T
     max_step_halvings::Int
     max_depth::Int
