@@ -107,7 +107,7 @@ which are fixed in a compiled sampling loop:
 
 The step size, inverse mass and micro steps per macro step are [`WalnutsParameters`](@ref),
 which [`WalnutsAdaptation`](@ref) tunes. Sample with [`KineticSamplers.init`](@ref),
-[`KineticSamplers.step`](@ref) and [`KineticSamplers.run`](@ref). Each step is one transition,
+[`KineticSamplers.kernel_step`](@ref) and [`KineticSamplers.run`](@ref). Each step is one transition,
 whose `info` has fields `depth` (doublings kept), `trajectory_size` (`2^depth`),
 `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance statistic over macro steps),
 `leaf_failed` (whether a macro step failed) and `selected_index` (the position of the selected
@@ -115,7 +115,7 @@ point in the orbit, in macro steps from the start).
 """
 struct WALNUTS{
         T, R, D <: WalnutsDynamics, U <: UTurnCriterion, S <: StepSelection,
-    } <: AbstractKineticSampler
+    } <: AbstractKineticAlgorithm
     max_error::T
     max_step_halvings::Int
     max_depth::Int

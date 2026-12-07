@@ -34,33 +34,24 @@ function init_chains(rngs, ℓ, alg, Θ)
     return Chains(stack_chains(states))
 end
 
-"""
-    KineticSamplers.reposition_chains(ℓ, alg, chains::Chains, Θ)
-
-`chains` moved to the columns of `Θ`, one per chain, with the log density and gradient of `ℓ`
-at the new positions and the rest of each chain's state kept: an isokinetic chain keeps its
-velocity, which is independent of the position in the dynamics' stationary distribution, and a
-WALNUTS state has no other part. Use it after a move that leaves the target invariant in the
-position alone, so the move does not refresh the velocity.
-"""
-function reposition_chains(ℓ, alg, chains::Chains, Θ)
-    size(Θ, 2) == num_chains(chains) || throw(
-        DimensionMismatch("$(size(Θ, 2)) positions for $(num_chains(chains)) chains")
-    )
-    size(Θ, 1) == size(chains.state.θ, 1) || throw(
-        DimensionMismatch("positions of length $(size(Θ, 1)) for chains of dimension $(size(chains.state.θ, 1))")
-    )
+# Writes the columns of `Θ`, with their log densities and gradients under `ℓ`, into the memory
+# of `chains`, leaving the rest of each chain's state.
+function reposition_chains!(ℓ, chains::Chains, Θ)
     columns = axes(Θ, 2)
     # `ntuple` keeps the chain index a plain integer under Reactant, which traces `map`.
-    states = ntuple(j -> log_density_state(ℓ, Θ[:, columns[j]]), length(columns))
-    return Chains(with_position(alg, chains.state, stack_chains(states)))
+    moved = stack_chains(ntuple(j -> log_density_state(ℓ, Θ[:, columns[j]]), length(columns)))
+    (; θ, logp, grad) = chains.state
+    foreach(copyto!, (θ, logp, grad), (moved.θ, moved.logp, moved.grad))
+    return chains
 end
 
-# The stacked chain state `state` with the position, log density and gradient of the stacked
-# `WalnutsState` `moved`.
-with_position(::AbstractIsokinetic, state::IsokineticState, moved) =
-    IsokineticState(moved.θ, copy(state.u), moved.logp, moved.grad)
-with_position(::WALNUTS, ::WalnutsState, moved) = moved
+# Writes chains started at the columns of `Θ`, with fresh velocities from `rngs`, into the
+# memory of `chains`.
+function restart_chains!(rngs, ℓ, alg, chains::Chains, Θ)
+    fresh = init_chains(rngs, ℓ, alg, Θ)
+    foreach(copyto!, leaves(chains), leaves(fresh))
+    return chains
+end
 
 """
     KineticSamplers.chain(chains::Chains, k)
@@ -70,14 +61,14 @@ The state of chain `k`.
 chain(chains::Chains, k) = unstack_chain(chains.state, k)
 
 """
-    KineticSamplers.step(rngs, ℓ, alg::AbstractKineticSampler, params, chains::Chains)
+    KineticSamplers.kernel_step(rngs, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains)
 
-One [`KineticSamplers.step`](@ref) of each chain in `chains`, chain `k` drawing from `rngs[k]`,
+One [`KineticSamplers.kernel_step`](@ref) of each chain in `chains`, chain `k` drawing from `rngs[k]`,
 with the shared parameters `params`. Returns `(chains′, info)`, where each field of `info` holds
 the chains' values of that field of a single chain's `info`, as a vector. Under Reactant, the
 chains step together in one batched program.
 """
-function step(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains)
+function kernel_step(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )
@@ -86,7 +77,7 @@ function step(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, ch
     return Chains(state), info
 end
 
-step(rng, ℓ, alg::AbstractKineticSampler, params, ::Chains) = throw(one_generator_for_chains(rng))
+kernel_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, ::Chains) = throw(one_generator_for_chains(rng))
 
 one_generator_for_chains(rng) =
     ArgumentError("Chains need a vector of generators, one per chain, got a $(typeof(rng))")
@@ -94,7 +85,7 @@ one_generator_for_chains(rng) =
 """
     KineticSamplers.draws_per_step(alg)
 
-Upper bounds on the random values one [`KineticSamplers.step`](@ref) of `alg` draws, as
+Upper bounds on the random values one [`KineticSamplers.kernel_step`](@ref) of `alg` draws, as
 `(momenta, directions, uniforms)`: momentum vectors, trajectory directions and uniform numbers.
 For [`MAMS`](@ref) with [`LangevinRefresh`](@ref), the noise of the partial refreshes comes in
 addition, one momentum vector per integrator step (see `draw_noise`). Under Reactant, each
@@ -132,16 +123,16 @@ end
 shared_uniforms(source, ::Type{T}, n) where {T} = T[draw_uniform(source, T) for _ in 1:n]
 
 """
-    KineticSamplers.run(rngs, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n)
+    KineticSamplers.run(rngs, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains, n)
 
-`n` calls of the [`KineticSamplers.step`](@ref) of `chains` in one loop, which is one compiled
+`n` calls of the [`KineticSamplers.kernel_step`](@ref) of `chains` in one loop, which is one compiled
 program under Reactant. Returns `(chains′, trace)`, where each field of `trace` is that of a
 single chain's [`KineticSamplers.run`](@ref) with a trailing chain dimension: `trace.positions`
 is `d × n × K` and `trace.logp` is `n × K`.
 """
-run(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n::Integer) =
+run(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains, n::Integer) =
     run_recorded(rngs, ℓ, alg, params, chains, n, RecordPositions())
-run(rng, ℓ, alg::AbstractKineticSampler, params, ::Chains, n::Integer) =
+run(rng, ℓ, alg::AbstractKineticAlgorithm, params, ::Chains, n::Integer) =
     throw(one_generator_for_chains(rng))
 
 """
@@ -150,7 +141,7 @@ run(rng, ℓ, alg::AbstractKineticSampler, params, ::Chains, n::Integer) =
 The [`KineticSamplers.run`](@ref) of `chains`, with a trace whose positions are recorded as
 `recorder` says: `RecordPositions`, `NoPositions`, `RecordWindow` or `RecordMoments`.
 """
-function run_recorded(rngs::AbstractVector, ℓ, alg::AbstractKineticSampler, params, chains::Chains, n, recorder)
+function run_recorded(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains, n, recorder)
     length(rngs) == num_chains(chains) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
     )

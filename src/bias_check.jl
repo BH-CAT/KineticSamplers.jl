@@ -79,40 +79,46 @@ function BiasCheck(;
 end
 
 """
-    KineticSamplers.tune_step_size(rngs, target, alg::MCLMC, params, chains, check::BiasCheck;
+    KineticSamplers.tune_step_size(rngs, target, sampler::KineticSampler, state, check::BiasCheck;
                                    max_rounds=6, max_total_steps=nothing,
                                    report=Returns(nothing))
-        -> (params, chains, rounds)
+        -> (state′, rounds)
 
-`params` with one substep and its step size reduced until the bias of MCLMC in the monitored
-coordinates of `chains` (see [`KineticSamplers.RecordMoments`](@ref)) is within the tolerances
-of `check`. Each round is a [`KineticSamplers.measure_bias`](@ref) at the current step size `h`
-and run length. A round that rejects `h`, with `r` the smallest ratio its clear excess allows
-(see `measure_bias`), leads to a round at `h / min(√r, 4)`: the bias of a second-order
-integrator scales with the square of its step, which reaches the tolerance at `h / √r`, and that
-scaling holds only for small steps, so a round at most quarters the step size. A round that can
-neither accept nor reject `h` leads to a round at `h` with coupled runs twice as long, up to
-`check.max_steps`; at that length an undecided round accepts `h` with a warning, since no
-estimate exceeds its tolerance clearly. Its point estimates do not cut the step size: an
-unresolved estimate is mostly the noise of coupled runs that drift apart along slow directions,
-and that noise grows as the step size shrinks. The trajectory length and the
-inverse mass of `params` are kept. `report` is called with each round as it ends; `rounds`
-holds them, each with its `step_size` and `steps`. The chains continue from the last round. If
-`max_rounds` rounds end without accepting a step size, or the next round would take the coupled
-runs past `max_total_steps` steps per chain in all (each coupled step runs three integrator
-steps, one with one substep and two with two, so it costs three times the gradients of a
-sampling step), the tuning warns and returns the step size the last round led
-to, whose bias it has not measured. The first round always runs.
+Reduces the step size of `state`'s parameters until the bias of the [`MCLMC`](@ref)
+`sampler.alg` is within the tolerances of `check`, and returns `state` with those parameters
+(one substep; trajectory length and inverse mass unchanged), set as by
+[`KineticSamplers.setparameters!!`](@ref).
+
+Each round runs [`KineticSamplers.measure_bias`](@ref) at the current step size `h`:
+
+- rejected: the next round runs at `h / min(√excess, 4)`, since the bias scales as `h²`;
+- undecided: the next round runs at `h` with coupled runs twice as long, up to
+  `check.max_steps`, where an undecided round accepts `h` with a warning;
+- accepted: the tuning stops.
+
+The tuning also stops, with a warning, after `max_rounds` rounds or when the next round would
+take the total coupled steps per chain past `max_total_steps`; it then returns the step size
+the last round led to, whose bias is unmeasured. The first round always runs. A coupled step costs
+about three sampling steps.
+
+`report` is called with each round as it ends; `rounds` holds them, each with its `step_size`
+and `steps`. The chains of `state′` continue from the last round in the memory of those of
+`state`, which must not be used afterward.
 """
 function tune_step_size(
-        rngs, target, alg::MCLMC, params, chains::Chains, check::BiasCheck; max_rounds = 6,
-        max_total_steps = nothing, report = Returns(nothing)
+        rngs, ℓ, sampler::KineticSampler{<:MCLMC}, state::KineticState, check::BiasCheck;
+        max_rounds = 6, max_total_steps = nothing, report = Returns(nothing)
     )
+    target = as_target(ℓ)
+    check_state_alg(sampler, state)
+    alg = sampler.alg
+    chains = state.chains
     max_rounds >= 1 || throw(ArgumentError("max_rounds must be at least 1, got $max_rounds"))
     isnothing(max_total_steps) || max_total_steps > 0 || throw(
         ArgumentError("max_total_steps must be positive or nothing, got $max_total_steps")
     )
-    params = with_substeps(params, 1)
+    params = with_substeps(to_host(parameters(state)), 1)
+    tuned(chains, params) = setparameters!!(target, with_chains(state, chains), params)
     rounds = NamedTuple[]
     steps = check.steps
     spent = 0
@@ -122,9 +128,9 @@ function tune_step_size(
                 "chain after $(length(rounds)) rounds, the last at step size " *
                 "$(round(last(rounds).step_size; sigdigits = 4)); using step size " *
                 "$(round(params.step_size; sigdigits = 4)), whose bias is not measured"
-            return params, chains, rounds
+            return tuned(chains, params), rounds
         end
-        chains, estimate = measure_bias(rngs, target, alg, params, chains, check; steps)
+        chains, estimate = coupled_bias(rngs, target, alg, params, chains, check; steps)
         spent += steps
         next = next_round(estimate, steps, check)
         result = (; step_size = params.step_size, steps, estimate..., next.accepted)
@@ -135,7 +141,7 @@ function tune_step_size(
                 "$(round(params.step_size; sigdigits = 4)) at its longest coupled runs of " *
                 "$steps steps with $(estimate.unresolved_means) means and " *
                 "$(estimate.unresolved_variances) variances unresolved"
-            return params, chains, rounds
+            return tuned(chains, params), rounds
         end
         steps = next.steps
         params = IsokineticParameters(
@@ -145,7 +151,7 @@ function tune_step_size(
     @warn "the bias check accepts no step size in max_rounds = $max_rounds rounds, the last " *
         "at step size $(round(last(rounds).step_size; sigdigits = 4)); using step size " *
         "$(round(params.step_size; sigdigits = 4)), whose bias is not measured"
-    return params, chains, rounds
+    return tuned(chains, params), rounds
 end
 
 # What follows a round of `tune_step_size` that measured `estimate` with coupled runs of `steps`
@@ -161,35 +167,54 @@ function next_round(estimate, steps, check::BiasCheck)
 end
 
 """
-    KineticSamplers.measure_bias(rngs, target, alg::MCLMC, params, chains, check::BiasCheck;
-                                 substeps=1, steps=check.steps) -> (chains, estimate)
+    KineticSamplers.measure_bias(rngs, target, sampler::KineticSampler, state, check::BiasCheck;
+                                 substeps=1, steps=check.steps) -> (state′, estimate)
 
-The estimated bias of MCLMC in the monitored coordinates of `chains` (see
-[`KineticSamplers.RecordMoments`](@ref)) with `substeps` substeps of `params`. It runs the
-chains `steps` steps twice from the same states and generators, with `substeps` and with
-`2substeps` substeps, and estimates the bias as 4/3 of the difference of the two runs' means and
-second moments, since the bias of a second-order integrator scales with the square of its step.
-The standard error of an estimate is the spread of the difference over chains and blocks of
-`check.batch` steps.
+Estimates the bias of the [`MCLMC`](@ref) `sampler.alg`, with `substeps` substeps of the
+parameters of `state`, in the means and variances of the monitored coordinates (see
+[`KineticSamplers.RecordMoments`](@ref)).
 
-Each estimate is judged against the tolerance of its group (see [`BiasCheck`](@ref)) with a
-margin of `z` standard errors, `z = √(2 log(n / 0.01))` for a group of `n` estimates, which the
-largest of `n` standard normal draws exceeds with probability below 1%, so that noise alone
-rarely puts an estimate beyond its margin. The standard errors are near normal only with enough
-chains and blocks; the default `BiasCheck` has 8 blocks per chain. An estimate whose margin exceeds its tolerance is unresolved; one that
-exceeds its tolerance by more than its margin is a clear excess. The check rejects the step size
-if any estimate is a clear excess, and accepts it if every estimate is resolved and within its
-tolerance; otherwise it does neither.
+It runs the chains `steps` steps twice from the same positions and generators, with `substeps`
+and with `2substeps` substeps. Since the bias scales as `h²`, the bias of the first run is 4/3
+of the difference between the two. Standard errors come from the spread of that difference
+over chains and blocks of `check.batch` steps.
 
-`estimate` holds `substeps`; the largest ratio of an estimate to its tolerance (`ratio`); the
-largest ratio by which an estimate less its margin exceeds its tolerance (`excess`); whether the
-check accepts (`accepted`) or rejects (`rejected`); the estimates of the means and of the
-variances nearest their tolerances (`worst_mean`, `worst_variance`: the monitored coordinate,
-the estimate, its standard error and its tolerance); and the counts of unresolved estimates
-(`unresolved_means`, `unresolved_variances`). The chains continue from the run with
-`2substeps`, which advances `rngs` and, as `run_block` does, runs in the memory of `chains`.
+Each estimate is compared with its tolerance (see [`BiasCheck`](@ref)), allowing a margin of
+`z = √(2 log(n / 0.01))` standard errors for a group of `n` estimates, so that noise alone
+exceeds the margin with probability below 1%. This assumes near-normal standard errors, which
+needs enough chains and blocks (the default `BiasCheck` has 8 blocks per chain). An estimate is
+
+- unresolved if its margin is larger than its tolerance;
+- a clear excess if it is above its tolerance by more than its margin.
+
+The check rejects the step size if any estimate is a clear excess, accepts it if every
+estimate is resolved and within its tolerance, and otherwise does neither.
+
+`estimate` holds:
+
+- `substeps`;
+- `accepted`, `rejected`;
+- `ratio`: the largest `|estimate| / tolerance`;
+- `excess`: the largest `(|estimate| - margin) / tolerance`;
+- `worst_mean`, `worst_variance`: the coordinate, estimate, standard error and tolerance of
+  the mean and variance estimates nearest their tolerances;
+- `unresolved_means`, `unresolved_variances`: the counts of unresolved estimates.
+
+The chains of `state′` continue from the run with `2substeps`, in the memory of those of
+`state`, which must not be used afterward; its parameters, phase and counters are those of
+`state`. `rngs` advance.
 """
 function measure_bias(
+        rngs, ℓ, sampler::KineticSampler{<:MCLMC}, state::KineticState, check::BiasCheck;
+        substeps = 1, steps = check.steps
+    )
+    check_state_alg(sampler, state)
+    params = to_host(parameters(state))
+    chains, estimate = coupled_bias(rngs, ℓ, sampler.alg, params, state.chains, check; substeps, steps)
+    return with_chains(state, chains), estimate
+end
+
+function coupled_bias(
         rngs, target, alg::MCLMC, params, chains::Chains, check::BiasCheck; substeps = 1,
         steps = check.steps
     )

@@ -21,28 +21,18 @@ size, a low-rank inverse mass and the trajectory length from all of them (see th
 documentation's "Pooled adaptation" page).
 
 The same code runs on ordinary arrays and compiles with
-[Reactant](https://github.com/EnzymeAD/Reactant.jl) into one XLA program per chunk of
-transitions: all loops are written with `ReactantCore.@trace`, with fixed-size buffers.
+[Reactant](https://github.com/EnzymeAD/Reactant.jl) into one XLA program per block of
+steps: all loops are written with `ReactantCore.@trace`, with fixed-size buffers.
 
 ## Installation
 
-KineticSamplers is registered in the private BH-CAT registry. With read access to this
-repository and to [BHCATRegistry](https://github.com/BH-CAT/BHCATRegistry), add the registry
-once and then install the package by name:
+KineticSamplers is registered in Julia's General registry:
 
 ```julia-repl
-pkg> registry add https://github.com/BH-CAT/BHCATRegistry.git
 pkg> add KineticSamplers
 ```
 
-Pkg needs Git credentials for both private repositories. One way is the GitHub CLI as Git's
-credential helper, with Pkg running the system `git`:
-
-```bash
-gh auth login
-gh auth setup-git
-export JULIA_PKG_USE_CLI_GIT=true
-```
+Versions before 1.0 are in the private [BHCATRegistry](https://github.com/BH-CAT/BHCATRegistry).
 
 ## Usage
 
@@ -77,21 +67,46 @@ state, trace = KineticSamplers.run(rng, ℓ, alg, params, state, 1000)
 
 `trace.positions` has one column per draw and `trace.logp` the log density at each; the other
 fields of `trace` hold the depth, trajectory size, number of macro steps and gradients, mean
-acceptance statistic and leaf failure of each transition. `KineticSamplers.step` takes a single
+acceptance statistic and leaf failure of each transition. `KineticSamplers.kernel_step` takes a single
 transition or adaptation iteration.
 
 ### Several chains
 
-`KineticSamplers.init_chains` starts one chain per column of a matrix, and `KineticSamplers.run`
-with a vector of generators, one per chain, advances them together with shared parameters:
+A `KineticSampler` runs `K` chains with shared parameters, one block of `n` steps per call.
+With fixed parameters (`WalnutsParameters` or `IsokineticParameters`) there is no warmup. With a
+`PooledAdaptation`, each `step_warmup` adapts the parameters from all chains (see the
+documentation's "Pooled adaptation" page); loop until `warmup_done`, then sample with `step`:
+
+```julia
+using KineticSamplers: KineticSampler, PooledAdaptation, MCLMC
+
+sampler = KineticSampler(MCLMC(); adaptation = PooledAdaptation(10_000))
+rngs = Xoshiro.(1:4)
+state = KineticSamplers.initialize(rngs, ℓ, sampler, randn(3, 4))
+while !KineticSamplers.warmup_done(sampler, state)
+    _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
+end
+positions, state = KineticSamplers.step(rngs, ℓ, sampler, state)
+```
+
+`positions` is `d × n × K`. Between steps, `KineticSamplers.getparams(state)` returns the
+positions (`d × K`), `KineticSamplers.setparams!!(ℓ, state, Θ)` moves the chains to new ones,
+and `KineticSamplers.getstats(state)` reports the phase, block, step size and log densities. A
+step reuses the memory of the state passed in: use only the returned state, and copy the
+positions to keep them past the next step. To checkpoint, serialize
+`KineticSamplers.to_host(state)`. These functions have the same names and meanings as in
+ComradeSamplers.
+
+Outside a `KineticSampler`, `KineticSamplers.init_chains` starts one chain per column of a
+matrix, and `KineticSamplers.run` with one generator per chain advances them together with
+given parameters:
 
 ```julia
 chains = KineticSamplers.init_chains(Xoshiro.(1:4), ℓ, alg, randn(3, 4))
 chains, trace = KineticSamplers.run(Xoshiro.(5:8), ℓ, alg, params, chains, 1000)
 ```
 
-`trace.positions` is then `d × n × K` for `K` chains, and the other fields gain a trailing
-chain dimension. `KineticSamplers.chain(chains, k)` is the state of chain `k`. On ordinary
+`trace.positions` is then `d × n × K`, and the other fields gain a trailing chain dimension. `KineticSamplers.chain(chains, k)` is the state of chain `k`. On ordinary
 arrays the chains take turns; under Reactant, with a vector of `ReactantRNG`s, each step of all
 chains is one batched program, so log densities and products with the inverse mass are evaluated
 for all chains at once. A WALNUTS or MAMS step's own loops run once per chain within that
@@ -140,7 +155,7 @@ Under Reactant, pass a `Reactant.ReactantRNG`, convert the parameters and states
 `@compile`. The target's `logdensity_and_gradient` must be traceable, for example with the
 gradient from `Enzyme.gradient(Reverse, Const(logp), θ)`; `test/test_reactant.jl` has complete
 examples. A compiled adaptation `KineticSamplers.run` reuses the buffers of the adaptation state
-passed to it, so only the state it returns can be used afterwards.
+passed to it, so only the state it returns can be used afterward.
 
 ## Releasing
 

@@ -1,14 +1,14 @@
 """
-    KineticSamplers.run(rng, ℓ, alg::AbstractKineticSampler, params, state, n)
+    KineticSamplers.run(rng, ℓ, alg::AbstractKineticAlgorithm, params, state, n)
 
-`n` calls of [`KineticSamplers.step`](@ref) in one loop, which is one compiled program under
+`n` calls of [`KineticSamplers.kernel_step`](@ref) in one loop, which is one compiled program under
 Reactant.
 
 Returns `(state′, trace)`: `trace.positions` has one column per step, `trace.logp` holds the
 log density at each of those positions, and the other fields of `trace` are vectors of the
-`info` fields of [`KineticSamplers.step`](@ref).
+`info` fields of [`KineticSamplers.kernel_step`](@ref).
 """
-function run(rng, ℓ, alg::AbstractKineticSampler, params, state, n::Integer)
+function run(rng, ℓ, alg::AbstractKineticAlgorithm, params, state, n::Integer)
     trace = sampler_trace(alg, state.θ, n)
     function advance(carried)
         next, info, carry = carried_step(rng, ℓ, alg, params, carried.state, carried.carry)
@@ -30,14 +30,14 @@ struct Carried{S, C}
 end
 
 """
-    KineticSamplers.step(rng, ℓ, alg::AbstractKineticSampler, params, state)
+    KineticSamplers.kernel_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, state)
 
 One step of `alg` from `state` for the log density `ℓ` (a LogDensityProblems object with
 gradients). `rng` is an `AbstractRNG` or a `Reactant.ReactantRNG`.
 
 Returns `(state′, info)`. The fields of `info` are listed in the docstring of each sampler.
 """
-function step(rng, ℓ, alg::AbstractKineticSampler, params, state)
+function kernel_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, state)
     next, info, _ = carried_step(rng, ℓ, alg, params, state, initial_carry(alg, params, state))
     return next, info
 end
@@ -54,7 +54,7 @@ initial_carry(alg, params, state) = ()
     KineticSamplers.carried_step(rng, ℓ, alg, params, state, carry)
 
 One step of `alg` from `state` and its carry (see `Carried`), returning
-`(state′, info, carry′)`. [`KineticSamplers.step`](@ref), [`KineticSamplers.run`](@ref) and
+`(state′, info, carry′)`. [`KineticSamplers.kernel_step`](@ref), [`KineticSamplers.run`](@ref) and
 [`Chains`](@ref) step every sampler through this function. A sampler whose
 [`stepping_style`](@ref) is `OnePieceStep()` defines a method for it. One whose style is
 `LoopedStep()` defines instead the five functions of the loop
@@ -72,7 +72,7 @@ extension batches each of them over chains and runs one loop for all chains, unt
 advancing, so every pass shares one batched gradient among the chains. A draw that only some
 calls take uses the masked forms such as `draw_uniform(source, T, take)`.
 """
-carried_step(rng, ℓ, alg::AbstractKineticSampler, params, state, carry) =
+carried_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, state, carry) =
     carried_step(stepping_style(alg), rng, ℓ, alg, params, state, carry)
 
 """

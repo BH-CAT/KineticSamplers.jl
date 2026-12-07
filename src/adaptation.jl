@@ -85,7 +85,7 @@ walnutpie's adaptation is `WalnutsAdaptation(num_warmup; opening = 0, step_size_
 walnutpie_step_size_rule(), mass = DiagonalMassAdaptation(; skip_unmoved = false))`.
 
 Run all `num_warmup` iterations with [`KineticSamplers.warmup`](@ref), or drive them with
-[`KineticSamplers.init`](@ref), [`KineticSamplers.step`](@ref) or [`KineticSamplers.run`](@ref)
+[`KineticSamplers.init`](@ref), [`KineticSamplers.kernel_step`](@ref) or [`KineticSamplers.run`](@ref)
 and read the result with [`KineticSamplers.parameters`](@ref).
 """
 struct WalnutsAdaptation{T, R, M}
@@ -282,7 +282,7 @@ end
     OpeningState(astate, remaining)
 
 An adaptation state `astate` with `remaining` iterations of the opening phase left (see
-[`WalnutsAdaptation`](@ref)). Stepping through the opening with [`KineticSamplers.step`](@ref)
+[`WalnutsAdaptation`](@ref)). Stepping through the opening with [`KineticSamplers.kernel_step`](@ref)
 needs `remaining` to be an ordinary integer; under Reactant, run the opening with
 [`KineticSamplers.run`](@ref).
 """
@@ -503,7 +503,7 @@ Base.copy(astate::WalnutsAdaptationState) = WalnutsAdaptationState(
 )
 
 """
-    KineticSamplers.step(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, astate)
+    KineticSamplers.kernel_step(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, astate)
 
 One adaptation iteration: a transition with the current step size, inverse mass and micro
 steps (with `step_size_update = :macro_step`, the step size takes one step per macro step),
@@ -511,14 +511,14 @@ then an update of the step size (with `:transition`), the mass and the trajector
 estimates with the new draw. During the opening the transition is relaxed, and
 after the last opening iteration the adaptation restarts. Returns `(astate′, info)`, where
 `info` adds the `step_size` and `min_micro_steps` used to the fields of
-[`KineticSamplers.step`](@ref). With a [`LowRankMassAdaptation`](@ref), `astate′` shares
+[`KineticSamplers.kernel_step`](@ref). With a [`LowRankMassAdaptation`](@ref), `astate′` shares
 `astate`'s buffers of draws and gradients and updates them in place; `copy(astate)` first to
 keep `astate`.
 """
-step(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, astate::WalnutsAdaptationState) =
+kernel_step(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, astate::WalnutsAdaptationState) =
     adaptation_step(rng, ℓ, adapt, alg, astate, nothing)
 
-function step(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, os::OpeningState)
+function kernel_step(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, os::OpeningState)
     astate, info = adaptation_step(
         rng, ℓ, adapt, opening_algorithm(alg), os.astate, adapt.opening_logp_drop
     )
@@ -602,10 +602,12 @@ adaptation_vectors(adapt::WalnutsAdaptation, θ, indices) = (;
 
 `n` adaptation iterations in one loop (one compiled program under Reactant). During the
 opening, the remaining opening iterations run in a first loop, the adaptation
-restarts, and the rest run in a second loop; `n` must be at least `adapt.opening`. Returns
+restarts, and the rest run in a second loop. A run with fewer iterations than the opening has
+left stays in the opening, which needs `astate.remaining` to be an ordinary integer; under
+Reactant with `remaining` traced, `n` must be at least `adapt.opening`. Returns
 `(astate′, trace)` with one column of `trace.positions` and one element of each other field
 per iteration: `trace.logp` holds the log density at each position, and the other fields are
-the `info` fields of the adaptation's [`KineticSamplers.step`](@ref). A compiled run reuses
+the `info` fields of the adaptation's [`KineticSamplers.kernel_step`](@ref). A compiled run reuses
 `astate`'s buffers for `astate′`, so `astate` cannot be used after the call.
 """
 function run(
@@ -618,17 +620,21 @@ function run(
 end
 
 function run(rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, os::OpeningState, n::Integer)
-    # Under Reactant `os.remaining` is traced; `init` and `step` keep it at most `opening`.
+    trace = adaptation_trace(adapt, alg, os.astate.state.θ, n)
+    opening = adaptation_advance(
+        rng, ℓ, adapt, opening_algorithm(alg), adapt.opening_logp_drop
+    )
+    if os.remaining isa Integer && n < os.remaining
+        astate, _ = record_steps!(trace, opening, working_copy(os.astate), traced(0), n)
+        return OpeningState(astate, os.remaining - n), trace
+    end
+    # Under Reactant `os.remaining` is traced; `init` and `kernel_step` keep it at most `opening`.
     remaining = os.remaining isa Integer ? os.remaining : adapt.opening
     n >= remaining || throw(
         ArgumentError(
             "KineticSamplers.run must cover the opening: n = $n is less than its " *
                 "$remaining remaining iterations"
         )
-    )
-    trace = adaptation_trace(adapt, alg, os.astate.state.θ, n)
-    opening = adaptation_advance(
-        rng, ℓ, adapt, opening_algorithm(alg), adapt.opening_logp_drop
     )
     astate, i = record_steps!(trace, opening, working_copy(os.astate), traced(0), copy(os.remaining))
     astate, _ = record_steps!(
@@ -650,10 +656,16 @@ The `adapt.num_warmup` iterations of `adapt` from `θ`: [`KineticSamplers.init`]
 `step_size` and `inverse_mass`, then one [`KineticSamplers.run`](@ref). Returns
 `(state, params, trace)`: the [`WalnutsState`](@ref) reached, the
 [`WalnutsParameters`](@ref) to sample with, and the trace of the run, whose first
-`adapt.opening` iterations are the opening.
+`adapt.opening` iterations are the opening. Throws for a [`HostMassAdaptation`](@ref), which
+fits between runs (see [`refit!`](@ref)).
 """
 function warmup(
         rng, ℓ, adapt::WalnutsAdaptation, alg::WALNUTS, θ; step_size = 1.0, inverse_mass = nothing
+    )
+    adapt.mass isa HostMassAdaptation && throw(
+        ArgumentError(
+            "warmup cannot fit a HostMassAdaptation; call KineticSamplers.run in runs that end at each fit, with refit! between them"
+        )
     )
     astate = init(rng, ℓ, adapt, alg, θ; step_size, inverse_mass)
     astate, trace = run(rng, ℓ, adapt, alg, astate, adapt.num_warmup)

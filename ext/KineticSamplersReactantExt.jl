@@ -5,7 +5,7 @@ using LogDensityProblems: logdensity_and_gradient
 using Random: AbstractRNG
 using Reactant: Reactant, Enzyme, ReactantRNG, TracedRArray, TracedRNumber, @allowscalar,
     @compile, @trace
-using KineticSamplers: KineticSamplers
+using KineticSamplers: KineticSamplers, batch_chains
 
 # Reactant's bit generator has no 1-bit type, so take the direction from the top bit of a UInt32.
 KineticSamplers.draw_direction(rng::ReactantRNG) = rand(rng, UInt32) >= 0x80000000
@@ -31,11 +31,9 @@ to_traced(x::AbstractArray) = Reactant.promote_to(TracedRArray{eltype(x), ndims(
 repeat_chains(x, K) =
     Reactant.Ops.broadcast_in_dim(to_traced(x), collect(2:(ndims(x) + 1)), [K, size(x)...])
 
-# `f(shared, args...)` for each of `K` chains as one batched program, where `shared` is the
-# same for every chain and each of `stacked` holds the chains' values with a trailing chain
-# dimension, as does the result. `shared` is passed as an input rather than captured by the
-# batched function: captured traced values break `Ops.batch` inside a traced loop.
-function batch_chains(f, K, shared, stacked...)
+# `shared` is passed as an input rather than captured by the batched function: captured traced
+# values break `Ops.batch` inside a traced loop.
+function KineticSamplers.batch_chains(f, K, shared, stacked...)
     shared_leaves = KineticSamplers.leaves(shared)
     inputs = TracedRArray[
         [repeat_chains(x, K) for x in shared_leaves];
@@ -286,24 +284,6 @@ device_rng(rng::AbstractRNG) = ReactantRNG(Reactant.to_rarray(rand(rng, UInt64, 
 KineticSamplers.saved_generator(rng::ReactantRNG) =
     KineticSamplers.SavedDeviceRNG(Array(rng.seed), rng.algorithm)
 
-function KineticSamplers.check_generator(
-        rng::ReactantRNG, saved::KineticSamplers.SavedDeviceRNG
-    )
-    rng.algorithm == saved.algorithm || throw(
-        ArgumentError(
-            "a ReactantRNG of algorithm $(rng.algorithm) cannot take the saved state of " *
-                "one of $(saved.algorithm)"
-        )
-    )
-    length(rng.seed) == length(saved.seed) || throw(
-        DimensionMismatch(
-            "a ReactantRNG with a seed of $(length(rng.seed)) numbers cannot take a saved " *
-                "seed of $(length(saved.seed))"
-        )
-    )
-    return nothing
-end
-
 function KineticSamplers.restore_generator!(
         rng::ReactantRNG, saved::KineticSamplers.SavedDeviceRNG
     )
@@ -328,15 +308,39 @@ function KineticSamplers.start_chains(backend::AutoReactant, rngs, target, alg, 
     return program(args...)
 end
 
-function KineticSamplers.reposition_backend_chains(::AutoReactant, target, alg, chains, Θ)
+# The program writes the new positions into the memory of `chains` with `copyto!`, so it donates
+# them and reuses their memory.
+function KineticSamplers.reposition_backend_chains!(::AutoReactant, target, chains, Θ)
     args = (device(chains), device(Θ))
-    key = (:reposition, alg, map(signature, args)...)
+    key = (:reposition, map(signature, args)...)
     program = compiled!(target, key) do
         ℓ = target.ℓ
-        moved(chains, Θ) = KineticSamplers.reposition_chains(ℓ, alg, chains, Θ)
-        @compile moved(args...)
+        function reposition!(chains, Θ)
+            KineticSamplers.reposition_chains!(ℓ, chains, Θ)
+            return nothing
+        end
+        @compile reposition!(args...)
     end
-    return program(args...)
+    program(args...)
+    return first(args)
+end
+
+# The program writes the restarted chains into the memory of `chains` with `copyto!`, so it
+# donates them and reuses their memory.
+function KineticSamplers.restart_backend_chains!(backend::AutoReactant, rngs, target, alg, chains, Θ)
+    rngs = KineticSamplers.backend_rngs(backend, rngs)
+    args = (rngs, device(chains), device(Θ))
+    key = (:restart, alg, map(signature, args)...)
+    program = compiled!(target, key) do
+        ℓ = target.ℓ
+        function restart!(rngs, chains, Θ)
+            KineticSamplers.restart_chains!(rngs, ℓ, alg, chains, Θ)
+            return nothing
+        end
+        @compile restart!(args...)
+    end
+    program(args...)
+    return args[2]
 end
 
 function KineticSamplers.run_chains(backend::AutoReactant, rngs, target, alg, params, chains, n)
@@ -359,8 +363,7 @@ function KineticSamplers.run_block_chains(
     rngs = KineticSamplers.backend_rngs(backend, rngs)
     params, chains, recorder = device(params), device(chains), device(recorder)
     if isnothing(trace)
-        Θ = Array{Reactant.unwrapped_eltype(chains.state.θ)}(undef, size(chains.state.θ))
-        trace = device(KineticSamplers.chains_trace(recorder, alg, Θ, n, params))
+        trace = KineticSamplers.block_trace(backend, recorder, alg, chains, n, params)
     end
     args = (rngs, params, chains, trace, recorder)
     key = (:block, alg, n, map(signature, args)...)
@@ -377,6 +380,12 @@ function KineticSamplers.run_block_chains(
     end
     program(args...)
     return chains, trace
+end
+
+function KineticSamplers.block_trace(::AutoReactant, recorder, alg, chains, n, params)
+    params, recorder = device(params), device(recorder)
+    Θ = Array{Reactant.unwrapped_eltype(chains.state.θ)}(undef, size(chains.state.θ))
+    return device(KineticSamplers.chains_trace(recorder, alg, Θ, n, params))
 end
 
 KineticSamplers.to_backend(::AutoReactant, x) = device(x)

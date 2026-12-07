@@ -5,11 +5,11 @@ using LinearAlgebra: Adjoint, dot, norm
 struct TrajectoryIsokinetic <: KineticSamplers.AbstractIsokinetic end
 
 @testset "sampler types" begin
-    @test WALNUTS() isa KineticSamplers.AbstractKineticSampler
+    @test WALNUTS() isa KineticSamplers.AbstractKineticAlgorithm
     @test !(WALNUTS() isa KineticSamplers.AbstractIsokinetic)
     @test MAMS() isa KineticSamplers.AbstractIsokinetic
     @test MCLMC() isa KineticSamplers.AbstractIsokinetic
-    @test KineticSamplers.AbstractIsokinetic <: KineticSamplers.AbstractKineticSampler
+    @test KineticSamplers.AbstractIsokinetic <: KineticSamplers.AbstractKineticAlgorithm
 end
 
 function correlated_target(d)
@@ -105,7 +105,7 @@ end
         @test_throws "substeps must be a positive integer, got 2.0" IsokineticParameters(
             0.1, 1.0, ones(2), 2.0
         )
-        @test_throws "MAMS takes substeps = 1, got 2" KineticSamplers.step(
+        @test_throws "MAMS takes substeps = 1, got 2" KineticSamplers.kernel_step(
             Xoshiro(1), DiagonalGaussian(ones(3)), MAMS(),
             IsokineticParameters(0.1, 1.0, ones(3), 2),
             KineticSamplers.init(Xoshiro(1), DiagonalGaussian(ones(3)), MAMS(), zeros(3))
@@ -115,7 +115,7 @@ end
         )
         state = KineticSamplers.init(Xoshiro(1), DiagonalGaussian(ones(3)), MAMS(), zeros(3))
         @test sum(abs2, state.u) ≈ 1
-        @test_throws DimensionMismatch KineticSamplers.step(
+        @test_throws DimensionMismatch KineticSamplers.kernel_step(
             Xoshiro(1), DiagonalGaussian(ones(3)), MAMS(),
             IsokineticParameters(0.1, 1.0, ones(2)), state
         )
@@ -191,7 +191,7 @@ end
         ℓ = correlated_target(d)
         state = KineticSamplers.init(Xoshiro(4), ℓ, alg, randn(Xoshiro(3), d))
         _, info =
-            KineticSamplers.step(
+            KineticSamplers.kernel_step(
             Xoshiro(5), ℓ, alg, IsokineticParameters(0.3, 2.0, inv_mass),
             state
         )
@@ -260,19 +260,19 @@ end
         state = KineticSamplers.init(Xoshiro(4), ℓ, MAMS(), randn(Xoshiro(3), d))
         # 5 steps: one velocity at the start, a noise draw after each of the first 4 steps.
         draws = ScriptedDraws(randn(Xoshiro(1), d, 5), Bool[], [0.999999])
-        _, info = KineticSamplers.step(draws, ℓ, MAMS(; refresh = LangevinRefresh()), params, state)
+        _, info = KineticSamplers.kernel_step(draws, ℓ, MAMS(; refresh = LangevinRefresh()), params, state)
         @test draws.used == [5, 0, 1]
         @test info.num_steps == 5
         # Without noise the trajectory is that of a full-refresh transition of 5 steps.
         quiet = ScriptedDraws([randn(Xoshiro(1), d, 1) zeros(d, 4)], Bool[], [0.0])
-        refreshed, _ = KineticSamplers.step(quiet, ℓ, MAMS(; refresh = LangevinRefresh()), params, state)
+        refreshed, _ = KineticSamplers.kernel_step(quiet, ℓ, MAMS(; refresh = LangevinRefresh()), params, state)
         full = ScriptedDraws(randn(Xoshiro(1), d, 1), Bool[], [0.5, 0.0])
-        expected, full_info = KineticSamplers.step(full, ℓ, MAMS(), params, state)
+        expected, full_info = KineticSamplers.kernel_step(full, ℓ, MAMS(), params, state)
         @test full_info.num_steps == 5
         @test refreshed.θ ≈ expected.θ
         # A rejection keeps the start.
         reject = ScriptedDraws(randn(Xoshiro(1), d, 5), Bool[], [1.0])
-        stayed, info = KineticSamplers.step(reject, ℓ, MAMS(; refresh = LangevinRefresh()), params, state)
+        stayed, info = KineticSamplers.kernel_step(reject, ℓ, MAMS(; refresh = LangevinRefresh()), params, state)
         @test !info.accepted
         @test stayed.θ == state.θ && stayed.logp == state.logp
         @test MAMS(; refresh = LangevinRefresh()) isa MAMS{McLachlan, LangevinRefresh}
@@ -305,7 +305,7 @@ end
         θ0 = [0.1, 0.2, 0.3]
         ℓ = NaNAway(θ0)
         state = KineticSamplers.init(Xoshiro(8), ℓ, alg, θ0)
-        new_state, info = KineticSamplers.step(
+        new_state, info = KineticSamplers.kernel_step(
             Xoshiro(8), ℓ, alg, IsokineticParameters(0.1, 1.0, ones(3)), state
         )
         @test new_state.θ == θ0
@@ -322,13 +322,13 @@ end
         ℓ = DiagonalGaussian(ones(3))
         state = KineticSamplers.init(Xoshiro(8), ℓ, MCLMC(), [0.1, 0.2, 0.3])
         params = IsokineticParameters(100.0, 1.0, ones(3))
-        new_state, info = KineticSamplers.step(Xoshiro(8), ℓ, MCLMC(), params, state)
+        new_state, info = KineticSamplers.kernel_step(Xoshiro(8), ℓ, MCLMC(), params, state)
         @test isfinite(info.energy_error) && abs(info.energy_error) > 0.25 * sqrt(3)
         @test info.diverged
         @test new_state.θ == state.θ && new_state.logp == state.logp
         @test new_state.u != state.u && sum(abs2, new_state.u) ≈ 1
         unbounded = MCLMC(; divergence_threshold = Inf)
-        moved, info = KineticSamplers.step(Xoshiro(8), ℓ, unbounded, params, state)
+        moved, info = KineticSamplers.kernel_step(Xoshiro(8), ℓ, unbounded, params, state)
         @test !info.diverged && moved.θ != state.θ
     end
 
@@ -338,7 +338,7 @@ end
         alg = MCLMC(; max_error = 0.01, max_step_halvings = 6)
         state = KineticSamplers.init(Xoshiro(8), ℓ, alg, randn(Xoshiro(3), d))
         params = IsokineticParameters(2.0, 3.0, ones(d))
-        new_state, info = KineticSamplers.step(Xoshiro(8), ℓ, alg, params, state)
+        new_state, info = KineticSamplers.kernel_step(Xoshiro(8), ℓ, alg, params, state)
         k = info.step_halvings
         @test 0 < k <= 6 && !info.diverged
         @test abs(info.energy_error) <= 0.01 * sqrt(d)
@@ -353,15 +353,15 @@ end
         @test new_state.θ ≈ moved.θ rtol = 1.0e-12
         @test info.energy_error ≈ energy_error(2^k) rtol = 1.0e-10
         @test abs(energy_error(2^(k - 1))) > 0.01 * sqrt(d)
-        plain, plain_info = KineticSamplers.step(
+        plain, plain_info = KineticSamplers.kernel_step(
             Xoshiro(8), ℓ, MCLMC(; max_error = 0.01, max_step_halvings = 0), params, state
         )
         @test plain_info.step_halvings == 0 &&
             plain_info.num_grads == KineticSamplers.gradients_per_step(alg)
         @test plain_info.energy_error ≈ energy_error(1) rtol = 1.0e-10
         small = IsokineticParameters(0.05, 3.0, ones(d))
-        unhalved, unhalved_info = KineticSamplers.step(Xoshiro(8), ℓ, alg, small, state)
-        reference, reference_info = KineticSamplers.step(Xoshiro(8), ℓ, MCLMC(), small, state)
+        unhalved, unhalved_info = KineticSamplers.kernel_step(Xoshiro(8), ℓ, alg, small, state)
+        reference, reference_info = KineticSamplers.kernel_step(Xoshiro(8), ℓ, MCLMC(), small, state)
         @test unhalved_info.step_halvings == 0
         @test unhalved.θ == reference.θ && unhalved.u == reference.u
         @test unhalved_info == reference_info
@@ -372,7 +372,7 @@ end
         alg = MCLMC(; max_step_halvings = 1)
         state = KineticSamplers.init(Xoshiro(8), ℓ, alg, [0.1, 0.2, 0.3])
         new_state, info =
-            KineticSamplers.step(
+            KineticSamplers.kernel_step(
             Xoshiro(8), ℓ, alg, IsokineticParameters(100.0, 1.0, ones(3)),
             state
         )
@@ -443,7 +443,7 @@ end
         state = KineticSamplers.init(Xoshiro(8), ℓ, lf, randn(Xoshiro(3), d))
         noise = KineticSamplers.draw_momentum(Xoshiro(8), state.u)
         h, L = 0.05, 3.0
-        new_state, info = KineticSamplers.step(
+        new_state, info = KineticSamplers.kernel_step(
             Xoshiro(8), ℓ, MCLMC(; integrator = BAOAB()), IsokineticParameters(h, L, ones(d)), state
         )
         u, k1 = KineticSamplers.isokinetic_velocity(state.u, state.grad, h / 2)
@@ -458,7 +458,7 @@ end
         @test info.energy_error ≈ k1 + k2 - (logp - state.logp) rtol = 1.0e-10
         # A halved step: half its leapfrog substeps, the refresh, then the rest.
         alg = MCLMC(; integrator = BAOAB(), max_error = 0.01, max_step_halvings = 6)
-        halved, info = KineticSamplers.step(Xoshiro(8), ℓ, alg, IsokineticParameters(2.0, L, ones(d)), state)
+        halved, info = KineticSamplers.kernel_step(Xoshiro(8), ℓ, alg, IsokineticParameters(2.0, L, ones(d)), state)
         k = info.step_halvings
         @test 0 < k <= 6 && !info.diverged
         @test info.num_grads == 2^(k + 1) - 1
@@ -482,7 +482,7 @@ end
         state = KineticSamplers.init(Xoshiro(8), ℓ, alg, randn(Xoshiro(3), d))
         h, L = 0.3, 3.0
         new_state, info =
-            KineticSamplers.step(Xoshiro(8), ℓ, alg, IsokineticParameters(h, L, ones(d), n), state)
+            KineticSamplers.kernel_step(Xoshiro(8), ℓ, alg, IsokineticParameters(h, L, ones(d), n), state)
         rng = Xoshiro(8)
         u = KineticSamplers.partial_refresh(rng, state.u, h / 2, L)
         start = IsokineticState(state.θ, u, state.logp, state.grad)
@@ -500,7 +500,7 @@ end
         state = KineticSamplers.init(Xoshiro(8), ℓ, lf, randn(Xoshiro(3), d))
         noise = KineticSamplers.draw_momentum(Xoshiro(8), state.u)
         h, L = 0.3, 3.0
-        new_state, info = KineticSamplers.step(
+        new_state, info = KineticSamplers.kernel_step(
             Xoshiro(8), ℓ, MCLMC(; integrator = BAOAB(), max_step_halvings = 0),
             IsokineticParameters(h, L, ones(d), n), state
         )
@@ -537,7 +537,7 @@ end
         state = KineticSamplers.init(Xoshiro(8), ℓ, alg, randn(Xoshiro(3), d))
         n, h, L = 3, 6.0, 3.0
         new_state, info =
-            KineticSamplers.step(Xoshiro(8), ℓ, alg, IsokineticParameters(h, L, ones(d), n), state)
+            KineticSamplers.kernel_step(Xoshiro(8), ℓ, alg, IsokineticParameters(h, L, ones(d), n), state)
         k = info.step_halvings
         @test 0 < k <= 6 && !info.diverged
         @test info.num_grads == KineticSamplers.gradients_per_step(alg) * n * (2^(k + 1) - 1)
@@ -550,7 +550,7 @@ end
         @test abs(kinetic_change - (fewer.logp - start.logp)) > 0.01 * sqrt(d)
     end
 
-    @testset "KineticSamplers.run equals repeated KineticSamplers.step: $alg" for alg in
+    @testset "KineticSamplers.run equals repeated KineticSamplers.kernel_step: $alg" for alg in
         (MAMS(), MCLMC(), MCLMC(; max_error = 0.01, max_step_halvings = 3))
         ℓ = correlated_target(4)
         params = IsokineticParameters(0.4, 2.0, ones(4))
@@ -558,7 +558,7 @@ end
         stepped = start
         rng = Xoshiro(12)
         infos = map(1:30) do _
-            stepped, info = KineticSamplers.step(rng, ℓ, alg, params, stepped)
+            stepped, info = KineticSamplers.kernel_step(rng, ℓ, alg, params, stepped)
             (; stepped.θ, info)
         end
         state, trace = KineticSamplers.run(Xoshiro(12), ℓ, alg, params, start, 30)
@@ -685,7 +685,7 @@ end
         stepped = astate
         rng = Xoshiro(17)
         step_sizes = map(1:40) do _
-            stepped, info = KineticSamplers.step(rng, ℓ, adapt, alg, stepped)
+            stepped, info = KineticSamplers.kernel_step(rng, ℓ, adapt, alg, stepped)
             info.step_size
         end
         ran, trace = KineticSamplers.run(Xoshiro(17), ℓ, adapt, alg, astate, 40)

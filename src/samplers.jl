@@ -1,18 +1,18 @@
 """
-    KineticSamplers.AbstractKineticSampler
+    KineticSamplers.AbstractKineticAlgorithm
 
-The supertype of the samplers: [`WALNUTS`](@ref) and the
-[`KineticSamplers.AbstractIsokinetic`](@ref) samplers [`MAMS`](@ref) and [`MCLMC`](@ref).
+The supertype of the algorithms: [`WALNUTS`](@ref) and the
+[`KineticSamplers.AbstractIsokinetic`](@ref) algorithms [`MAMS`](@ref) and [`MCLMC`](@ref).
 """
-abstract type AbstractKineticSampler end
+abstract type AbstractKineticAlgorithm end
 
 """
-    KineticSamplers.AbstractIsokinetic <: KineticSamplers.AbstractKineticSampler
+    KineticSamplers.AbstractIsokinetic <: KineticSamplers.AbstractKineticAlgorithm
 
-The supertype of the samplers of the isokinetic dynamics with a fixed trajectory length,
+The supertype of the algorithms of the isokinetic dynamics with a fixed trajectory length,
 [`MAMS`](@ref) and [`MCLMC`](@ref), whose parameters are [`IsokineticParameters`](@ref).
 """
-abstract type AbstractIsokinetic <: AbstractKineticSampler end
+abstract type AbstractIsokinetic <: AbstractKineticAlgorithm end
 
 """
     KineticSamplers.metropolis_adjusted(alg)
@@ -24,7 +24,7 @@ The adaptations read the `info` of a step accordingly: an adjusted sampler repor
 `accept_prob` and `accepted`, an unadjusted one `energy_error` and `diverged`. [`WALNUTS`](@ref)
 reports `accept_stat` instead and has its own methods for the adaptations that read it.
 """
-metropolis_adjusted(::AbstractKineticSampler) = true
+metropolis_adjusted(::AbstractKineticAlgorithm) = true
 
 # `metropolis_adjusted(alg)` as a type, for dispatch.
 adjustment(alg) = metropolis_adjusted(alg) ? Adjusted() : Unadjusted()
@@ -39,7 +39,7 @@ How `alg` defines its `carried_step`: `OnePieceStep()`, a method of `carried_ste
 default), or `LoopedStep()`, the five functions of the loop that `carried_step` runs (the
 [`KineticSamplers.AbstractIsokinetic`](@ref) samplers).
 """
-stepping_style(::AbstractKineticSampler) = OnePieceStep()
+stepping_style(::AbstractKineticAlgorithm) = OnePieceStep()
 stepping_style(::AbstractIsokinetic) = LoopedStep()
 
 """

@@ -9,8 +9,9 @@ with gradients (`capabilities`, `dimension` and `logdensity_and_gradient`) and, 
 - `ADTypes.AutoReactant()`: programs that the samplers compile with Reactant, which must be
   loaded, and run on Reactant's default device. The log density must trace under Reactant.
 
-[`KineticSamplers.warmup`](@ref) with a [`PooledAdaptation`](@ref),
-[`KineticSamplers.init_chains`](@ref), [`KineticSamplers.reposition_chains`](@ref) and the
+The stepping functions of a [`KineticSampler`](@ref) ([`KineticSamplers.initialize`](@ref),
+[`KineticSamplers.step`](@ref), [`KineticSamplers.step_warmup`](@ref)),
+[`KineticSamplers.init_chains`](@ref), [`KineticSamplers.setparams!!`](@ref) and the
 [`KineticSamplers.run`](@ref) of [`Chains`](@ref) take a target in place of `ℓ`; given `ℓ`
 itself, they run it as `Target(ℓ)`. With Reactant they
 compile each program the first time they need it and keep it in the target, keyed on the
@@ -22,7 +23,7 @@ before repeated runs are not copied again. Each run returns a new chain state an
 device, whose memory Reactant frees when Julia's garbage collector finalizes them. A generator
 is either a `Reactant.ReactantRNG` whose seed is on the device, which advances there, or a host
 `Random.AbstractRNG`, from which each call draws two `UInt64`s to seed a `ReactantRNG` for its
-chain (see [`KineticSamplers.backend_rngs`](@ref)); the warmup draws them once, at its start.
+chain (see [`KineticSamplers.backend_rngs`](@ref)).
 Equal host generators thus give equal draws.
 """
 struct Target{L, B}
@@ -70,12 +71,30 @@ is one with its seed on the device, and otherwise one seeded with `rand(rng, UIn
 """
 backend_rngs(::Nothing, rngs) = rngs
 
+"""
+    KineticSamplers.batch_chains(f, K, shared, stacked...)
+
+`f(shared, args...)` for each of `K` chains as one batched program, inside a function compiled
+with Reactant: `shared` is the same for every chain, and each of `stacked` holds the chains'
+values with a trailing chain dimension, leaf by leaf (a vector holds one number per chain), as
+does the result, whose leaves are the arrays and numbers `f` returns. A number leaf of `shared`
+reaches `f` as a traced number.
+
+`f` must not capture traced values: pass them in `shared` or `stacked`. It may capture values
+that the compiled function holds as constants, such as the data of the log density it closes
+over. Random draws inside `f` all come from one generator, so draw each chain's random numbers
+beforehand from its own generator and pass them in `stacked`. A traced loop around the call,
+such as a loop over steps, is allowed; the batched program cannot contain one of its own over a
+condition that differs between chains.
+"""
+function batch_chains end
+
 as_target(target::Target) = target
 as_target(ℓ) = Target(ℓ)
 
 log_density_state(target::Target, θ) = throw(
     ArgumentError(
-        "only KineticSamplers.warmup with a PooledAdaptation, KineticSamplers.init_chains " *
+        "only the stepping functions of a KineticSampler, KineticSamplers.init_chains " *
             "and the KineticSamplers.run of Chains take a KineticSamplers.Target; pass the " *
             "log density `target.ℓ` here"
     )
@@ -155,17 +174,17 @@ init_chains(rngs, target::Target, alg, Θ) = start_chains(target.backend, rngs, 
 
 start_chains(::Nothing, rngs, target, alg, Θ) = init_chains(rngs, target.ℓ, alg, Θ)
 
-"""
-    KineticSamplers.reposition_chains(target::KineticSamplers.Target, alg, chains::Chains, Θ)
+reposition_chains!(target::Target, chains::Chains, Θ) =
+    reposition_backend_chains!(target.backend, target, chains, Θ)
 
-The [`KineticSamplers.reposition_chains`](@ref) of `chains` to the columns of `Θ` for the log
-density of `target`, on its backend (see [`KineticSamplers.Target`](@ref)).
-"""
-reposition_chains(target::Target, alg, chains::Chains, Θ) =
-    reposition_backend_chains(target.backend, target, alg, chains, Θ)
+reposition_backend_chains!(::Nothing, target, chains, Θ) =
+    reposition_chains!(target.ℓ, chains, Θ)
 
-reposition_backend_chains(::Nothing, target, alg, chains, Θ) =
-    reposition_chains(target.ℓ, alg, chains, Θ)
+restart_chains!(rngs, target::Target, alg, chains::Chains, Θ) =
+    restart_backend_chains!(target.backend, rngs, target, alg, chains, Θ)
+
+restart_backend_chains!(::Nothing, rngs, target, alg, chains, Θ) =
+    restart_chains!(rngs, target.ℓ, alg, chains, Θ)
 
 """
     KineticSamplers.run(rngs, target::KineticSamplers.Target, alg, params, chains::Chains, n)
@@ -173,7 +192,7 @@ reposition_backend_chains(::Nothing, target, alg, chains, Θ) =
 The [`KineticSamplers.run`](@ref) of `chains` for the log density of `target`, on its backend
 (see [`KineticSamplers.Target`](@ref)).
 """
-run(rngs::AbstractVector, target::Target, alg::AbstractKineticSampler, params, chains::Chains, n::Integer) =
+run(rngs::AbstractVector, target::Target, alg::AbstractKineticAlgorithm, params, chains::Chains, n::Integer) =
     run_chains(target.backend, rngs, target, alg, params, chains, n)
 
 run_chains(::Nothing, rngs, target, alg, params, chains, n) =
@@ -194,3 +213,7 @@ run_block(rngs, target::Target, alg, params, chains, trace, n, recorder) =
 
 run_block_chains(::Nothing, rngs, target, alg, params, chains, trace, n, recorder) =
     run_recorded(rngs, target.ℓ, alg, params, chains, n, recorder)
+
+# An uninitialized trace of the type `run_block` returns for `n` steps of `chains` on `backend`.
+block_trace(::Nothing, recorder, alg, chains, n, params) =
+    chains_trace(recorder, alg, chains.state.θ, n, params)

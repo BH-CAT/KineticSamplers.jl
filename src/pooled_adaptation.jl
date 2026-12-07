@@ -13,10 +13,10 @@ const DEFAULT_REFITS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
                      curvature_quantile=0.99, max_mode_phase=nothing, max_mode_bias=nothing)
 
 Adaptation of one set of parameters shared by `K` [`Chains`](@ref) over `num_warmup` steps
-per chain, run by [`KineticSamplers.warmup`](@ref) on the host between compiled runs of `block`
-steps of all chains. Every length and fraction of the schedule (`num_warmup`, `refits`,
+per chain, run by [`KineticSamplers.step_warmup`](@ref) of a [`KineticSampler`](@ref) on the
+host between compiled runs of `block` steps of all chains. Every length and fraction of the schedule (`num_warmup`, `refits`,
 `window`, `final`, `mass.num_warmup` and so `mass.stiff.from`) counts steps, calls of
-[`KineticSamplers.step`](@ref) (for MAMS, transitions of `trajectory_steps` integrator steps),
+[`KineticSamplers.kernel_step`](@ref) (for MAMS, transitions of `trajectory_steps` integrator steps),
 whatever the number of gradients each one takes. By default `block` gives about 300 blocks per
 warmup, and consecutive refits must be at least `min_refit_blocks` blocks apart. After each
 block, the adaptation:
@@ -81,7 +81,7 @@ for the window and the stride and as `K` draws for `min_draws`, `max_fit_draws` 
 so a record's draws are kept or dropped together. A fit uses evenly spaced records, at most
 `max_fit_draws ÷ K`, by the estimate of `mass` (its `stiff` directions included, which
 without `hvp` take the Hessian-vector product of the target; see
-[`KineticSamplers.warmup`](@ref)), and its inverse mass has the same number of columns at every
+[`StiffDirections`](@ref)), and its inverse mass has the same number of columns at every
 fit. The schedule settings of `mass` are not used; its schedule is set for `num_warmup`, which
 `mass.stiff.from` refers to. The Hessian-vector products of the stiff directions do not count
 toward `num_warmup`.
@@ -99,7 +99,7 @@ shorter than the slowest autocorrelation times. The refit windows do not count t
 trajectory length the adaptation ended with and each later one at the trajectory length the one
 before gave. After the first, each window's autocorrelation times come from the rows recorded
 over it and all the windows before it. Every window, refit windows included, is a phase
-`:window` for `between_blocks` (see [`KineticSamplers.warmup`](@ref)). A window records at every
+`:window` for [`KineticSamplers.getstats`](@ref). A window records at every
 step the log density and, with `window_coordinates = m`, `m` evenly spaced coordinates and the
 coordinates of the scaled position along the directions of the inverse mass whose eigenvalue is
 not 1, which evenly spaced coordinates can miss when they are few among many. With
@@ -591,7 +591,7 @@ throws if more than a fraction `max_divergent` of the steps diverged, if more th
 `max_halved` were halved, or if the energy error variance per dimension exceeds `factor` times
 `desired_energy_var`. Between blocks of sampling, it stops a run whose step size has become too
 large for where the chains are, instead of letting it continue with biased draws;
-[`KineticSamplers.warmup`](@ref) applies it at the end of an MCLMC warmup.
+[`KineticSamplers.step_warmup`](@ref) applies it at the end of an MCLMC warmup.
 
 Where the variance follows `h⁶`, `factor = 4` is a step size about 26% above the one that
 reaches the target, beyond the scatter of a block of a few hundred steps. A diverged step keeps
@@ -804,7 +804,7 @@ record, the most steps between records before the first fit (0 for no limit) and
 the last record, the index of the next refit, the steps per chain at the last fit (`nothing`
 before the first), whether the burn-in is on, the mean log densities of its blocks, the
 curvature cap in force (see `cap_step_size!`; `nothing` until one is computed), the steps per
-chain and step-size cap of every cap computed, the refit windows (see `run_window!`) with the
+chain and step-size cap of every cap computed, the refit windows with the
 trajectory length each gave, and the history of the blocks: the step size each ran with, its
 statistic for the step-size rule (see `update_block`), its [`energy_statistics`](@ref) (`NaN`
 for WALNUTS), its mean log density over the steps of all chains, the steps and gradients per
@@ -854,7 +854,7 @@ The adaptation state for chains at the columns of `Θ` (on the host), starting f
 [`LowRankInverseMass`](@ref) of the rank of the fits), in the burn-in.
 """
 function init(
-        adapt::PooledAdaptation, alg::AbstractKineticSampler, Θ::AbstractMatrix;
+        adapt::PooledAdaptation, alg::AbstractKineticAlgorithm, Θ::AbstractMatrix;
         step_size = nothing, inverse_mass = nothing
     )
     check_targets(adapt, alg)
@@ -1507,235 +1507,6 @@ Whether the warmup of `alg` sets the trajectory length from an autocorrelation w
 has_window(adapt::PooledAdaptation, ::WALNUTS) = false
 has_window(adapt::PooledAdaptation, ::AbstractIsokinetic) = adapt.window > 0
 
-"""
-    KineticSamplers.warmup(rngs, target, adapt::PooledAdaptation, alg, Θ; step_size=nothing,
-                   inverse_mass=nothing, between_blocks=nothing, check=true,
-                   checkpoint=nothing, resume=nothing)
-
-All phases of `adapt` for chains started at the columns of `Θ` (on the host), chain `k`
-drawing from `rngs[k]`, for the [`KineticSamplers.Target`](@ref) `target`, or a log density `ℓ`
-run as `KineticSamplers.Target(ℓ)` on the host. The chains start and restart with
-[`KineticSamplers.init_chains`](@ref), and each block of `n` steps is a run of the
-[`Chains`](@ref) that records no positions in the adaptation and final blocks, and only the
-window's coordinates and projections in the window blocks, or with `window_coordinates = :all`
-their sums and square sums over the block (see [`RecordMoments`](@ref)). With
-Reactant the warmup compiles the chain constructor and each kind of block once and reuses them
-for every block, moves the inverse mass to the device once per fit, and runs each block in the
-memory of the chains and the trace of the block before it. After each block,
-`between_blocks(chains, (; phase, block, steps))`, if given, returns the chains to
-continue with; `phase` is `:adaptation`, `:window` or `:final`, and `steps` counts the
-steps per chain of the phase so far. With Reactant the next block writes into the memory
-of the chains it returns, so a hook that keeps them must keep a copy.
-
-[`StiffDirections`](@ref) of `adapt.mass` without `hvp`, and the curvature cap (see
-[`PooledAdaptation`](@ref)), take Hessian-vector products from `target`: on the host from
-[`KineticSamplers.logdensity_and_hessian_vector_product`](@ref), one column at a time, and with
-Reactant from one compiled program per shape, on the log density's own products if it has them
-(see [`KineticSamplers.has_hessian_vector_product`](@ref)) and otherwise on forward-mode
-differentiation of its gradient with Enzyme. An `hvp` passed to the stiff directions is used
-instead.
-
-With `check`, the MCLMC warmup ends with [`check_energy`](@ref) at the adaptation's target on
-the blocks of its last phase: the final phase, or the last window, which run at the adapted
-step size, or without a window the adaptation blocks after the last refit. It throws if they
-fail it.
-
-After each block and `between_blocks`, `checkpoint(snapshot, (; phase, block, steps))`, if
-given, is called with the same `phase`, `block` and `steps`. Calling `snapshot()` returns the
-[`WarmupCheckpoint`](@ref) of the warmup at that point, all on the host; the warmup does not
-build one unless `checkpoint` calls it. The checkpoint shares the warmup's host memory (its
-records among them), so `checkpoint` must serialize it, or copy it, before it returns.
-`checkpoint`'s return value is ignored.
-
-With `resume`, a `WarmupCheckpoint` of a warmup with equal `adapt` and `alg` (compared field
-by field), the dimension and number of chains of `Θ`, and the same kind of backend, the warmup
-continues from it, in this process or another, as the warmup that made it continued after
-`checkpoint` returned: it gives the same chains, parameters and history, and leaves `rngs` in
-the same state. `Θ`, `step_size` and `inverse_mass` are then not used beyond these checks:
-the checkpoint holds the state they started. `rngs` must be generators of the same types as
-those the checkpoint was made with; the warmup sets them to its saved states. The warmup
-continues in the checkpoint's own memory, which it changes, so a checkpoint resumes once. A
-mismatch throws.
-
-Returns `(chains, params, history)`: the chains reached, the parameters to sample with, and the
-block history of the adaptation, with its curvature cap as `curvature` (`nothing` without
-one; see `cap_step_size!`) and, after a window, the trajectory length and the windows, each with
-the autocorrelation times of the coordinates, projections and log density recorded over it and
-the windows before it (with `window_coordinates = :all`, also the standard errors and the
-resolution of those of the coordinates and projections as `errors` and `resolved`), the steps
-per chain they span, and the trajectory length it gave.
-"""
-function warmup(
-        rngs, ℓ, adapt::PooledAdaptation, alg::AbstractKineticSampler, Θ::AbstractMatrix;
-        step_size = nothing, inverse_mass = nothing, between_blocks = nothing, check = true,
-        checkpoint = nothing, resume = nothing
-    )
-    target = as_target(ℓ)
-    stiff = stiff_with_products(adapt.mass.stiff, target)
-    d, K = size(Θ)
-    n = block_length(adapt, alg)
-    progress, chain_rngs, chains =
-        warmup_start(rngs, target, adapt, alg, Θ, step_size, inverse_mass, resume)
-    pstate = progress.pstate
-    hook(chains, phase, steps) = isnothing(between_blocks) ? chains :
-        between_blocks(chains, (; phase, progress.block, steps))
-    function save(chains, phase, steps)
-        isnothing(checkpoint) && return nothing
-        position = (; phase, progress.block, steps)
-        snapshot() = WarmupCheckpoint(
-            adapt, alg, target, progress, chains, rngs, chain_rngs, position
-        )
-        checkpoint(snapshot, position)
-        return nothing
-    end
-    mass = to_backend(target.backend, pstate.inverse_mass)
-    trace = nothing
-    window_trace = nothing
-    # Host copies of the chains' positions at the start and end of a block, and of the
-    # gradients of a record, reused for every block.
-    from = host_matrix(chains.state.θ)
-    ends = host_matrix(chains.state.θ)
-    grads = host_matrix(chains.state.grad)
-    refit_window = refit_window_length(adapt, alg)
-    while progress.phase === :adaptation &&
-            (!isnothing(progress.window) || pstate.steps < adapt.num_warmup)
-        if isnothing(progress.window)
-            progress.block += 1
-            copyto!(from, chains.state.θ)
-            params = current_parameters(adapt, pstate, mass)
-            chains, trace = run_block(chain_rngs, target, alg, params, chains, trace, n, NoPositions())
-            restart = observe_block!(
-                pstate, adapt, from, chains, trace; stiff, target,
-                positions = copyto!(ends, chains.state.θ), grads
-            )
-            isnothing(restart) || (chains = init_chains(chain_rngs, target, alg, restart))
-            refit = last(pstate.history.refit)
-            if refit
-                mass = to_backend(target.backend, pstate.inverse_mass)
-                empty!(progress.energies)
-            else
-                metropolis_adjusted(alg) || push!(progress.energies, host_energy(trace))
-            end
-            chains = hook(chains, :adaptation, pstate.steps)
-            if refit && refit_window > 0
-                progress.rows = window_rows(adapt, alg, target, pstate.inverse_mass, chains, n)
-                progress.window = WindowRun(
-                    current_step_size(pstate), pstate.trajectory_length, refit_window
-                )
-            end
-            save(chains, :adaptation, pstate.steps)
-        else
-            (; h, L) = progress.window
-            rows = progress.rows
-            chains, window_trace = run_window!(
-                progress, chain_rngs, target, alg, window_parameters(alg, h, L, mass), chains,
-                reusable_trace(window_trace, rows, mass), n, hook, save
-            )
-            times = window_times(rows)
-            estimate = window_trajectory_length(adapt, alg, times, h, L)
-            s = adapt.refit_trajectory_step
-            pstate.trajectory_length = L^(1 - s) * estimate^s
-            push!(
-                pstate.refit_windows,
-                (; steps = pstate.steps, times..., estimate, trajectory_length = pstate.trajectory_length)
-            )
-            progress.window = nothing
-            progress.rows = nothing
-        end
-    end
-    goal = block_target(adapt, alg)
-    if progress.phase === :adaptation
-        if curvature_capped(adapt, alg) && isnothing(pstate.last_fit)
-            if !isempty(pstate.store.records)
-                cap_step_size!(pstate, adapt, target)
-            elseif isnothing(pstate.curvature)
-                @warn "the step size has no curvature cap: the adaptation stored no records"
-            end
-        end
-        # Nothing reads the records after the adaptation.
-        release_records!(pstate.store)
-        if !has_window(adapt, alg)
-            warn_restarts(pstate.history)
-            !metropolis_adjusted(alg) && check &&
-                check_energy(progress.energies, d; desired_energy_var = goal)
-            return chains, parameters(adapt, pstate), warmup_history(pstate)
-        end
-        progress.phase = :window
-        # The rows observed over all windows: each window's times come from all of them.
-        progress.rows = window_rows(adapt, alg, target, pstate.inverse_mass, chains, n)
-    end
-    h = capped_step_size(pstate)
-    windows = progress.windows
-    if progress.phase === :window
-        while length(windows) < adapt.window_iterations
-            if isnothing(progress.window)
-                L = isempty(windows) ? pstate.trajectory_length : last(windows).trajectory_length
-                progress.window = WindowRun(h, L, adapt.window)
-            end
-            L = progress.window.L
-            rows = progress.rows
-            chains, window_trace = run_window!(
-                progress, chain_rngs, target, alg, window_parameters(alg, h, L, mass), chains,
-                reusable_trace(window_trace, rows, mass), n, hook, save
-            )
-            times = window_times(rows)
-            push!(
-                windows, (;
-                    times..., steps = window_steps(rows),
-                    trajectory_length = window_trajectory_length(adapt, alg, times, h, L),
-                )
-            )
-            progress.energies = progress.window.energies
-            progress.window = nothing
-        end
-        progress.rows = nothing
-        warn_window_limited(adapt, alg, last(windows), last(windows).steps)
-        pstate.trajectory_length = last(windows).trajectory_length
-        pstate.tied = false
-        progress.phase = :final
-        if final_length(adapt, alg) > 0
-            pstate.step_size = block_adapter(step_size_rule(adapt, alg), h)
-            progress.energies = []
-        end
-    end
-    while progress.steps < final_length(adapt, alg)
-        progress.block += 1
-        params = current_parameters(adapt, pstate, mass)
-        chains, trace = run_block(chain_rngs, target, alg, params, chains, trace, n, NoPositions())
-        pstate.step_size, _ = update_block(pstate.step_size, adapt, alg, trace, d)
-        pstate.step_size = capped_adapter(pstate.step_size, step_size_cap(pstate))
-        push!(progress.energies, host_energy(trace))
-        progress.steps += n
-        chains = hook(chains, :final, progress.steps)
-        save(chains, :final, progress.steps)
-    end
-    warn_restarts(pstate.history)
-    !metropolis_adjusted(alg) && check &&
-        check_energy(progress.energies, d; desired_energy_var = goal)
-    history = merge(
-        warmup_history(pstate),
-        (; pstate.trajectory_length, windows = Tuple(windows))
-    )
-    return chains, parameters(adapt, pstate), history
-end
-
-# The progress, the generators the chains draw from and the chains a warmup starts with: new
-# ones, or those of the checkpoint `resume`.
-function warmup_start(rngs, target, adapt, alg, Θ, step_size, inverse_mass, ::Nothing)
-    chain_rngs = backend_rngs(target.backend, rngs)
-    progress = WarmupProgress(init(adapt, alg, Θ; step_size, inverse_mass))
-    return progress, chain_rngs, init_chains(chain_rngs, target, alg, Θ)
-end
-
-# The checks of a resumed warmup come before it sets `rngs` to their saved states, so a
-# warmup that throws on resuming leaves them as they were.
-function warmup_start(rngs, target, adapt, alg, Θ, step_size, inverse_mass, resume)
-    check_resume(resume, target, adapt, alg, Θ, rngs)
-    progress = resumed_progress(target.backend, resume.progress)
-    chains = to_backend(target.backend, resume.chains)
-    return progress, resumed_rngs!(rngs, resume), chains
-end
-
 # The block history of `pstate` with its curvature caps and refit windows.
 warmup_history(pstate::PooledState) = merge(
     pstate.history,
@@ -1762,109 +1533,26 @@ end
 WindowRun(h, L, len) = WindowRun(promote(h, L)..., len, 0, [])
 
 """
-    WarmupProgress(pstate)
+    KineticSamplers.saved_generator(rng)
 
-The host state of a [`KineticSamplers.warmup`](@ref) with a [`PooledAdaptation`](@ref) besides
-the chains and generators: the `PooledState` `pstate`; the phase, `:adaptation`,
-`:window` (the windows after the adaptation) or `:final`; the blocks run so far; the energy
-errors of the blocks of the phase (in the adaptation, those since the last refit; after the
-windows, those of the last window until the final phase starts); the rows of the window in
-progress, or of all windows so far in the window phase (see `window_rows`), and `nothing`
-otherwise; the window in progress as a `WindowRun`, a refit window during the
-adaptation, or `nothing`; the windows completed after the adaptation; and the steps per chain
-of the final phase so far.
-"""
-mutable struct WarmupProgress{P}
-    const pstate::P
-    phase::Symbol
-    block::Int
-    energies::Vector{Any}
-    rows::Any
-    window::Union{WindowRun, Nothing}
-    windows::Vector{Any}
-    steps::Int
-end
-
-WarmupProgress(pstate) = WarmupProgress(pstate, :adaptation, 0, [], nothing, nothing, [], 0)
-
-"""
-    WarmupCheckpoint
-
-The state of a [`KineticSamplers.warmup`](@ref) with a [`PooledAdaptation`](@ref) at the end of
-a block, all on the host, from which `warmup(...; resume = checkpoint)` continues it (see
-[`KineticSamplers.warmup`](@ref)). Its fields are
-
-- `adapt`, `alg`, `backend` (the type of the target's backend) and `size`, `(d, K)`, which a
-  resumed warmup must match;
-- `position`, `(; phase, block, steps)` as passed to `between_blocks` after that block;
-- `progress`, the adaptation state with its history and, until the adaptation ends, its
-  records, the phase and its block counts, the window rows and windows, and the energy
-  errors of the phase (see `WarmupProgress`);
-- `chains`, the [`Chains`](@ref) after `between_blocks`, with host arrays;
-- `rngs`, copies of the generators passed to the warmup, and `backend_rngs`, host copies of
-  the generators the chains draw from on the backend (see
-  [`KineticSamplers.backend_rngs`](@ref)), or `nothing` where those are the generators
-  passed.
-
-All fields hold host values, which serialize with Julia's `Serialization`; the generators of
-a warmup with Reactant are saved as `SavedDeviceRNG`s.
-"""
-struct WarmupCheckpoint{A, G, P, C, R, B}
-    adapt::A
-    alg::G
-    backend::Type
-    size::Tuple{Int, Int}
-    position::NamedTuple{(:phase, :block, :steps), Tuple{Symbol, Int, Int}}
-    progress::P
-    chains::C
-    rngs::R
-    backend_rngs::B
-end
-
-function WarmupCheckpoint(adapt, alg, target::Target, progress, chains, rngs, chain_rngs, position)
-    shared = all(map(===, chain_rngs, rngs))
-    return WarmupCheckpoint(
-        adapt, alg, typeof(target.backend), size(chains.state.θ), position,
-        host_progress(progress), to_host(chains), map(saved_generator, rngs),
-        shared ? nothing : map(saved_generator, chain_rngs)
-    )
-end
-
-# `progress` with the recorder of its window rows on the host.
-host_progress(progress::WarmupProgress) = WarmupProgress(
-    progress.pstate, progress.phase, progress.block, progress.energies,
-    rows_on(to_host, progress.rows), progress.window, progress.windows, progress.steps
-)
-
-# `progress` with the recorder of its window rows on `backend`.
-resumed_progress(backend, progress::WarmupProgress) = WarmupProgress(
-    progress.pstate, progress.phase, progress.block, progress.energies,
-    rows_on(x -> to_backend(backend, x), progress.rows), progress.window, progress.windows,
-    progress.steps
-)
-
-"""
-    saved_generator(rng)
-
-A copy of the generator `rng` that serializes on the host: `copy(rng)` by default.
-[`KineticSamplers.warmup`](@ref) checks that a generator can take it with
-`check_generator(rng, saved)`, which throws unless both have the same type by default,
-restores a generator from it with `restore_generator!(rng, saved)`, by default
-`copy!(rng, saved)`, and makes a new backend generator from it with `restored_generator(saved)`.
+A host copy of `rng` that serializes, `copy(rng)` by default and a [`SavedDeviceRNG`](@ref)
+for a `Reactant.ReactantRNG`. See [`KineticSamplers.restore_generator!`](@ref) and
+[`KineticSamplers.restored_generator`](@ref).
 """
 saved_generator(rng) = copy(rng)
 
-function check_generator(rng, saved)
-    typeof(rng) == typeof(saved) || throw(
-        ArgumentError(
-            "a generator of type $(typeof(rng)) cannot take the saved state of a $(typeof(saved))"
-        )
-    )
-    return nothing
-end
+"""
+    KineticSamplers.restore_generator!(rng, saved)
 
+Sets `rng` to the generator `saved` from [`KineticSamplers.saved_generator`](@ref) and returns it.
+"""
 restore_generator!(rng, saved) = copy!(rng, saved)
 
+"""
+    KineticSamplers.restored_generator(saved)
+
+A new generator from `saved` (see [`KineticSamplers.saved_generator`](@ref)).
+"""
 restored_generator(saved) = copy(saved)
 
 """
@@ -1876,60 +1564,6 @@ algorithm. The Reactant extension saves a `Reactant.ReactantRNG` as one.
 struct SavedDeviceRNG
     seed::Vector{UInt64}
     algorithm::String
-end
-
-# The generators the chains draw from on resuming `checkpoint`, after setting `rngs` to the
-# states saved in it, which `check_resume` has checked they can take.
-function resumed_rngs!(rngs, checkpoint::WarmupCheckpoint)
-    backend_rngs = isnothing(checkpoint.backend_rngs) ? rngs :
-        map(restored_generator, checkpoint.backend_rngs)
-    foreach(restore_generator!, rngs, checkpoint.rngs)
-    return backend_rngs
-end
-
-"""
-    check_resume(checkpoint, ℓ, adapt, alg, Θ, rngs)
-
-Throws unless [`KineticSamplers.warmup`](@ref)`(rngs, ℓ, adapt, alg, Θ; resume = checkpoint)`
-can resume from `checkpoint` (see [`WarmupCheckpoint`](@ref)): its `adapt` and `alg`, the size
-of `Θ`, the kind of backend of `ℓ`, and the number and types of the generators `rngs` must
-match those the checkpoint was made with. The warmup runs these checks before it changes
-anything; a caller with state of its own to restore can run them first.
-"""
-check_resume(resume, ℓ, adapt, alg, Θ, rngs) = throw(
-    ArgumentError("resume must be a KineticSamplers.WarmupCheckpoint, got a $(typeof(resume))")
-)
-
-function check_resume(checkpoint::WarmupCheckpoint, ℓ, adapt, alg, Θ, rngs)
-    target = as_target(ℓ)
-    size(Θ) == checkpoint.size || throw(
-        DimensionMismatch(
-            "the checkpoint is of $(checkpoint.size[2]) chains in $(checkpoint.size[1]) " *
-                "dimensions, but Θ is $(size(Θ, 2)) chains in $(size(Θ, 1))"
-        )
-    )
-    typeof(target.backend) == checkpoint.backend || throw(
-        ArgumentError(
-            "the checkpoint was made on the backend $(checkpoint.backend), not on the " *
-                "target's $(typeof(target.backend))"
-        )
-    )
-    same_settings(alg, checkpoint.alg) || throw(
-        ArgumentError("the checkpoint was made with the sampler $(checkpoint.alg), not $alg")
-    )
-    same_settings(adapt, checkpoint.adapt) || throw(
-        ArgumentError(
-            "the checkpoint was made with other adaptation settings: " *
-                "$(differing_fields(adapt, checkpoint.adapt)) differ"
-        )
-    )
-    length(rngs) == length(checkpoint.rngs) || throw(
-        DimensionMismatch(
-            "the checkpoint holds $(length(checkpoint.rngs)) generators, not $(length(rngs))"
-        )
-    )
-    foreach(check_generator, rngs, checkpoint.rngs)
-    return nothing
 end
 
 """
@@ -1951,32 +1585,6 @@ function differing_fields(a, b)
     typeof(a) === typeof(b) || return "the types $(typeof(a)) and $(typeof(b))"
     differing(name) = !same_settings(getfield(a, name), getfield(b, name))
     return join(filter(differing, fieldnames(typeof(a))), ", ")
-end
-
-"""
-    run_window!(progress, rngs, target, alg, params, chains, trace, n, hook, save)
-
-Runs the window in progress of the `WarmupProgress` `progress` with the parameters
-`params`, in blocks of `n` steps of `chains` until it has run its length in steps per chain,
-adding each block to the rows of `progress` (see `window_rows`) and its energy errors to the
-window. Each block reuses the memory of the window trace `trace` (`nothing` for none), and
-after it `hook(chains, :window, steps)` returns the chains to continue with and
-`save(chains, :window, steps)` offers a checkpoint, with `steps` the steps per chain of the
-window so far. Returns the chains and the last window trace.
-"""
-function run_window!(progress, rngs, target, alg, params, chains, trace, n, hook, save)
-    window = progress.window
-    rows = progress.rows
-    while window.steps < window.length
-        progress.block += 1
-        chains, trace = run_block(rngs, target, alg, params, chains, trace, n, rows.recorder)
-        observe_window!(rows, trace)
-        push!(window.energies, host_energy(trace))
-        window.steps += n
-        chains = hook(chains, :window, window.steps)
-        save(chains, :window, window.steps)
-    end
-    return chains, trace
 end
 
 """

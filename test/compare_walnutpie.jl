@@ -124,7 +124,7 @@ function run_reference_warmup(problem, initial_mass)
     )
     return map(1:problem.num_transitions) do _
         inv_mass = KineticSamplers.parameters(adapt, astate).inverse_mass
-        astate, _ = KineticSamplers.step(draws, problem.target, adapt, alg, astate)
+        astate, _ = KineticSamplers.kernel_step(draws, problem.target, adapt, alg, astate)
         params = KineticSamplers.parameters(adapt, astate)
         (; params.step_size, params.min_micro_steps, astate.state.logp, inv_mass, astate.state.θ)
     end

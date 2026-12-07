@@ -4,10 +4,10 @@
 CurrentModule = KineticSamplers
 ```
 
-## Samplers
+## Algorithms
 
 ```@docs
-AbstractKineticSampler
+AbstractKineticAlgorithm
 AbstractIsokinetic
 WALNUTS
 UTurnCriterion
@@ -30,22 +30,43 @@ FullRefresh
 LangevinRefresh
 ```
 
+## Stepping
+
+```@docs
+KineticSampler
+KineticState
+initialize
+step
+step_warmup
+warmup_done
+getparams
+getstats
+setparams!!
+setparameters!!
+warmup_history
+to_host
+to_backend
+saved_generator
+restore_generator!
+restored_generator
+SavedDeviceRNG
+RecordPositions
+NoPositions
+```
+
 ## Running
 
 ```@docs
 init
 init_chains
-reposition_chains
 run
-step
+kernel_step
 parameters
 chain
 WalnutsState
 IsokineticState
 Chains
 warmup
-WarmupCheckpoint
-check_resume
 replay_failure
 ```
 
@@ -112,6 +133,7 @@ harmonic_step_map
 ```@docs
 Target
 backend_rngs
+batch_chains
 has_hessian_vector_product
 logdensity_and_hessian_vector_product
 ```
