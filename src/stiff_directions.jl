@@ -3,10 +3,9 @@
                     power=8, level=1, from=0.3)
 
 Stiff directions added by a [`LowRankMassAdaptation`](@ref) to each estimate from the
-fraction `from` of its warmup on, following the stiff-core correction of Comrade's
-`FisherLowRank`. `hvp(θ, V)` returns the Hessian of the negative log density at `θ` times
-each column of the matrix `V`; under Reactant it must trace. Without `hvp`, the
-warmup of a [`PooledAdaptation`](@ref) takes the product from its
+fraction `from` of its warmup on. `hvp(θ, V)` returns the Hessian of the negative log
+density at `θ` times each column of the matrix `V`; under Reactant it must trace. Without
+`hvp`, the warmup of a [`PooledAdaptation`](@ref) takes the product from its
 [`KineticSamplers.Target`](@ref) (see
 [`KineticSamplers.has_hessian_vector_product`](@ref)), and the other adaptations reject the directions.
 

@@ -734,8 +734,7 @@ end
 """
     fit_selection(n, m)
 
-`m` evenly spaced positions in `1:n`, rounded half to even, as Comrade's `FisherLowRank` thins
-its draws.
+`m` evenly spaced positions in `1:n`, rounded half to even.
 """
 function fit_selection(n, m)
     spacing = max(m - 1, 1)

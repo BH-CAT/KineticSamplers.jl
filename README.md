@@ -94,8 +94,9 @@ positions (`d × K`), `KineticSamplers.setparams!!(ℓ, state, Θ)` moves the ch
 and `KineticSamplers.getstats(state)` reports the phase, block, step size and log densities. A
 step reuses the memory of the state passed in: use only the returned state, and copy the
 positions to keep them past the next step. To checkpoint, serialize
-`KineticSamplers.to_host(state)`. These functions have the same names and meanings as in
-ComradeSamplers.
+`KineticSamplers.to_host(state)`. Under Reactant the steps compile their own programs;
+`KineticSamplers.step!(rngs, state, ℓ, sampler)` runs a sampling block inside a function you
+compile yourself, writing into the memory of `state`.
 
 Outside a `KineticSampler`, `KineticSamplers.init_chains` starts one chain per column of a
 matrix, and `KineticSamplers.run` with one generator per chain advances them together with
@@ -138,7 +139,7 @@ The defaults are the settings that did best on posteriordb posteriors with refer
   the `num_warmup - opening` iterations after the opening; `max_rank`, `max_window` and
   `update_every` bound its cost in high dimensions.
   `KineticSamplers.HistoryMassAdaptation()` fits the same estimate at fixed
-  iterations from the recent warmup history, as Comrade's `FisherLowRank` does;
+  iterations from the recent warmup history;
   `KineticSamplers.HostMassAdaptation(history)` keeps its store and fits on the host between
   compiled runs (see `KineticSamplers.refit!`), so the device holds only the inverse mass.
   `KineticSamplers.DiagonalMassAdaptation()` is walnutpie's diagonal estimate, and an inverse

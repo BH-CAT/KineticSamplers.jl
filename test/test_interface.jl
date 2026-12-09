@@ -75,6 +75,19 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         @test KineticSamplers.getstats(state).steps == n
     end
 
+    @testset "step! writes the block of step into the state: $name" for (name, alg, params, _) in samplers
+        sampler = KineticSampler(alg; adaptation = params, n)
+        state = KineticSamplers.initialize(Xoshiro.(1:K), ℓ, sampler, Θ)
+        expected, next = KineticSamplers.step(Xoshiro.(10 .+ (1:K)), ℓ, sampler, state)
+        θ, trace = KineticSamplers.getparams(state), state.trace
+        positions = KineticSamplers.step!(Xoshiro.(10 .+ (1:K)), state, ℓ, sampler)
+        @test positions === trace.positions && KineticSamplers.getparams(state) === θ
+        @test positions == expected
+        @test KineticSamplers.getparams(state) == KineticSamplers.getparams(next)
+        @test state.chains.state.logp == next.chains.state.logp
+        @test (KineticSamplers.getstats(state).block, KineticSamplers.getstats(state).steps) == (0, 0)
+    end
+
     @testset "overridden parameters run the next blocks" begin
         alg, params = MCLMC(), IsokineticParameters(0.4, 1.5, ones(d))
         sampler = KineticSampler(alg; adaptation = params, n)
@@ -184,6 +197,22 @@ using KineticSamplers: KineticSampler, MAMS, MCLMC, IsokineticParameters
         @test_throws "the warmup is done" KineticSamplers.step_warmup(
             rngs, ℓ, sampler, state
         )
+    end
+
+    @testset "step! samples during the warmup without ending it" begin
+        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
+        sampler = KineticSampler(MCLMC(); adaptation = adapt)
+        rngs = Xoshiro.(1:K)
+        state = KineticSamplers.initialize(rngs, ℓ, sampler, Θ)
+        _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
+        params = KineticSamplers.parameters(state)
+        _, expected = KineticSamplers.run(Xoshiro.(10 .+ (1:K)), ℓ, MCLMC(), params, copy(state.chains), 10)
+        positions = KineticSamplers.step!(Xoshiro.(10 .+ (1:K)), state, ℓ, sampler)
+        @test positions == expected.positions
+        @test !KineticSamplers.warmup_done(sampler, state)
+        @test (KineticSamplers.getstats(state).phase, KineticSamplers.getstats(state).block) == (:adaptation, 1)
+        _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
+        @test KineticSamplers.getstats(state).block == 2
     end
 
     @testset "a PooledAdaptation sets the block length" begin

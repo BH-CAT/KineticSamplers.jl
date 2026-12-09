@@ -749,8 +749,8 @@
             ha = scheduled_history(3000)
             @test ha.capacity == 512
             @test ha.early_end == 900 && ha.last_fit == 2550
-            comrade = sort!(unique(vcat(collect(100:10:900), collect(900:80:2550))))
-            @test findall(done -> KineticSamplers.fit_due(ha, done), 1:3000) == comrade
+            fits = sort!(unique(vcat(collect(100:10:900), collect(900:80:2550))))
+            @test findall(done -> KineticSamplers.fit_due(ha, done), 1:3000) == fits
             @test KineticSamplers.mass_freeze_iteration(ha) == 2499
             # The late fits start at round(early_fraction num_warmup) even before first_fit.
             @test KineticSamplers.mass_freeze_iteration(scheduled_history(50)) == 14
@@ -802,7 +802,7 @@
                 Float32
         end
 
-        @testset "the store follows Comrade's, skip_unmoved = $skip" for skip in (true, false)
+        @testset "the store follows its thinning rule, skip_unmoved = $skip" for skip in (true, false)
             d, n = 2, 1500
             settings = (; discard = 0.5, min_draws = 12, capacity = 40)
             ha = scheduled_history(
@@ -810,7 +810,7 @@
             )
             moved = rand(Xoshiro(3), n) .< 0.7
             recorded = [(moved[done] || !skip) && rem(done, 3) == 0 && done <= ha.last_fit for done in 1:n]
-            expected = comrade_store(n, recorded; settings...)
+            expected = thinned_store(n, recorded; settings...)
             record_done = findall(recorded)
             ms = KineticSamplers.fresh_mass(ha, zeros(d), ones(d))
             agree = map(1:n) do done

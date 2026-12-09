@@ -10,8 +10,7 @@ Adaptation of a [`LowRankInverseMass`](@ref) over the `num_warmup` iterations th
 holding it gives it (as for [`LowRankMassAdaptation`](@ref)) by the estimate of
 [`LowRankMassAdaptation`](@ref) (with its `gamma`, `eigval_cutoff`, `max_rank`, `max_wide`,
 `stiff` and `vecs_eltype`), refit at fixed iterations from the recent warmup history rather
-than from windows, following the draw selection and `:nutpie` schedule of Comrade's
-`FisherLowRank`:
+than from windows:
 
 - the draw of warmup iteration `i` (counting from 1) is a record when `i` is a multiple of
   `record_every`, unless, with `skip_unmoved`, it is the starting point of its transition, or

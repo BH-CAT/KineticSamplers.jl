@@ -20,8 +20,8 @@ The sampler holds no chain values: positions, parameters in use, counters and bu
 the [`KineticState`](@ref) that `initialize` and the steps return. The functions of the
 stepping interface, [`KineticSamplers.initialize`](@ref), [`KineticSamplers.step`](@ref), [`KineticSamplers.step_warmup`](@ref),
 [`KineticSamplers.warmup_done`](@ref), [`KineticSamplers.getparams`](@ref),
-[`KineticSamplers.getstats`](@ref) and [`KineticSamplers.setparams!!`](@ref), have the names
-and meanings of those of ComradeSamplers.
+[`KineticSamplers.getstats`](@ref) and [`KineticSamplers.setparams!!`](@ref), run on the host;
+[`KineticSamplers.step!`](@ref) runs a sampling block inside a function the caller compiles.
 """
 struct KineticSampler{A <: AbstractKineticAlgorithm, P, R <: Union{RecordPositions, NoPositions}}
     alg::A
@@ -163,7 +163,7 @@ and ends the warmup: [`KineticSamplers.step_warmup`](@ref) throws afterward.
 
 `target` is a [`KineticSamplers.Target`](@ref) or a log density, run as `Target(ℓ)`. With a
 Reactant target the steps compile their programs themselves and keep them in the target, so
-call them directly, not inside `Reactant.@compile`. A block writes the chains and the trace into the memory of `state`, which must not
+call them outside `Reactant.@compile`; inside it, use [`KineticSamplers.step!`](@ref). A block writes the chains and the trace into the memory of `state`, which must not
 be used afterward, and the transition and [`KineticSamplers.getparams`](@ref) share that memory
 until the next step: copy them to keep them. Host generators in `rngs` seed the device
 generators afresh at every step; device generators from
@@ -178,6 +178,35 @@ function step(rngs, ℓ, sampler::KineticSampler, state::KineticState)
     next = KineticState(alg, chains, trace, state.params, :sampling, block + 1, steps + n, state.warmup)
     return transition(recorder, trace), next
 end
+
+"""
+    KineticSamplers.step!(rngs, state::KineticState, ℓ, sampler::KineticSampler)
+
+The sampling block of [`KineticSamplers.step`](@ref), written into the memory of `state`, for
+use inside a function the caller compiles with `Reactant.@compile`, where it traces with the
+rest of that function. Returns the transition, which shares memory with `state`. `ℓ` is the
+log density (a [`KineticSamplers.Target`](@ref) is run as its log density, without its
+backend). The phase, block and step counters of `state` stay as they were, and from a state
+whose warmup is not done the block samples with the parameters adapted so far without ending
+the warmup. Device generators in `rngs` advance in place.
+
+The compiled function should not return `state`: Reactant then writes the results back into
+the buffers of `state` instead of allocating new ones on each call. Called
+outside `Reactant.@compile` with device arrays, or inside it with host generators, it throws.
+On the host it runs as plain Julia.
+"""
+function step!(rngs, state::KineticState, ℓ, sampler::KineticSampler)
+    (; alg, n, recorder) = sampler
+    check_state_alg(sampler, state)
+    check_traceable(rngs, getparams(state))
+    chains, trace = run_recorded(rngs, as_target(ℓ).ℓ, alg, state.params, state.chains, n, recorder)
+    foreach(copyto!, leaves(state.chains), leaves(chains))
+    foreach(copyto!, leaves(state.trace), leaves(trace))
+    return transition(recorder, state.trace)
+end
+
+# Throws where `step!` cannot run its block: the Reactant extension adds the methods.
+check_traceable(rngs, θ) = nothing
 
 check_state_alg(alg, state) =
     state.alg == alg || throw(ArgumentError("the state's algorithm $(state.alg) is not $alg"))
@@ -416,7 +445,8 @@ keep their velocities, which are independent of the position in the dynamics' st
 distribution, so this suits a move that leaves the target invariant in the position alone.
 Only the state returned may be used afterward; arrays from
 [`KineticSamplers.getparams`](@ref) and [`KineticSamplers.getstats`](@ref) of `state` hold the
-new values.
+new values. With `ℓ` the log density itself rather than a Reactant target, it traces inside a
+function the caller compiles, like [`KineticSamplers.step!`](@ref).
 """
 function setparams!!(ℓ, state::KineticState, Θ)
     target = as_target(ℓ)

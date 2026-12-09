@@ -331,12 +331,15 @@ function dense_inverse_mass(inv_mass)
 end
 
 """
-    comrade_store(num_warmup, recorded; discard, min_draws, capacity)
+    thinned_store(num_warmup, recorded; discard, min_draws, capacity)
 
-The record numbers that Comrade's `FisherAdaptation` store holds, and its stride, after each of
-`num_warmup` iterations, where `recorded[i]` is whether iteration `i` is a record.
+The record numbers a history store holds, and its stride, after each of `num_warmup`
+iterations, where `recorded[i]` is whether iteration `i` is a record. Of `N` records so far,
+it drops those numbered below the larger of `discard * N` and `min(0.2, 3 / N) * N`, keeping at
+least `min_draws`, and keeps every other record, doubling the stride, while more than
+`capacity` remain.
 """
-function comrade_store(num_warmup, recorded; discard, min_draws, capacity)
+function thinned_store(num_warmup, recorded; discard, min_draws, capacity)
     records, nrecords, stride = Int[], 0, 1
     return map(1:num_warmup) do done
         if recorded[done]

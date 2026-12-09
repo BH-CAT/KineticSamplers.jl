@@ -281,6 +281,18 @@ end
 
 device_rng(rng::AbstractRNG) = ReactantRNG(Reactant.to_rarray(rand(rng, UInt64, 2)))
 
+KineticSamplers.check_traceable(rngs, ::Reactant.ConcreteRArray) = throw(
+    ArgumentError("step! on device arrays runs only inside Reactant.@compile; outside it, call step")
+)
+
+KineticSamplers.check_traceable(rngs, ::TracedRArray) = throw(
+    ArgumentError(
+        "inside Reactant.@compile, step! needs a ReactantRNG per chain: the draws of a host " *
+            "generator would be fixed when the program compiles"
+    )
+)
+KineticSamplers.check_traceable(::AbstractVector{<:ReactantRNG}, ::TracedRArray) = nothing
+
 KineticSamplers.saved_generator(rng::ReactantRNG) =
     KineticSamplers.SavedDeviceRNG(Array(rng.seed), rng.algorithm)
 

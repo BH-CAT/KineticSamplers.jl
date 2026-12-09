@@ -849,6 +849,41 @@ end
         @test after.chains === state.chains
     end
 
+    @testset "step! traces inside the caller's compiled function" begin
+        d, K, n = 6, 2, 20
+        ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
+        Θ = randn(Xoshiro(1), d, K)
+        Θ′ = Reactant.to_rarray(randn(Xoshiro(3), d, K))
+        seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 5k])) for k in 1:K]
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        params = KineticSamplers.IsokineticParameters(0.5, 2.0, ones(d))
+        sampler = KineticSampler(KineticSamplers.MCLMC(); adaptation = params, n)
+        reference_rngs = seeds()
+        reference = KineticSamplers.initialize(reference_rngs, target, sampler, Θ)
+        first_block, reference = KineticSamplers.step(reference_rngs, target, sampler, reference)
+        first_block = Array(first_block)
+        reference = KineticSamplers.setparams!!(target, reference, Θ′)
+        second_block, _ = KineticSamplers.step(reference_rngs, target, sampler, reference)
+
+        rngs = seeds()
+        state = KineticSamplers.initialize(rngs, target, sampler, Θ)
+        function iteration!(rngs, state, Θ′)
+            positions = KineticSamplers.step!(rngs, state, ℓ, sampler)
+            KineticSamplers.setparams!!(ℓ, state, Θ′)
+            return positions
+        end
+        # The program writes into the buffers of `state` and allocates no new ones.
+        program = @compile assert_nonallocating = true iteration!(rngs, state, Θ′)
+        @test Array(program(rngs, state, Θ′)) ≈ first_block
+        @test Array(KineticSamplers.getparams(state)) == Array(Θ′)
+        @test Array(program(rngs, state, Θ′)) ≈ Array(second_block)
+        @test Array(state.trace.positions) ≈ Array(second_block)
+        @test (KineticSamplers.getstats(state).block, KineticSamplers.getstats(state).steps) == (0, 0)
+
+        @test_throws "runs only inside Reactant.@compile" KineticSamplers.step!(rngs, state, ℓ, sampler)
+        @test_throws "needs a ReactantRNG per chain" @compile iteration!(Xoshiro.(1:K), state, Θ′)
+    end
+
     @testset "compiled curvature matches the dense Hessian: $name" for (name, quartic) in [
             ("forward over Enzyme's gradient", A -> EnzymeTarget(TestLogp(:quartic; A), 5)),
             ("forward over an analytic gradient", Quartic),

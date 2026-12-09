@@ -37,6 +37,7 @@ KineticSampler
 KineticState
 initialize
 step
+step!
 step_warmup
 warmup_done
 getparams

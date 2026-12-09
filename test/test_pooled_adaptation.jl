@@ -24,7 +24,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             10_000; min_draws = 12, max_fit_draws = 24, capacity = 32
         )
         n = 300
-        expected = comrade_store(
+        expected = thinned_store(
             n, trues(n); discard = ha.discard, min_draws = cld(ha.min_draws, K),
             capacity = ha.capacity ÷ K
         )

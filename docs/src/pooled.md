@@ -37,7 +37,6 @@ end
 
 `Θ` is `d × K`, one starting position per column, and `ℓ` is a LogDensityProblems log density
 with gradients. A sampling step returns the positions of one block of `n = sampler.n` steps.
-These functions have the same names and meanings as in ComradeSamplers.
 
 `num_warmup` and the other lengths of the schedule count steps, not gradients: calls of
 [`KineticSamplers.kernel_step`](@ref), or whole transitions for MAMS. The history records both
@@ -60,7 +59,7 @@ positions, state = KineticSamplers.step(rngs, target, sampler, state)
 ```
 
 The steps compile each program the first time it is needed and cache it in the target, so call
-them directly, not inside `Reactant.@compile`. The warmup compiles a block run for its
+them outside `Reactant.@compile`. The warmup compiles a block run for its
 adaptation and final blocks, which record no positions, one for its window blocks, which record
 only the window's rows, and programs for the Hessian-vector products of the stiff directions
 and for the curvature cap; sampling compiles one more block run. A program is reused for calls
@@ -72,6 +71,24 @@ Each block writes into the memory of the state passed in, so device memory does 
 the number of blocks. Use only the returned state afterward. The positions a step returns, and
 [`KineticSamplers.getparams`](@ref)`(state)`, share memory with the new state until the next
 step: copy them to keep them.
+
+To run a sampling block in the same compiled program as other work, such as a move of the
+chains, call [`KineticSamplers.step!`](@ref) inside `Reactant.@compile` with the log density
+itself:
+
+```julia
+function iteration!(rngs, state, Θ′)
+    positions = KineticSamplers.step!(rngs, state, ℓ, sampler)
+    KineticSamplers.setparams!!(ℓ, state, Θ′)
+    return positions
+end
+program = Reactant.@compile iteration!(rngs, state, Θ′)
+positions = program(rngs, state, Θ′)
+```
+
+The block and the move write into the memory of `state`, which the program does not return, so
+each call reuses its buffers. `step!` leaves the counters reported by
+[`KineticSamplers.getstats`](@ref) as they were.
 
 `rngs` holds one generator per chain: a `ReactantRNG` with its seed on the device, which
 advances in place, or a host generator such as `Random.Xoshiro`, from which each step draws

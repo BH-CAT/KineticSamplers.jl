@@ -13,7 +13,7 @@ The stepping functions of a [`KineticSampler`](@ref) ([`KineticSamplers.initiali
 [`KineticSamplers.step`](@ref), [`KineticSamplers.step_warmup`](@ref)),
 [`KineticSamplers.init_chains`](@ref), [`KineticSamplers.setparams!!`](@ref) and the
 [`KineticSamplers.run`](@ref) of [`Chains`](@ref) take a target in place of `ℓ`; given `ℓ`
-itself, they run it as `Target(ℓ)`. With Reactant they
+itself, they run it as `Target(ℓ)`. With Reactant they run outside `Reactant.@compile` and
 compile each program the first time they need it and keep it in the target, keyed on the
 algorithm, the block length and the types and shapes of the arrays, so later calls with values
 of the same shapes reuse it. Host arrays and numbers passed to them (starting positions,
@@ -24,7 +24,9 @@ device, whose memory Reactant frees when Julia's garbage collector finalizes the
 is either a `Reactant.ReactantRNG` whose seed is on the device, which advances there, or a host
 `Random.AbstractRNG`, from which each call draws two `UInt64`s to seed a `ReactantRNG` for its
 chain (see [`KineticSamplers.backend_rngs`](@ref)).
-Equal host generators thus give equal draws.
+Equal host generators thus give equal draws. Inside a function the caller compiles,
+[`KineticSamplers.step!`](@ref) and [`KineticSamplers.setparams!!`](@ref) take `ℓ` itself and
+trace with the rest of the function.
 """
 struct Target{L, B}
     ℓ::L
