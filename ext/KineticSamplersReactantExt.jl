@@ -281,6 +281,10 @@ end
 
 device_rng(rng::AbstractRNG) = ReactantRNG(Reactant.to_rarray(rand(rng, UInt64, 2)))
 
+# Device generators of the types `backend_rngs` gives for `rngs`, without advancing `rngs`.
+compile_rngs(backend, rngs) =
+    KineticSamplers.backend_rngs(backend, map(rng -> rng isa ReactantRNG ? rng : copy(rng), rngs))
+
 KineticSamplers.check_traceable(rngs, ::Reactant.ConcreteRArray) = throw(
     ArgumentError("step! on device arrays runs only inside Reactant.@compile; outside it, call step")
 )
@@ -340,10 +344,17 @@ end
 # The program writes the restarted chains into the memory of `chains` with `copyto!`, so it
 # donates them and reuses their memory.
 function KineticSamplers.restart_backend_chains!(backend::AutoReactant, rngs, target, alg, chains, Θ)
-    rngs = KineticSamplers.backend_rngs(backend, rngs)
-    args = (rngs, device(chains), device(Θ))
+    args = (KineticSamplers.backend_rngs(backend, rngs), device(chains), device(Θ))
+    restart_program(target, alg, args)(args...)
+    return args[2]
+end
+
+KineticSamplers.compile_restart(backend::AutoReactant, rngs, target, alg, chains, Θ) =
+    restart_program(target, alg, (compile_rngs(backend, rngs), device(chains), device(Θ)))
+
+function restart_program(target, alg, args)
     key = (:restart, alg, map(signature, args)...)
-    program = compiled!(target, key) do
+    return compiled!(target, key) do
         ℓ = target.ℓ
         function restart!(rngs, chains, Θ)
             KineticSamplers.restart_chains!(rngs, ℓ, alg, chains, Θ)
@@ -351,8 +362,6 @@ function KineticSamplers.restart_backend_chains!(backend::AutoReactant, rngs, ta
         end
         @compile restart!(args...)
     end
-    program(args...)
-    return args[2]
 end
 
 function KineticSamplers.run_chains(backend::AutoReactant, rngs, target, alg, params, chains, n)
@@ -372,14 +381,29 @@ end
 function KineticSamplers.run_block_chains(
         backend::AutoReactant, rngs, target, alg, params, chains, trace, n, recorder
     )
-    rngs = KineticSamplers.backend_rngs(backend, rngs)
+    args = block_args(backend, KineticSamplers.backend_rngs(backend, rngs), alg, params, chains, trace, n, recorder)
+    block_program(target, alg, n, args)(args...)
+    return args[3], args[4]
+end
+
+function KineticSamplers.compile_block(
+        backend::AutoReactant, rngs, target, alg, params, chains, trace, n, recorder
+    )
+    args = block_args(backend, compile_rngs(backend, rngs), alg, params, chains, trace, n, recorder)
+    return block_program(target, alg, n, args)
+end
+
+function block_args(backend, rngs, alg, params, chains, trace, n, recorder)
     params, chains, recorder = device(params), device(chains), device(recorder)
     if isnothing(trace)
         trace = KineticSamplers.block_trace(backend, recorder, alg, chains, n, params)
     end
-    args = (rngs, params, chains, trace, recorder)
+    return (rngs, params, chains, trace, recorder)
+end
+
+function block_program(target, alg, n, args)
     key = (:block, alg, n, map(signature, args)...)
-    program = compiled!(target, key) do
+    return compiled!(target, key) do
         ℓ = target.ℓ
         function block!(rngs, params, chains, trace, recorder)
             next, next_trace =
@@ -390,8 +414,6 @@ function KineticSamplers.run_block_chains(
         end
         @compile block!(args...)
     end
-    program(args...)
-    return chains, trace
 end
 
 function KineticSamplers.block_trace(::AutoReactant, recorder, alg, chains, n, params)
@@ -406,8 +428,15 @@ function KineticSamplers.curvature_coefficients(
         ::AutoReactant, target, inverse_mass, X, start, iterations
     )
     args = (device(X), device(start), device(inverse_mass))
+    return map(host_array, curvature_program(target, iterations, args)(args...))
+end
+
+KineticSamplers.compile_curvature(::AutoReactant, target, inverse_mass, X, start, iterations) =
+    curvature_program(target, iterations, (device(X), device(start), device(inverse_mass)))
+
+function curvature_program(target, iterations, args)
     key = (:curvature, iterations, map(signature, args)...)
-    program = compiled!(target, key) do
+    return compiled!(target, key) do
         ℓ = target.ℓ
         mode = KineticSamplers.forward_mode(target.backend)
         coefficients(X, start, inverse_mass) = KineticSamplers.lanczos_coefficients(
@@ -415,7 +444,6 @@ function KineticSamplers.curvature_coefficients(
         )
         @compile coefficients(args...)
     end
-    return map(host_array, program(args...))
 end
 
 # `Array` of a reshaped device array compiles a new program on every call, so the reshape is
@@ -432,18 +460,24 @@ whitened_hessian(ℓ, mode, inverse_mass, X) = function (V)
 end
 
 function KineticSamplers.negative_hessian_products(::AutoReactant, target)
-    ℓ = target.ℓ
     return function (θ, V)
         args = (device(θ), device(V))
-        key = (:hvp, map(signature, args)...)
-        program = compiled!(target, key) do
-            mode = KineticSamplers.forward_mode(target.backend)
-            negative_products(θ, V) = -batch_chains(
-                (shared, v) -> hessian_product(ℓ, mode, shared.θ, v), size(V, 2), (; θ), V
-            )
-            @compile negative_products(args...)
-        end
-        return Array(program(args...))
+        return Array(hessian_products_program(target, args)(args...))
+    end
+end
+
+KineticSamplers.compile_hessian_products(::AutoReactant, target, θ, V) =
+    hessian_products_program(target, (device(θ), device(V)))
+
+function hessian_products_program(target, args)
+    key = (:hvp, map(signature, args)...)
+    return compiled!(target, key) do
+        ℓ = target.ℓ
+        mode = KineticSamplers.forward_mode(target.backend)
+        negative_products(θ, V) = -batch_chains(
+            (shared, v) -> hessian_product(ℓ, mode, shared.θ, v), size(V, 2), (; θ), V
+        )
+        @compile negative_products(args...)
     end
 end
 

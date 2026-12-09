@@ -125,13 +125,20 @@ end
 The [`KineticState`](@ref) of chains of `sampler` started at the columns of `Θ` (`d × K`), one
 chain per generator in `rngs`; with a [`PooledAdaptation`](@ref) it also starts the adaptation
 (see [`KineticSamplers.init`](@ref)). `target` is as for [`KineticSamplers.step`](@ref).
+
+With a Reactant target it also compiles the programs the warmup and sampling steps run (the
+blocks of each phase, the restart of stuck chains, and the curvature and Hessian-vector
+products the warmup computes), so that no step waits on a first compile. The program of
+[`KineticSamplers.setparams!!`](@ref) compiles on its first call.
 """
 function initialize(rngs, ℓ, sampler::FixedSampler, Θ)
     target = as_target(ℓ)
     chains = init_chains(rngs, target, sampler.alg, Θ)
     params = to_backend(target.backend, sampler.adaptation)
     trace = block_trace(target.backend, sampler.recorder, sampler.alg, chains, sampler.n, params)
-    return KineticState(sampler.alg, chains, trace, params, :sampling, 0, 0, nothing)
+    state = KineticState(sampler.alg, chains, trace, params, :sampling, 0, 0, nothing)
+    compile_programs(rngs, target, sampler, state)
+    return state
 end
 
 function initialize(rngs, ℓ, sampler::PooledSampler, Θ)
@@ -149,8 +156,60 @@ function initialize(rngs, ℓ, sampler::PooledSampler, Θ)
         Any[], :adaptation, nothing, nothing, Any[], 0, false
     )
     trace = block_trace(backend, sampler.recorder, sampler.alg, chains, n, params)
-    return KineticState(alg, chains, trace, params, :adaptation, 0, 0, warmup)
+    state = KineticState(alg, chains, trace, params, :adaptation, 0, 0, warmup)
+    compile_programs(rngs, target, sampler, state)
+    return state
 end
+
+# Compiles, without running them, the programs that the steps of `sampler` from `state` run
+# with the backend of `target`, from arguments of the types and shapes the steps pass.
+function compile_programs(rngs, target, sampler::FixedSampler, state)
+    (; backend) = target
+    isnothing(backend) && return nothing
+    (; alg, n, recorder) = sampler
+    compile_block(backend, rngs, target, alg, state.params, state.chains, state.trace, n, recorder)
+    return nothing
+end
+
+function compile_programs(rngs, target, sampler::PooledSampler, state)
+    (; backend) = target
+    isnothing(backend) && return nothing
+    (; adaptation, n) = sampler
+    alg = sampler.warmup_alg
+    (; chains, params, warmup) = state
+    (; pstate) = warmup
+    compile_block(backend, rngs, target, alg, params, chains, warmup.trace, n, NoPositions())
+    compile_block(
+        backend, rngs, target, sampler.alg, params, chains, state.trace, n, sampler.recorder
+    )
+    compile_restart(backend, rngs, target, alg, chains, warmup.ends)
+    if has_window(adaptation, alg)
+        rows = window_rows(adaptation, alg, target, pstate.inverse_mass, chains, n)
+        window = window_parameters(alg, current_step_size(pstate), pstate.trajectory_length, warmup.mass)
+        compile_block(
+            backend, rngs, target, alg, to_backend(backend, window), chains, nothing, n,
+            rows.recorder
+        )
+    end
+    d, K = size(warmup.ends)
+    S = position_eltype(pstate.store)
+    curvature_capped(adaptation, alg) && compile_curvature(
+        backend, target, warmup.mass, zeros(S, d, K), zeros(float(S), d, K),
+        adaptation.curvature_iterations
+    )
+    stiff = adaptation.mass.stiff
+    stiff isa StiffDirections{Nothing} &&
+        compile_hessian_products(backend, target, zeros(S, d), zeros(S, d, stiff.block))
+    return nothing
+end
+
+# The Reactant extension adds the methods: each compiles the program that the matching run
+# (`run_block`, `restart_chains!`, `curvature_coefficients`, `negative_hessian_products`) runs
+# for these arguments.
+function compile_block end
+function compile_restart end
+function compile_curvature end
+function compile_hessian_products end
 
 """
     KineticSamplers.step(rngs, target, sampler::KineticSampler, state)

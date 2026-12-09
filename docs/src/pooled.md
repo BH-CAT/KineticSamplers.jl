@@ -58,11 +58,13 @@ end
 positions, state = KineticSamplers.step(rngs, target, sampler, state)
 ```
 
-The steps compile each program the first time it is needed and cache it in the target, so call
-them outside `Reactant.@compile`. The warmup compiles a block run for its
-adaptation and final blocks, which record no positions, one for its window blocks, which record
-only the window's rows, and programs for the Hessian-vector products of the stiff directions
-and for the curvature cap; sampling compiles one more block run. A program is reused for calls
+The steps run compiled programs cached in the target, so call them outside
+`Reactant.@compile`. [`KineticSamplers.initialize`](@ref) compiles them all before the first
+step, so no block waits on a compile: a block run for the warmup's adaptation and final blocks,
+which record no positions, one for its window blocks, which record only the window's rows, one
+for sampling, and programs for restarting stuck chains, for the Hessian-vector products of the
+stiff directions and for the curvature cap. The program of
+[`KineticSamplers.setparams!!`](@ref) compiles on its first call. A program is reused for calls
 with the same algorithm, block length, number of chains, and array types and shapes. The
 parameters keep their shapes at every refit, so each block run compiles once. The chains and
 parameters stay on the device.
