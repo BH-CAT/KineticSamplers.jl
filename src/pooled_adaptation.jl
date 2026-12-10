@@ -12,11 +12,11 @@ const DEFAULT_REFITS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
                      curvature_cap=nothing, curvature_positions=200, curvature_iterations=12,
                      curvature_quantile=0.99, max_mode_phase=nothing, max_mode_bias=nothing)
 
-Adaptation of one set of parameters shared by `K` [`Chains`](@ref) over `num_warmup` steps
+Adaptation of one set of parameters shared by `K` chains over `num_warmup` steps
 per chain, run by [`KineticSamplers.step_warmup`](@ref) of a [`KineticSampler`](@ref) on the
 host between compiled runs of `block` steps of all chains. Every length and fraction of the schedule (`num_warmup`, `refits`,
 `window`, `final`, `mass.num_warmup` and so `mass.stiff.from`) counts steps, calls of
-[`KineticSamplers.kernel_step`](@ref) (for MAMS, transitions of `trajectory_steps` integrator steps),
+[`KineticSamplers.step!`](@ref) (for MAMS, transitions of `trajectory_steps` integrator steps),
 whatever the number of gradients each one takes. By default `block` gives about 300 blocks per
 warmup, and consecutive refits must be at least `min_refit_blocks` blocks apart. After each
 block, the adaptation:
@@ -965,12 +965,12 @@ for a sampler with a trajectory length, that of `pstate`. A sampler's method dis
 `PooledState{<:Sampler}`.
 """
 sampler_parameters(adapt, pstate::PooledState{<:WALNUTS}, h, inverse_mass) =
-    WalnutsParameters(h, inverse_mass)
-sampler_parameters(adapt, pstate::PooledState{<:MAMS}, h, inverse_mass) = IsokineticParameters(
+    WalnutsTuning(h, inverse_mass)
+sampler_parameters(adapt, pstate::PooledState{<:MAMS}, h, inverse_mass) = IsokineticTuning(
     h, pstate.tied ? adapt.trajectory_steps * h : pstate.trajectory_length, inverse_mass
 )
 sampler_parameters(adapt, pstate::PooledState{<:MCLMC}, h, inverse_mass) =
-    IsokineticParameters(h, pstate.trajectory_length, inverse_mass)
+    IsokineticTuning(h, pstate.trajectory_length, inverse_mass)
 
 refit_steps(adapt::PooledAdaptation, i) = adapt.refits[i] * adapt.num_warmup
 
@@ -1046,8 +1046,8 @@ trace_chains(trace, columns) = map(
 )
 
 """
-    observe_block!(pstate::PooledState, adapt::PooledAdaptation, from, chains::Chains, trace;
-                   stiff=adapt.mass.stiff, target=nothing, positions=Array(chains.state.θ),
+    observe_block!(pstate::PooledState, adapt::PooledAdaptation, from, chains, trace;
+                   stiff=adapt.mass.stiff, target=nothing, positions=Array(chains.θ),
                    grads=nothing)
 
 Updates `pstate` with a block's `trace` and the `chains` it ended at, from the chains'
@@ -1060,8 +1060,8 @@ host) at which the chains must restart with fresh velocities, after a refit or w
 stuck, and `nothing` otherwise.
 """
 function observe_block!(
-        pstate::PooledState, adapt::PooledAdaptation, from, chains::Chains, trace;
-        stiff = adapt.mass.stiff, target = nothing, positions = Array(chains.state.θ),
+        pstate::PooledState, adapt::PooledAdaptation, from, chains, trace;
+        stiff = adapt.mass.stiff, target = nothing, positions = Array(chains.θ),
         grads = nothing
     )
     Θ = positions
@@ -1091,7 +1091,7 @@ function observe_block!(
     )
     record = !burn_in && !restarting && storing_records(pstate, adapt) && spaced
     if record
-        G = isnothing(grads) ? Array(chains.state.grad) : copyto!(grads, chains.state.grad)
+        G = isnothing(grads) ? Array(chains.grad) : copyto!(grads, chains.grad)
         observe!(pstate.store, adapt.mass, Θ, G)
         pstate.since_record = zero(pstate.since_record)
         pstate.steps_since_record = 0
@@ -1387,7 +1387,7 @@ end
 The parameters of the runs of a window: step size `h`, trajectory length `L` and inverse mass
 `inverse_mass`.
 """
-window_parameters(::AbstractIsokinetic, h, L, inverse_mass) = IsokineticParameters(h, L, inverse_mass)
+window_parameters(::AbstractIsokinetic, h, L, inverse_mass) = IsokineticTuning(h, L, inverse_mass)
 
 """
     window_factor(adapt::PooledAdaptation, alg)
@@ -1599,7 +1599,7 @@ the log density.
 """
 function window_rows(adapt::PooledAdaptation, alg, target, inverse_mass, chains, n)
     columns = projected_columns(inverse_mass)
-    Θ = Array(chains.state.θ)
+    Θ = Array(chains.θ)
     d = size(Θ, 1)
     m = window_coordinates(adapt, alg)
     if m === :all

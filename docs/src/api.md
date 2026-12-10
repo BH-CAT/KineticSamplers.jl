@@ -58,17 +58,15 @@ NoPositions
 ## Running
 
 ```@docs
+KineticKernel
 init
-init_chains
 init_trace
 advance!
 run
 kernel_step
 parameters
-chain
 WalnutsState
 IsokineticState
-Chains
 warmup
 replay_failure
 ```
@@ -107,8 +105,8 @@ EnergyNewton
 ## Parameters
 
 ```@docs
-WalnutsParameters
-IsokineticParameters
+WalnutsTuning
+IsokineticTuning
 LowRankInverseMass
 ```
 

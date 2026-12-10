@@ -39,7 +39,7 @@ Versions before 1.0 are in the private [BHCATRegistry](https://github.com/BH-CAT
 The target is a [LogDensityProblems](https://github.com/tpapp/LogDensityProblems.jl) object
 with gradients. `WALNUTS` holds the settings that are fixed in a compiled loop;
 `WalnutsAdaptation` tunes the step size, the inverse mass and the micro steps per macro step,
-which `KineticSamplers.parameters` returns as `WalnutsParameters`.
+which `KineticSamplers.parameters` returns as `WalnutsTuning`.
 
 ```julia
 using KineticSamplers
@@ -67,13 +67,13 @@ state, trace = KineticSamplers.run(rng, ℓ, alg, params, state, 1000)
 
 `trace.positions` has one column per draw and `trace.logp` the log density at each; the other
 fields of `trace` hold the depth, trajectory size, number of macro steps and gradients, mean
-acceptance statistic and leaf failure of each transition. `KineticSamplers.kernel_step` takes a single
-transition or adaptation iteration.
+acceptance statistic and leaf failure of each transition. `KineticSamplers.step!` takes a single
+transition in place.
 
 ### Several chains
 
 A `KineticSampler` runs `K` chains with shared parameters, one block of `n` steps per call.
-With fixed parameters (`WalnutsParameters` or `IsokineticParameters`) there is no warmup. With a
+With fixed parameters (`WalnutsTuning` or `IsokineticTuning`) there is no warmup. With a
 `PooledAdaptation`, each `step_warmup` adapts the parameters from all chains (see the
 documentation's "Pooled adaptation" page); loop until `warmup_done`, then sample with `step`:
 
@@ -98,18 +98,24 @@ positions to keep them past the next step. To checkpoint, serialize
 `KineticSamplers.step!(rngs, state, ℓ, sampler)` runs a sampling block inside a function you
 compile yourself, writing into the memory of `state`.
 
-Outside a `KineticSampler`, `KineticSamplers.init_chains` starts one chain per column of a
-matrix, and `KineticSamplers.run` with one generator per chain advances them together with
-given parameters:
+Outside a `KineticSampler`, a `KineticKernel` pairs an algorithm with its tuning.
+`KineticSamplers.init` with one generator per chain starts one chain per column of a matrix,
+and `KineticSamplers.step!` takes one transition of all of them in place:
 
 ```julia
-chains = KineticSamplers.init_chains(Xoshiro.(1:4), ℓ, alg, randn(3, 4))
-chains, trace = KineticSamplers.run(Xoshiro.(5:8), ℓ, alg, params, chains, 1000)
+kernel = KineticSamplers.KineticKernel(alg, params)
+rngs = Xoshiro.(1:4)
+state = KineticSamplers.init(rngs, ℓ, kernel, randn(3, 4))
+for i in 1:1000
+    info = KineticSamplers.step!(rngs, state, ℓ, kernel)
+end
 ```
 
-`trace.positions` is then `d × n × K`, and the other fields gain a trailing chain dimension. `KineticSamplers.chain(chains, k)` is the state of chain `k`.
-`KineticSamplers.advance!(rngs, chains, trace, target, alg, params, n, recorder)` runs the
-same block in place, writing into `chains` and a trace from `KineticSamplers.init_trace`; with
+The arrays of `state` have a trailing chain dimension: `KineticSamplers.getparams(state)` is
+`d × K`, and each field of `info` holds the chains' values. `KineticSamplers.run(rngs, ℓ, alg,
+params, state, n)` runs `n` transitions and returns a trace whose `positions` are `d × n × K`.
+`KineticSamplers.advance!(rngs, state, trace, target, alg, params, n, recorder)` runs the
+same block in place, writing into `state` and a trace from `KineticSamplers.init_trace`; with
 a Reactant `KineticSamplers.Target` it runs a program compiled once and kept in the target. On ordinary
 arrays the chains take turns; under Reactant, with a vector of `ReactantRNG`s, each step of all
 chains is one batched program, so log densities and products with the inverse mass are evaluated

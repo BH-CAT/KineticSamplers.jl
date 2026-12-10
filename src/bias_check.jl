@@ -144,7 +144,7 @@ function tune_step_size(
             return tuned(chains, params), rounds
         end
         steps = next.steps
-        params = IsokineticParameters(
+        params = IsokineticTuning(
             params.step_size / next.divisor, params.trajectory_length, params.inverse_mass
         )
     end
@@ -215,7 +215,7 @@ function measure_bias(
 end
 
 function coupled_bias(
-        rngs, target, alg::MCLMC, params, chains::Chains, check::BiasCheck; substeps = 1,
+        rngs, target, alg::MCLMC, params, chains, check::BiasCheck; substeps = 1,
         steps = check.steps
     )
     steps >= 2check.batch && steps % check.batch == 0 || throw(
@@ -226,12 +226,12 @@ function coupled_bias(
     target = as_target(target)
     rngs = backend_rngs(target.backend, rngs)
     chains, moments = coupled_moments(rngs, target, alg, params, chains, substeps, check, steps)
-    d = size(chains.state.θ, 1)
+    d = size(chains.θ, 1)
     return chains, (; substeps, bias_estimates(moments..., check, d)...)
 end
 
-with_substeps(params::IsokineticParameters, n) =
-    IsokineticParameters(params.step_size, params.trajectory_length, params.inverse_mass, n)
+with_substeps(params::IsokineticTuning, n) =
+    IsokineticTuning(params.step_size, params.trajectory_length, params.inverse_mass, n)
 
 # The monitored moments of each chain and block (`J × K × blocks`) of `steps` steps of
 # `chains` with `n` substeps and of the same steps with `2n` substeps, from copies of the same

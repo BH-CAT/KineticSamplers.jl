@@ -6,33 +6,36 @@ CurrentModule = KineticSamplers
 
 An algorithm is a subtype of [`AbstractKineticAlgorithm`](@ref) together with methods of the
 functions below. None of them are exported, so extend them by qualified name, as in
-`KineticSamplers.carried_step(...) = ...`. The methods of [`WALNUTS`](@ref) (src/kernel.jl) and
+`KineticSamplers.step_single!(...) = ...`. The methods of [`WALNUTS`](@ref) (src/kernel.jl) and
 of [`MAMS`](@ref) and [`MCLMC`](@ref) (src/isokinetic.jl) are worked examples.
 
 ## Values the package takes apart
 
-[`Chains`](@ref) and the Reactant extension stack, batch and rebuild an algorithm's state, its
-parameters, the carry between steps and, for a looped step, the step in progress, field by
+`K` chains and the Reactant extension stack, batch and rebuild an algorithm's state, its
+tuning and, for a looped step, the step in progress, field by
 field: each must be an array, a number, or a struct, tuple or named tuple of these, and a struct
 must be constructible from its fields in order (the default constructor). The state also needs:
 
-- fields `θ` (the position) and `logp` (its log density), which every trace records;
+- fields `θ` (the position), `logp` (its log density, a 0-dimensional array in the state of
+  one chain that [`KineticSamplers.init`](@ref) returns, a number in the state a looped step
+  receives) and `grad` (its gradient), which traces and [`KineticSamplers.setparams!!`](@ref) use;
 - `Base.copy`, which copies its arrays.
 
-## Stepping: `kernel_step`, `run` and `Chains`
+## Stepping: `step_single!`
 
-[`KineticSamplers.kernel_step`](@ref), [`KineticSamplers.run`](@ref) and the methods for
-[`Chains`](@ref), and so the steps of a [`KineticSampler`](@ref), all step an algorithm through [`carried_step`](@ref). An algorithm defines
-[`KineticSamplers.init`](@ref), [`info_vectors`](@ref), and either a method of `carried_step`
-or, with [`LoopedStep`](@ref) as its [`stepping_style`](@ref), the five functions of the loop.
-It may define [`initial_carry`](@ref) and [`metropolis_adjusted`](@ref). [`Chains`](@ref) under
-Reactant also need [`draws_per_step`](@ref). An algorithm draws its random values with
+[`KineticSamplers.step!`](@ref), [`KineticSamplers.run`](@ref) and the steps of a
+[`KineticSampler`](@ref) all step an algorithm one chain at a time. An algorithm defines
+[`KineticSamplers.init`](@ref), [`info_vectors`](@ref), and either a method of
+`step_single!(rng, state, ℓ, kernel::KineticKernel{<:MyAlg})` or, with
+[`LoopedStep`](@ref) as its [`stepping_style`](@ref), the five functions of the loop. It may
+define [`metropolis_adjusted`](@ref). `K` chains under Reactant also need
+[`draws_per_step`](@ref). An algorithm draws its random values with
 [`draw_momentum`](@ref), [`draw_direction`](@ref) and [`draw_uniform`](@ref) on the source it is
 given, not with `rand`, so that the same code runs on an `AbstractRNG`, on the pre-drawn values
 of a `ScriptedDraws` and under Reactant.
 
 ```@docs
-carried_step
+step_single!
 stepping_style
 OnePieceStep
 LoopedStep
@@ -42,7 +45,6 @@ advancing
 advance_step
 finish_step
 info_vectors
-initial_carry
 metropolis_adjusted
 draws_per_step
 draw_momentum
@@ -97,7 +99,7 @@ default_final_length
 ### `IsokineticAdaptation`
 
 [`IsokineticAdaptation`](@ref) adapts subtypes of [`AbstractIsokinetic`](@ref), whose
-parameters are [`IsokineticParameters`](@ref), that define [`initial_trajectory`](@ref) and,
+parameters are [`IsokineticTuning`](@ref), that define [`initial_trajectory`](@ref) and,
 unless given `trajectory` and `step_size`, [`default_trajectory`](@ref) and
 [`default_step_size`](@ref). With [`AutocorrelationTrajectory`](@ref) they also define
 [`autocorrelation_trajectory_length`](@ref), which `init` checks, and

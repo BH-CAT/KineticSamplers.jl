@@ -56,7 +56,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
 )
 
 @testset "iterative kernel" begin
-    @testset "WALNUTS and WalnutsParameters" begin
+    @testset "WALNUTS and WalnutsTuning" begin
         alg = WALNUTS()
         @test (alg.max_error, alg.max_step_halvings, alg.max_depth) == (0.5, 5, 10)
         @test WALNUTS(; max_error = 0.25f0).max_error === 0.25f0
@@ -75,19 +75,19 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test KineticSamplers.record_failures(WALNUTS(; record_failures = true))
         @test_throws "record_failures must be a Bool" WALNUTS(; record_failures = 1)
         @test_throws MethodError WALNUTS(0.5, 5, 10)
-        params = WalnutsParameters(0.3, ones(2))
+        params = WalnutsTuning(0.3, ones(2))
         @test (params.step_size, params.inverse_mass, params.min_micro_steps) == (0.3, ones(2), 1)
-        @test_throws "step_size must be finite and positive" WalnutsParameters(0.0, ones(2))
-        @test_throws "min_micro_steps must be at least 1" WalnutsParameters(
+        @test_throws "step_size must be finite and positive" WalnutsTuning(0.0, ones(2))
+        @test_throws "min_micro_steps must be at least 1" WalnutsTuning(
             0.3, ones(2);
             min_micro_steps = 0
         )
         M = ones(2)
-        @test WalnutsParameters(0.3, M, 2) === WalnutsParameters(0.3, M; min_micro_steps = 2)
-        @test WalnutsParameters{Float64, Vector{Float64}, Int}(0.3, M, 2) ===
-            WalnutsParameters(0.3, M, 2)
-        @test_throws "step_size must be finite and positive" WalnutsParameters(0.0, ones(2), 1)
-        @test_throws "min_micro_steps must be at least 1" WalnutsParameters(0.3, ones(2), 0)
+        @test WalnutsTuning(0.3, M, 2) === WalnutsTuning(0.3, M; min_micro_steps = 2)
+        @test WalnutsTuning{Float64, Vector{Float64}, Int}(0.3, M, 2) ===
+            WalnutsTuning(0.3, M, 2)
+        @test_throws "step_size must be finite and positive" WalnutsTuning(0.0, ones(2), 1)
+        @test_throws "min_micro_steps must be at least 1" WalnutsTuning(0.3, ones(2), 0)
     end
 
     @testset "init checks the log density" begin
@@ -227,7 +227,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
             target = CorrelatedGaussian(fill(1.0, d), cov)
             alg = WALNUTS(; uturn = GeneralizedUTurn())
             _, trace = KineticSamplers.run(
-                Xoshiro(11), target, alg, WalnutsParameters(0.5, inv_mass),
+                Xoshiro(11), target, alg, WalnutsTuning(0.5, inv_mass),
                 KineticSamplers.init(Xoshiro(0), target, alg, zeros(d)), 4000
             )
             draws = permutedims(trace.positions[:, 201:end])
@@ -244,7 +244,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test WALNUTS(; dynamics = IsokineticDynamics()).dynamics === IsokineticDynamics()
         alg = WALNUTS(; dynamics = IsokineticDynamics())
         @test_throws "isokinetic dynamics need at least 2 dimensions" KineticSamplers.kernel_step(
-            Xoshiro(1), DiagonalGaussian([1.0]), alg, WalnutsParameters(0.5, [1.0]),
+            Xoshiro(1), DiagonalGaussian([1.0]), alg, WalnutsTuning(0.5, [1.0]),
             KineticSamplers.init(Xoshiro(0), DiagonalGaussian([1.0]), alg, [0.0])
         )
     end
@@ -268,7 +268,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
     @testset "isokinetic dynamics sample a correlated Gaussian: $name" for (name, alg, inv_mass) in
         iso_cases
         target = CorrelatedGaussian(fill(1.0, d_iso), cov_iso)
-        params = WalnutsParameters(0.5 * sqrt(d_iso), inv_mass)
+        params = WalnutsTuning(0.5 * sqrt(d_iso), inv_mass)
         _, trace = KineticSamplers.run(
             Xoshiro(14), target, alg, params, KineticSamplers.init(Xoshiro(0), target, alg, zeros(d_iso)),
             20_000
@@ -299,7 +299,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
     @testset "KineticSamplers.run equals repeated KineticSamplers.kernel_step" begin
         θ0 = [2.0, 0.1, -0.2, 0.3, 0.05]
         alg = WALNUTS()
-        params = WalnutsParameters(0.6, ones(5); min_micro_steps = 2)
+        params = WalnutsTuning(0.6, ones(5); min_micro_steps = 2)
         stepped = KineticSamplers.init(Xoshiro(0), Funnel(5), alg, θ0)
         rng = Xoshiro(4)
         infos = map(1:40) do _
@@ -322,7 +322,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
 
     @testset "record_failures" begin
         target = SteppedGaussian(3, 50.0)
-        params = WalnutsParameters(0.4, ones(3))
+        params = WalnutsTuning(0.4, ones(3))
         state = KineticSamplers.init(Xoshiro(0), target, WALNUTS(), zeros(3))
         _, plain = KineticSamplers.run(Xoshiro(6), target, WALNUTS(), params, state, 200)
         alg = WALNUTS(; record_failures = true)
@@ -373,7 +373,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
         state = KineticSamplers.init(Xoshiro(0), DiagonalGaussian(scales), WALNUTS(), zeros(5))
         @test_throws DimensionMismatch KineticSamplers.kernel_step(
             Xoshiro(1), DiagonalGaussian(scales), WALNUTS(),
-            WalnutsParameters(0.7, ones(4)), state
+            WalnutsTuning(0.7, ones(4)), state
         )
     end
 end

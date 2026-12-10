@@ -1,19 +1,46 @@
+# A random-walk Metropolis algorithm that defines only `step_single!`.
+struct RandomWalk <: KineticSamplers.AbstractKineticAlgorithm end
+
+struct RandomWalkState{V, T}
+    θ::V
+    logp::T
+    grad::V
+end
+
+Base.copy(s::RandomWalkState) = RandomWalkState(copy(s.θ), copy(s.logp), copy(s.grad))
+
+KineticSamplers.init(rng, ℓ, ::RandomWalk, θ) =
+    RandomWalkState(θ, LogDensityProblems.logdensity_and_gradient(ℓ, θ)...)
+
+function KineticSamplers.step_single!(rng, state, ℓ, kernel::KineticSamplers.KineticKernel{RandomWalk})
+    proposal = state.θ .+ kernel.tuning .* randn(rng, length(state.θ))
+    logp, grad = LogDensityProblems.logdensity_and_gradient(ℓ, proposal)
+    accepted = log(rand(rng)) < logp - state.logp[]
+    if accepted
+        copyto!(state.θ, proposal)
+        state.logp[] = logp
+        copyto!(state.grad, grad)
+    end
+    return (; accepted)
+end
+
 @testset "chains" begin
+    KineticKernel = KineticSamplers.KineticKernel
     d, K, n = 4, 3, 25
     A = randn(Xoshiro(2), d, d)
     ℓ = CorrelatedGaussian(zeros(d), A * A' / d + 0.1I)
     Θ = randn(Xoshiro(1), d, K)
     samplers = [
-        ("WALNUTS", WALNUTS(), WalnutsParameters(0.5, ones(d))),
-        ("MAMS", MAMS(; thin = 2, shared_steps = false), IsokineticParameters(0.4, 1.5, ones(d))),
-        ("MCLMC", MCLMC(), IsokineticParameters(0.4, 1.5, ones(d))),
+        ("WALNUTS", WALNUTS(), WalnutsTuning(0.5, ones(d))),
+        ("MAMS", MAMS(; thin = 2, shared_steps = false), IsokineticTuning(0.4, 1.5, ones(d))),
+        ("MCLMC", MCLMC(), IsokineticTuning(0.4, 1.5, ones(d))),
     ]
 
     @testset "chains run as separate chains: $name" for (name, alg, params) in samplers
-        chains = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
-        @test size(chains.state.θ) == (d, K) && size(chains.state.logp) == (K,)
+        chains = KineticSamplers.init_state([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
+        @test size(chains.θ) == (d, K) && size(chains.logp) == (K,)
         for k in 1:K
-            @test KineticSamplers.chain(chains, k).θ == Θ[:, k]
+            @test KineticSamplers.unstack_chain(chains, k).θ == Θ[:, k]
         end
         new_chains, trace =
             KineticSamplers.run([Xoshiro(10 + k) for k in 1:K], ℓ, alg, params, chains, n)
@@ -22,7 +49,7 @@
             state, expected =
                 KineticSamplers.run(
                 Xoshiro(10 + k), ℓ, alg, params,
-                KineticSamplers.chain(chains, k), n
+                KineticSamplers.unstack_chain(chains, k), n
             )
             @test trace.positions[:, :, k] == expected.positions
             @test trace.logp[:, k] == expected.logp
@@ -30,18 +57,18 @@
                 @test selectdim(getfield(trace, name), ndims(getfield(trace, name)), k) ==
                     getfield(expected, name)
             end
-            @test KineticSamplers.chain(new_chains, k).θ == state.θ
+            @test KineticSamplers.unstack_chain(new_chains, k).θ == state.θ
         end
         @test_throws DimensionMismatch KineticSamplers.run(
             [Xoshiro(1)], ℓ, alg, params, chains, n
         )
-        @test_throws "1 generators for 3 chains" KineticSamplers.init_chains(
+        @test_throws "1 generators for 3 chains" KineticSamplers.init_state(
             [Xoshiro(1)], ℓ, alg, Θ
         )
-        @test_throws "Chains need a vector of generators" KineticSamplers.kernel_step(
-            Xoshiro(1), ℓ, alg, params, chains
+        @test_throws "need a vector of generators, one per chain" KineticSamplers.step!(
+            Xoshiro(1), chains, ℓ, KineticKernel(alg, params)
         )
-        @test_throws "Chains need a vector of generators" KineticSamplers.run(
+        @test_throws "need a vector of generators, one per chain" KineticSamplers.run(
             Xoshiro(1), ℓ, alg, params, chains, n
         )
     end
@@ -50,37 +77,37 @@
         rngs() = [Xoshiro(10 + k) for k in 1:K]
         recorder = KineticSamplers.RecordPositions()
         expected_chains, expected =
-            KineticSamplers.run(rngs(), ℓ, alg, params, KineticSamplers.init_chains(rngs(), ℓ, alg, Θ), n)
+            KineticSamplers.run(rngs(), ℓ, alg, params, KineticSamplers.init_state(rngs(), ℓ, alg, Θ), n)
         for target in (ℓ, KineticSamplers.Target(ℓ))
-            chains = KineticSamplers.init_chains(rngs(), target, alg, Θ)
+            chains = KineticSamplers.init_state(rngs(), target, alg, Θ)
             trace = KineticSamplers.init_trace(target, alg, params, chains, n, recorder)
-            θ, positions = chains.state.θ, trace.positions
+            θ, positions = chains.θ, trace.positions
             @test KineticSamplers.advance!(rngs(), chains, trace, target, alg, params, n, recorder) === nothing
-            @test chains.state.θ === θ && trace.positions === positions
-            @test chains.state.θ == expected_chains.state.θ
+            @test chains.θ === θ && trace.positions === positions
+            @test chains.θ == expected_chains.θ
             @test KineticSamplers.leaves(trace) == KineticSamplers.leaves(expected)
         end
     end
 
     @testset "the sampler follows the log density" begin
-        alg, params = WALNUTS(), WalnutsParameters(0.5, ones(d))
+        alg, params = WALNUTS(), WalnutsTuning(0.5, ones(d))
         state = KineticSamplers.init(Xoshiro(1), ℓ, alg, Θ[:, 1])
         @test_throws MethodError KineticSamplers.init(alg, ℓ, Θ[:, 1])
         @test_throws MethodError KineticSamplers.kernel_step(Xoshiro(1), alg, ℓ, params, state)
         @test_throws MethodError KineticSamplers.run(Xoshiro(1), alg, ℓ, params, state, n)
-        @test_throws MethodError KineticSamplers.init_chains(alg, ℓ, Θ; rngs = Xoshiro.(1:K))
+        @test_throws MethodError KineticSamplers.init_state(alg, ℓ, Θ; rngs = Xoshiro.(1:K))
     end
 
     @testset "MAMS chains share their numbers of steps" begin
         alg = MAMS(; thin = 2)
-        params = IsokineticParameters(0.4, 1.5, ones(d))
-        chains = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
+        params = IsokineticTuning(0.4, 1.5, ones(d))
+        chains = KineticSamplers.init_state([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
         new_chains, trace =
             KineticSamplers.run([Xoshiro(10 + k) for k in 1:K], ℓ, alg, params, chains, n)
         @test all(allequal, eachrow(trace.num_steps))
         @test !allequal(trace.num_steps[:, 1])
         rngs = [Xoshiro(10 + k) for k in 1:K]
-        states = [KineticSamplers.chain(chains, k) for k in 1:K]
+        states = [KineticSamplers.unstack_chain(chains, k) for k in 1:K]
         for i in 1:n
             uniforms = KineticSamplers.shared_uniforms(rngs[1], Float64, alg.thin)
             for k in 1:K
@@ -91,12 +118,12 @@
                 @test trace.num_steps[i, k] == info.num_steps
             end
         end
-        @test all(KineticSamplers.chain(new_chains, k).θ == states[k].θ for k in 1:K)
+        @test all(KineticSamplers.unstack_chain(new_chains, k).θ == states[k].θ for k in 1:K)
     end
 
     # Each case also asserts, from the steps' infos, that it reached the situation it tests.
-    walnuts_params(h) = WalnutsParameters(h, ones(d))
-    isokinetic_params(h, L) = IsokineticParameters(h, L, ones(d))
+    walnuts_params(h) = WalnutsTuning(h, ones(d))
+    isokinetic_params(h, L) = IsokineticTuning(h, L, ones(d))
     @testset "draws per step bound a step's draws: $name" for (name, alg, params, reached) in [
             ("MCLMC", MCLMC(), isokinetic_params(0.4, 1.5), infos -> true),
             (
@@ -140,12 +167,79 @@
         @test reached(infos)
     end
 
-    @testset "chain_state takes the sampler state out of what holds it" begin
-        state = KineticSamplers.init(Xoshiro(2), ℓ, MCLMC(), Θ[:, 1])
-        @test KineticSamplers.chain_state(state) === state
-        @test KineticSamplers.chain_state(KineticSamplers.Carried(state, ())) === state
-        other = (; θ = Θ[:, 1], logp = 0.0)
-        @test KineticSamplers.chain_state(other) === other
+    @testset "step! steps in place: $name" for (name, alg, params) in samplers
+        kernel = KineticKernel(alg, params)
+        state = KineticSamplers.init(Xoshiro(1), ℓ, kernel, Θ[:, 1])
+        @test state.logp isa AbstractArray{Float64, 0}
+        expected = KineticSamplers.init(Xoshiro(1), ℓ, alg, Θ[:, 1])
+        @test state.θ == expected.θ && state.logp[] == expected.logp
+        θ = state.θ
+        for i in 1:3
+            expected, expected_info = KineticSamplers.kernel_step(Xoshiro(i), ℓ, alg, params, expected)
+            @test KineticSamplers.step!(Xoshiro(i), state, ℓ, kernel) == expected_info
+        end
+        @test state.θ === θ
+        @test state.θ == expected.θ && state.logp[] == expected.logp && state.grad == expected.grad
+        start = Θ[:, 1]
+        KineticSamplers.step!(Xoshiro(1), KineticSamplers.init(Xoshiro(1), ℓ, kernel, start), ℓ, kernel)
+        @test start == Θ[:, 1]
+
+        chains = KineticSamplers.init([Xoshiro(k) for k in 1:K], ℓ, kernel, Θ)
+        @test chains.θ == Θ && size(chains.logp) == (K,)
+        θ = chains.θ
+        info = KineticSamplers.step!([Xoshiro(10 + k) for k in 1:K], chains, ℓ, kernel)
+        @test chains.θ === θ
+        for k in 1:K
+            single = KineticSamplers.init(Xoshiro(k), ℓ, kernel, Θ[:, k])
+            single_info = KineticSamplers.step!(Xoshiro(10 + k), single, ℓ, kernel)
+            @test chains.θ[:, k] == single.θ && chains.logp[k] == single.logp[]
+            @test map(x -> x[k], info) == single_info
+        end
+        @test_throws "2 generators for 3 chains" KineticSamplers.step!(
+            [Xoshiro(1), Xoshiro(2)], chains, ℓ, kernel
+        )
+        @test_throws "need a vector of generators, one per chain" KineticSamplers.step!(
+            Xoshiro(1), chains, ℓ, kernel
+        )
+        @test KineticSamplers.step!(Xoshiro(1), state, KineticSamplers.Target(ℓ), kernel) isa NamedTuple
+    end
+
+    @testset "an algorithm that defines step_single! steps K chains" begin
+        kernel = KineticKernel(RandomWalk(), 0.5)
+        chains = KineticSamplers.init([Xoshiro(k) for k in 1:K], ℓ, kernel, Θ)
+        singles = [KineticSamplers.init(Xoshiro(k), ℓ, kernel, Θ[:, k]) for k in 1:K]
+        accepted = falses(K)
+        for i in 1:5
+            info = KineticSamplers.step!([Xoshiro(10i + k) for k in 1:K], chains, ℓ, kernel)
+            for k in 1:K
+                single_info = KineticSamplers.step!(Xoshiro(10i + k), singles[k], ℓ, kernel)
+                @test info.accepted[k] == single_info.accepted
+                accepted[k] |= single_info.accepted
+            end
+        end
+        @test any(accepted)
+        @test chains.θ == reduce(hcat, (s.θ for s in singles))
+        @test chains.logp == [s.logp[] for s in singles]
+        @test isempty(Test.detect_ambiguities(KineticSamplers))
+    end
+
+    @testset "setparams!! moves the chains and keeps their velocities" begin
+        kernel = KineticKernel(MCLMC(), IsokineticTuning(0.4, 1.5, ones(d)))
+        for (rngs, start) in ((Xoshiro(1), Θ[:, 1]), ([Xoshiro(k) for k in 1:K], Θ))
+            state = KineticSamplers.init(rngs, ℓ, kernel, start)
+            u = copy(state.u)
+            moved = start .+ 1
+            @test KineticSamplers.setparams!!(ℓ, state, moved) === state
+            @test KineticSamplers.getparams(state) == moved && state.u == u
+            expected = KineticSamplers.init(rngs, ℓ, kernel, moved)
+            @test state.logp == expected.logp && state.grad == expected.grad
+            shifted = CorrelatedGaussian(ones(d), A * A' / d + 0.1I)
+            KineticSamplers.setparams!!(shifted, state, KineticSamplers.getparams(state))
+            @test KineticSamplers.getparams(state) == moved
+            expected = KineticSamplers.init(rngs, shifted, kernel, moved)
+            @test state.logp == expected.logp && state.grad == expected.grad
+            @test_throws DimensionMismatch KineticSamplers.setparams!!(ℓ, state, zeros(d + 1))
+        end
     end
 
     @testset "stepping style" begin

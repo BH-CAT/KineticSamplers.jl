@@ -205,49 +205,48 @@ LogDensityProblems.dimension(f::FreezingTarget) = LogDensityProblems.dimension(f
 LogDensityProblems.logdensity_and_gradient(f::FreezingTarget, θ) =
     LogDensityProblems.logdensity_and_gradient(f.target.ℓ, θ)
 
-function KineticSamplers.init_chains(
+function KineticSamplers.init_state(
         rngs, target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg, Θ
     )
     f = target.ℓ
     push!(f.starts, Array(Θ))
-    return KineticSamplers.init_chains(rngs, f.target, alg, Θ)
+    return KineticSamplers.init_state(rngs, f.target, alg, Θ)
 end
 
 function KineticSamplers.restart_chains!(
-        rngs, target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg, chains::KineticSamplers.Chains, Θ
+        rngs, target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg, state, Θ
     )
     f = target.ℓ
     push!(f.starts, Array(Θ))
-    return KineticSamplers.restart_chains!(rngs, f.target, alg, chains, Θ)
+    return KineticSamplers.restart_chains!(rngs, f.target, alg, state, Θ)
 end
 
 KineticSamplers.init_trace(
-    target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg, params,
-    chains::KineticSamplers.Chains, n, recorder
-) = KineticSamplers.init_trace(target.ℓ.target, alg, params, chains, n, recorder)
+    target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg, params, state, n, recorder
+) = KineticSamplers.init_trace(target.ℓ.target, alg, params, state, n, recorder)
 
 function KineticSamplers.advance!(
-        rngs, chains::KineticSamplers.Chains, trace,
-        target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg, params, n, recorder
+        rngs, state, trace, target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg,
+        params, n, recorder
     )
     f = target.ℓ
     f.blocks[] += 1
-    before = copy(chains.state)
-    KineticSamplers.advance!(rngs, chains, trace, f.target, alg, params, n, recorder)
-    f.blocks[] <= f.frozen && freeze_second_chain!(rngs, f.target, alg, chains, before)
+    before = copy(state)
+    KineticSamplers.advance!(rngs, state, trace, f.target, alg, params, n, recorder)
+    f.blocks[] <= f.frozen && freeze_second_chain!(rngs, f.target, alg, state, before)
     return nothing
 end
 
-function freeze_second_chain!(rngs, target, alg, chains, before)
-    if chains.state.θ isa Array
-        chains.state.θ[:, 2] = before.θ[:, 2]
-        chains.state.grad[:, 2] = before.grad[:, 2]
-        chains.state.logp[2] = before.logp[2]
+function freeze_second_chain!(rngs, target, alg, state, before)
+    if state.θ isa Array
+        state.θ[:, 2] = before.θ[:, 2]
+        state.grad[:, 2] = before.grad[:, 2]
+        state.logp[2] = before.logp[2]
         return
     end
-    after = Array(chains.state.θ)
+    after = Array(state.θ)
     after[:, 2] = Array(before.θ)[:, 2]
-    KineticSamplers.restart_chains!(rngs, target, alg, chains, after)
+    KineticSamplers.restart_chains!(rngs, target, alg, state, after)
     return
 end
 

@@ -1,4 +1,4 @@
-using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
+using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
 
 @testset "bias check" begin
     K, dim = 4, 200
@@ -15,8 +15,8 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
                 ),
             ),
         ]
-        params = IsokineticParameters(0.5, 10.0, inverse_mass)
-        chains = KineticSamplers.init_chains(rngs(), target, MCLMC(), start)
+        params = IsokineticTuning(0.5, 10.0, inverse_mass)
+        chains = KineticSamplers.init_state(rngs(), target, MCLMC(), start)
         _, plain = KineticSamplers.run(rngs(), target, MCLMC(), params, chains, 50)
         _, moments = KineticSamplers.run_recorded(
             rngs(), target, MCLMC(), params, chains, 50, KineticSamplers.RecordMoments()
@@ -47,7 +47,7 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
 
     @testset "the step size shrinks until the bias is within the tolerances: h = $h" for h in
         (0.3, 1.5)
-        params = IsokineticParameters(h, 10.0, ones(dim))
+        params = IsokineticTuning(h, 10.0, ones(dim))
         r = rngs()
         state = warmed(r, params)
         θ = copy(KineticSamplers.getparams(state))
@@ -75,7 +75,7 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
     end
 
     @testset "the tuning reports each round" begin
-        params = IsokineticParameters(1.5, 10.0, ones(dim))
+        params = IsokineticTuning(1.5, 10.0, ones(dim))
         r = rngs()
         reported = []
         _, rounds = KineticSamplers.tune_step_size(
@@ -87,7 +87,7 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
     end
 
     @testset "coordinates the check cannot resolve do not raise the substeps" begin
-        params = IsokineticParameters(0.3, 10.0, ones(dim))
+        params = IsokineticTuning(0.3, 10.0, ones(dim))
         r = rngs()
         # Two blocks of five steps resolve no moment to 1e-3.
         short = KineticSamplers.BiasCheck(;
@@ -102,7 +102,7 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
     end
 
     @testset "the focus coordinates have their own tolerances" begin
-        params = IsokineticParameters(1.0, 10.0, ones(dim))
+        params = IsokineticTuning(1.0, 10.0, ones(dim))
         r = rngs()
         state = warmed(r, params)
         measure(check) = last(
@@ -145,7 +145,7 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
     end
 
     @testset "an undecided round doubles its run length" begin
-        params = IsokineticParameters(1.0, 10.0, ones(dim))
+        params = IsokineticTuning(1.0, 10.0, ones(dim))
         r = rngs()
         check = KineticSamplers.BiasCheck(; steps = 1000, max_steps = 4000, focus = 1:2, focus_ess = 2000)
         _, rounds = KineticSamplers.tune_step_size(
@@ -157,7 +157,7 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
     end
 
     @testset "the tuning stops at its budget" begin
-        params = IsokineticParameters(1.5, 10.0, ones(dim))
+        params = IsokineticTuning(1.5, 10.0, ones(dim))
         r = rngs()
         strict = KineticSamplers.BiasCheck(;
             steps = 40, batch = 20, max_mean_bias = 1.0e-9, max_variance_bias = 1.0e-9
@@ -180,7 +180,7 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
     end
 
     @testset "the checks run on a state's chains" begin
-        params = IsokineticParameters(0.5, 10.0, ones(dim))
+        params = IsokineticTuning(0.5, 10.0, ones(dim))
         r = rngs()
         state = started(r, params)
         @test_throws "the state has run no block" KineticSamplers.energy_statistics(state)
@@ -201,7 +201,7 @@ using KineticSamplers: MCLMC, IsokineticParameters, LowRankInverseMass
     end
 
     @testset "argument checks" begin
-        params = IsokineticParameters(1.5, 10.0, ones(dim))
+        params = IsokineticTuning(1.5, 10.0, ones(dim))
         r = rngs()
         state() = started(r, params)
         strict = KineticSamplers.BiasCheck(;

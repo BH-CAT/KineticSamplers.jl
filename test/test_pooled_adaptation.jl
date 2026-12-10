@@ -156,15 +156,15 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         pstate = KineticSamplers.init(adapt, alg, Θ)
         columns = size(pstate.inverse_mass.vecs)
         r = rngs()
-        chains = KineticSamplers.init_chains(r, ℓ, alg, Θ)
+        chains = KineticSamplers.init_state(r, ℓ, alg, Θ)
         while pstate.steps < adapt.num_warmup
             params = KineticSamplers.current_parameters(adapt, pstate)
-            from = Array(chains.state.θ)
+            from = Array(chains.θ)
             chains, trace = KineticSamplers.run(r, ℓ, alg, params, chains, 10)
             restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
             @test isnothing(restart) == !last(pstate.history.refit)
             if last(pstate.history.refit)
-                @test restart == chains.state.θ
+                @test restart == chains.θ
                 @test size(pstate.inverse_mass.vecs) == columns
                 @test length(pstate.step_size.log_step_sizes) == 1
             end
@@ -179,10 +179,10 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         adapted = map((0.05, 20.0)) do h
             pstate = KineticSamplers.init(adapt, alg, Θ; step_size = h)
             r = rngs()
-            chains = KineticSamplers.init_chains(r, ℓ, alg, Θ)
+            chains = KineticSamplers.init_state(r, ℓ, alg, Θ)
             for _ in 1:60
                 params = KineticSamplers.current_parameters(adapt, pstate)
-                from = Array(chains.state.θ)
+                from = Array(chains.θ)
                 chains, trace = KineticSamplers.run(r, ℓ, alg, params, chains, n)
                 KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
             end
@@ -329,7 +329,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         alg = MCLMC()
         adapt = KineticSamplers.PooledAdaptation(1000; refits = ())
         r = rngs()
-        chains = KineticSamplers.init_chains(r, ℓ, alg, Θ)
+        chains = KineticSamplers.init_state(r, ℓ, alg, Θ)
         pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
         chains, trace =
             KineticSamplers.run(
@@ -338,7 +338,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         )
         @test !any(trace.diverged)
         # Chain 2 ends where it started, having diverged on every step.
-        from = copy(chains.state.θ)
+        from = copy(chains.θ)
         from[:, [1, 3, 4]] .+= 1
         stuck_trace = merge(trace, (; diverged = copy(trace.diverged)))
         stuck_trace.diverged[:, 2] .= true
@@ -349,7 +349,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             KineticSamplers.update_block(pstate.step_size, adapt, alg, stuck_trace, d, target)
         @test last(pooled.log_step_sizes) < last(expected.log_step_sizes)
         restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, stuck_trace)
-        @test restart == chains.state.θ[:, [1, 1, 3, 4]]
+        @test restart == chains.θ[:, [1, 1, 3, 4]]
         @test pstate.step_size.log_step_sizes == expected.log_step_sizes
         @test pstate.history.restarted == [1]
         @test only(pstate.history.divergent) == 0.25
@@ -359,26 +359,26 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         pstate.burn_in = false
         pstate.since_record = Inf
         restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, stuck_trace)
-        @test restart == chains.state.θ[:, [1, 1, 3, 4]]
+        @test restart == chains.θ[:, [1, 1, 3, 4]]
         @test pstate.history.record == [false]
         @test isempty(pstate.store.records)
-        KineticSamplers.observe_block!(pstate, adapt, chains.state.θ .+ 1, chains, trace)
+        KineticSamplers.observe_block!(pstate, adapt, chains.θ .+ 1, chains, trace)
         @test pstate.history.record == [false, true]
         @test length(pstate.store.records) == 1
-        @test KineticSamplers.held_positions(pstate.store, 1) == chains.state.θ
+        @test KineticSamplers.held_positions(pstate.store, 1) == chains.θ
 
         # With every chain stuck, the step size shrinks by `stuck_shrink`, no chain restarts,
         # and the burn-in goes on past its limit.
         pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
         pstate.steps = 10 * KineticSamplers.burn_in_limit(adapt)
         restart = KineticSamplers.observe_block!(
-            pstate, adapt, chains.state.θ, chains, merge(trace, (; diverged = trues(10, K)))
+            pstate, adapt, chains.θ, chains, merge(trace, (; diverged = trues(10, K)))
         )
         @test isnothing(restart)
         @test last(pstate.step_size.log_step_sizes) ≈ first(pstate.step_size.log_step_sizes) - log(4)
         @test pstate.history.restarted == [0]
         @test pstate.burn_in && isempty(pstate.burn_in_logp)
-        KineticSamplers.observe_block!(pstate, adapt, chains.state.θ .+ 1, chains, trace)
+        KineticSamplers.observe_block!(pstate, adapt, chains.θ .+ 1, chains, trace)
         @test !pstate.burn_in
 
         # Over blocks of 4 steps, a chain is stuck once it has not moved for 12.
@@ -388,13 +388,13 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             r, ℓ, alg, KineticSamplers.current_parameters(adapt, pstate),
             chains, 4
         )
-        from = copy(chains.state.θ)
+        from = copy(chains.θ)
         from[:, [1, 3, 4]] .+= 1
         @test isnothing(KineticSamplers.observe_block!(pstate, adapt, from, chains, trace))
         @test isnothing(KineticSamplers.observe_block!(pstate, adapt, from, chains, trace))
         @test pstate.unmoved == [0, 8, 0, 0]
         restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
-        @test restart == chains.state.θ[:, [1, 1, 3, 4]]
+        @test restart == chains.θ[:, [1, 1, 3, 4]]
         @test pstate.history.restarted == [0, 0, 1]
         @test pstate.unmoved == zeros(Int, K)
     end
@@ -902,8 +902,8 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
     end
 
     @testset "RecordMoments sums the monitored coordinates about a center" begin
-        params = KineticSamplers.IsokineticParameters(0.3, 2.0, ones(d))
-        chains = KineticSamplers.init_chains(rngs(), ℓ, MCLMC(), Θ)
+        params = KineticSamplers.IsokineticTuning(0.3, 2.0, ones(d))
+        chains = KineticSamplers.init_state(rngs(), ℓ, MCLMC(), Θ)
         center = collect(1.0:d)
         _, plain = KineticSamplers.run(rngs(), ℓ, MCLMC(), params, chains, 20)
         _, moments = KineticSamplers.run_recorded(
@@ -999,12 +999,12 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test length(first_window.projections) == length(columns)
         # A window run records the rows and projections of the positions of a plain run.
         rows, n = [2, 5, 7], 5
-        start = KineticSamplers.init_chains(rngs(), ℓ, MCLMC(), Θ)
+        start = KineticSamplers.init_state(rngs(), ℓ, MCLMC(), Θ)
         plain_chains, plain = KineticSamplers.run(rngs(), ℓ, MCLMC(), params, start, n)
         window_chains, window = KineticSamplers.run_recorded(
             rngs(), ℓ, MCLMC(), params, start, n, KineticSamplers.RecordWindow(rows)
         )
-        @test window_chains.state.θ == plain_chains.state.θ
+        @test window_chains.θ == plain_chains.θ
         @test window.coordinates == plain.positions[rows, :, :]
         (; stds, vecs) = params.inverse_mass
         @test window.projections ≈
@@ -1084,7 +1084,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         @test history.steps == 10 .* eachindex(history.steps)
         @test last(history.steps) == 3000
         @test KineticSamplers.leaves(params) == KineticSamplers.leaves(expected_params)
-        @test chains.state.θ == expected_chains.state.θ
+        @test chains.θ == expected_chains.θ
         @test_throws "pass `hvp` to StiffDirections" stiff_warmup(
             KineticSamplers.StiffDirections(; settings...), CorrelatedGaussian(zeros(dim), I(dim))
         )
@@ -1288,10 +1288,10 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             Θ[:, 1]
         )
         r, r_expected = rngs(), rngs()
-        chains = KineticSamplers.init_chains(r, target, MCLMC(), Θ)
-        expected = KineticSamplers.init_chains(r_expected, ℓ, MCLMC(), Θ)
-        @test chains.state.u == expected.state.u
-        params = KineticSamplers.IsokineticParameters(0.3, 2.0, ones(d))
+        chains = KineticSamplers.init_state(r, target, MCLMC(), Θ)
+        expected = KineticSamplers.init_state(r_expected, ℓ, MCLMC(), Θ)
+        @test chains.u == expected.u
+        params = KineticSamplers.IsokineticTuning(0.3, 2.0, ones(d))
         recorder = KineticSamplers.RecordPositions()
         trace = KineticSamplers.init_trace(target, MCLMC(), params, chains, 5, recorder)
         KineticSamplers.advance!(r, chains, trace, target, MCLMC(), params, 5, recorder)
@@ -1304,7 +1304,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             pooled_warmup(rngs(), ℓ, adapt, MCLMC(), Θ)
         @test isequal(history, expected)
         @test KineticSamplers.leaves(params) == KineticSamplers.leaves(expected_params)
-        @test chains.state.θ == expected_chains.state.θ
+        @test chains.θ == expected_chains.θ
     end
 
     @testset "the curvature cap limits the step size along stiff directions" begin
@@ -1495,7 +1495,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         end
         expected = state
         chains, params, history = pooled_warmup(rngs(), ℓ, adapt, alg, Θ)
-        @test chains.state.θ == KineticSamplers.getparams(expected)
+        @test chains.θ == KineticSamplers.getparams(expected)
         @test KineticSamplers.leaves(params) == KineticSamplers.leaves(KineticSamplers.parameters(expected))
         @test isequal(history, KineticSamplers.warmup_history(expected))
         @test [p.block for p in positions] == eachindex(positions)

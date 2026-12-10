@@ -1,5 +1,5 @@
 using KineticSamplers
-using KineticSamplers: ScriptedDraws, StepSizeAdapter, WALNUTS, WalnutsParameters, WalnutsState,
+using KineticSamplers: ScriptedDraws, StepSizeAdapter, WALNUTS, WalnutsTuning, WalnutsState,
     WalnutsAdaptation, LowRankInverseMass, GeneralizedUTurn, EndpointUTurn, DeterministicSelection,
     RandomizedSelection, EuclideanDynamics, IsokineticDynamics
 using LinearAlgebra: Diagonal, I, Symmetric, diag, dot, eigen, eigvals, normalize, qr, svd

@@ -1,28 +1,27 @@
 """
-    Chains(state)
+    KineticSamplers.init(rng, ℓ, kernel::KineticKernel, θ)
+    KineticSamplers.init(rngs::AbstractVector, ℓ, kernel::KineticKernel, Θ)
 
-`K` chains of one sampler held as a single state of its type, whose arrays have a trailing
-chain dimension: a position vector of each chain becomes a `d × K` matrix, and a number of
-each chain (such as the log density) a vector of length `K`. Make one with
-[`KineticSamplers.init_chains`](@ref) and advance it with [`KineticSamplers.run`](@ref) and a
-vector of random number generators, one per chain. [`KineticSamplers.chain`](@ref) extracts one
-chain's state.
+The state of `kernel`'s algorithm at `θ` for the log density `ℓ`, one chain, with its log
+density as a 0-dimensional array so that [`KineticSamplers.step!`](@ref) can write it in place.
+With a vector `rngs`, `K` chains started at the columns of `Θ` (`d × K`), one per generator,
+held as one state whose arrays have a trailing chain dimension: a position vector of each chain
+becomes a `d × K` matrix, and the log density of each chain a vector of length `K`. `ℓ` is a log
+density or a [`KineticSamplers.Target`](@ref), whose backend the state is made on.
 """
-struct Chains{S}
-    state::S
+init(rng, ℓ, kernel::KineticKernel, Θ) = init_state(rng, ℓ, kernel.alg, Θ)
+
+# The state at `Θ` on the backend of a target; `src/target.jl` and the Reactant extension add
+# the methods of targets.
+init_state(rng, ℓ, alg, Θ) = start_state(rng, ℓ, alg, Θ)
+
+function start_state(rng, ℓ, alg, θ)
+    # `step!` writes into the state's arrays, which must not be the caller's.
+    state = init(rng, ℓ, alg, copy(θ))
+    return rebuild_from(state, map(l -> l isa Number ? zero_dim(l, θ) : l, leaves(state)))
 end
 
-Base.copy(chains::Chains) = Chains(copy(chains.state))
-
-num_chains(chains::Chains) = size(chains.state.θ, 2)
-
-"""
-    KineticSamplers.init_chains(rngs, ℓ, alg, Θ)
-
-[`Chains`](@ref) started at the columns of `Θ`, one chain per column, each from
-[`KineticSamplers.init`](@ref) with its generator in `rngs`.
-"""
-function init_chains(rngs, ℓ, alg, Θ)
+function start_state(rngs::AbstractVector, ℓ, alg, Θ)
     length(rngs) == size(Θ, 2) || throw(
         DimensionMismatch("$(length(rngs)) generators for $(size(Θ, 2)) chains")
     )
@@ -31,79 +30,86 @@ function init_chains(rngs, ℓ, alg, Θ)
     states = ntuple(
         j -> init(rngs[firstindex(rngs) + j - 1], ℓ, alg, Θ[:, columns[j]]), length(columns)
     )
-    return Chains(stack_chains(states))
+    return stack_chains(states)
 end
 
-# Writes the columns of `Θ`, with their log densities and gradients under `ℓ`, into the memory
-# of `chains`, leaving the rest of each chain's state.
-function reposition_chains!(ℓ, chains::Chains, Θ)
-    columns = axes(Θ, 2)
-    # `ntuple` keeps the chain index a plain integer under Reactant, which traces `map`.
-    moved = stack_chains(ntuple(j -> log_density_state(ℓ, Θ[:, columns[j]]), length(columns)))
-    (; θ, logp, grad) = chains.state
-    foreach(copyto!, (θ, logp, grad), (moved.θ, moved.logp, moved.grad))
-    return chains
+zero_dim(x::Number, like) = fill!(similar(like, typeof(x), ()), x)
+
+"""
+    KineticSamplers.getparams(state)
+
+The positions of the chains of `state`: `d`, or `d × K` for `K` chains. They share memory with
+`state`.
+"""
+getparams(state) = state.θ
+
+"""
+    KineticSamplers.setparams!!(ℓ, state, Θ)
+
+`state` with its chains at `Θ` (`d`, or `d × K` for `K` chains), written into its memory
+together with the log density and gradient of `ℓ` at them; returns `state`. Isokinetic chains
+keep their velocities, which are independent of the position in the dynamics' stationary
+distribution, so this suits a move that leaves the target invariant in the position alone. `Θ`
+may be [`KineticSamplers.getparams`](@ref)`(state)` itself, which recomputes the log density
+and gradient under a new `ℓ`. With a Reactant [`KineticSamplers.Target`](@ref) it runs a program
+compiled on its first call and kept in the target; with the log density itself it traces
+inside a function the caller compiles.
+"""
+function setparams!!(ℓ, state, Θ)
+    size(Θ) == size(state.θ) ||
+        throw(DimensionMismatch("positions of size $(size(Θ)) for chains of size $(size(state.θ))"))
+    # Under Reactant the chains' memory is donated, so it cannot also be read as `Θ`.
+    reposition!(ℓ, state, Θ === state.θ ? copy(Θ) : Θ)
+    return state
+end
+
+# Writes `Θ`, with its log densities and gradients under `ℓ`, into the memory of `state`; the
+# Reactant extension adds the method of its target.
+function reposition!(ℓ, state, Θ)
+    moved = ndims(Θ) == 1 ? log_density_state(ℓ, Θ) : stack_chains(
+        # `ntuple` keeps the chain index a plain integer under Reactant, which traces `map`.
+        ntuple(j -> log_density_state(ℓ, Θ[:, axes(Θ, 2)[j]]), size(Θ, 2))
+    )
+    foreach(assign_leaf!, (state.θ, state.logp, state.grad), (moved.θ, moved.logp, moved.grad))
+    return state
 end
 
 # Writes chains started at the columns of `Θ`, with fresh velocities from `rngs`, into the
-# memory of `chains`.
-function restart_chains!(rngs, ℓ, alg, chains::Chains, Θ)
-    fresh = init_chains(rngs, ℓ, alg, Θ)
-    foreach(copyto!, leaves(chains), leaves(fresh))
-    return chains
+# memory of `state`.
+function restart_chains!(rngs, ℓ, alg, state, Θ)
+    fresh = start_state(rngs, ℓ, alg, Θ)
+    foreach(copyto!, leaves(state), leaves(fresh))
+    return state
 end
-
-"""
-    KineticSamplers.chain(chains::Chains, k)
-
-The state of chain `k`.
-"""
-chain(chains::Chains, k) = unstack_chain(chains.state, k)
-
-"""
-    KineticSamplers.kernel_step(rngs, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains)
-
-One [`KineticSamplers.kernel_step`](@ref) of each chain in `chains`, chain `k` drawing from `rngs[k]`,
-with the shared parameters `params`. Returns `(chains′, info)`, where each field of `info` holds
-the chains' values of that field of a single chain's `info`, as a vector. Under Reactant, the
-chains step together in one batched program.
-"""
-function kernel_step(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains)
-    length(rngs) == num_chains(chains) || throw(
-        DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
-    )
-    carry = initial_carry(alg, params, chains.state)
-    state, info, _ = step_chains(rngs, ℓ, alg, params, chains.state, carry)
-    return Chains(state), info
-end
-
-kernel_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, ::Chains) = throw(one_generator_for_chains(rng))
-
-one_generator_for_chains(rng) =
-    ArgumentError("Chains need a vector of generators, one per chain, got a $(typeof(rng))")
 
 """
     KineticSamplers.draws_per_step(alg)
 
-Upper bounds on the random values one [`KineticSamplers.kernel_step`](@ref) of `alg` draws, as
+Upper bounds on the random values one transition of `alg` draws, as
 `(momenta, directions, uniforms)`: momentum vectors, trajectory directions and uniform numbers.
 For [`MAMS`](@ref) with [`LangevinRefresh`](@ref), the noise of the partial refreshes comes in
 addition, one momentum vector per integrator step (see `draw_noise`). Under Reactant, each
-step of [`Chains`](@ref) gets exactly this many values drawn before it, and a step that needs
-more repeats the last of them, so the bounds must hold for every step.
+transition of `K` chains gets exactly this many values drawn before it, and a transition that
+needs more repeats the last of them, so the bounds must hold for every transition.
 """
 draws_per_step(alg::MCLMC) = (2, 0, 0)
 draws_per_step(alg::MAMS) = (alg.thin, 0, (1 + random_step_count(alg.refresh)) * alg.thin)
 draws_per_step(alg::WALNUTS) = (1, alg.max_depth, 2^(alg.max_depth + 1) + alg.max_depth)
 
-# One step of each chain, with the stacked carry of each (see `Carried`).
-function step_chains(rngs, ℓ, alg, params, state, carry)
-    sources = step_sources(rngs, alg, eltype(state.logp))
-    steps = map(eachindex(sources), axes(state.θ, 2)) do i, k
-        carried_step(sources[i], ℓ, alg, params, unstack_chain(state, k), unstack_chain(carry, k))
+# One transition of each of the chains of `state`, written into its memory, returning the
+# chains' info; the Reactant extension batches the chains.
+function step_chains!(rngs, state, ℓ, kernel)
+    sources = step_sources(rngs, kernel.alg, eltype(state.logp))
+    infos = map(eachindex(sources), axes(state.θ, 2)) do i, k
+        chain = rebuild_from(state, map(l -> copy(chain_slice(l, k)), leaves(state)))
+        info = step_single!(sources[i], chain, ℓ, kernel)
+        foreach((l, x) -> copyto!(chain_slice(l, k), x), leaves(state), leaves(chain))
+        info
     end
-    return ntuple(j -> stack_chains(getindex.(steps, j)), 3)
+    return stack_chains(infos)
 end
+
+chain_slice(x, k) = selectdim(x, ndims(x), k)
 
 """
     step_sources(rngs, alg, T)
@@ -123,38 +129,36 @@ end
 shared_uniforms(source, ::Type{T}, n) where {T} = T[draw_uniform(source, T) for _ in 1:n]
 
 """
-    KineticSamplers.run(rngs, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains, n)
+    KineticSamplers.run(rngs, ℓ, alg::AbstractKineticAlgorithm, params, state, n)
 
-`n` calls of the [`KineticSamplers.kernel_step`](@ref) of `chains` in one loop, which is one compiled
-program under Reactant. Returns `(chains′, trace)`, where each field of `trace` is that of a
-single chain's [`KineticSamplers.run`](@ref) with a trailing chain dimension: `trace.positions`
-is `d × n × K` and `trace.logp` is `n × K`.
+`n` transitions of the `K` chains of `state` (one generator per chain in `rngs`) in one loop,
+which is one compiled program under Reactant. Returns `(state′, trace)`, where each field of
+`trace` is that of a single chain's [`KineticSamplers.run`](@ref) with a trailing chain
+dimension: `trace.positions` is `d × n × K` and `trace.logp` is `n × K`.
 """
-run(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains, n::Integer) =
-    run_recorded(rngs, ℓ, alg, params, chains, n, RecordPositions())
-run(rng, ℓ, alg::AbstractKineticAlgorithm, params, ::Chains, n::Integer) =
-    throw(one_generator_for_chains(rng))
+run(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, state, n::Integer) =
+    run_recorded(rngs, ℓ, alg, params, state, n, RecordPositions())
 
 """
-    run_recorded(rngs, ℓ, alg, params, chains::Chains, n, recorder)
+    run_recorded(rngs, ℓ, alg, params, state, n, recorder)
 
-The [`KineticSamplers.run`](@ref) of `chains`, with a trace whose positions are recorded as
-`recorder` says: `RecordPositions`, `NoPositions`, `RecordWindow` or `RecordMoments`.
+The [`KineticSamplers.run`](@ref) of the chains of `state`, with a trace whose positions are
+recorded as `recorder` says: `RecordPositions`, `NoPositions`, `RecordWindow` or
+`RecordMoments`.
 """
-function run_recorded(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, chains::Chains, n, recorder)
-    length(rngs) == num_chains(chains) || throw(
-        DimensionMismatch("$(length(rngs)) generators for $(num_chains(chains)) chains")
-    )
-    trace = start_recording!(chains_trace(recorder, alg, chains.state.θ, n, params), recorder)
-    state = copy(chains.state)
-    carry = initial_carry(alg, params, state)
+function run_recorded(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, state, n, recorder)
+    check_generators(rngs, state)
+    trace = start_recording!(chains_trace(recorder, alg, state.θ, n, params), recorder)
+    kernel = KineticKernel(alg, params)
+    # A traced loop writes its final values into the objects it starts from.
+    state = copy(state)
     i = traced(0)
     @trace track_numbers = false while i < n
         i += 1
-        state, info, carry = step_chains(rngs, ℓ, alg, params, state, carry)
+        info = step!(rngs, state, ℓ, kernel)
         record_chains!(trace, i, state, info, recorder, params)
     end
-    return Chains(state), trace
+    return state, trace
 end
 
 """

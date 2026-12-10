@@ -10,7 +10,7 @@ abstract type AbstractKineticAlgorithm end
     KineticSamplers.AbstractIsokinetic <: KineticSamplers.AbstractKineticAlgorithm
 
 The supertype of the algorithms of the isokinetic dynamics with a fixed trajectory length,
-[`MAMS`](@ref) and [`MCLMC`](@ref), whose parameters are [`IsokineticParameters`](@ref).
+[`MAMS`](@ref) and [`MCLMC`](@ref), whose parameters are [`IsokineticTuning`](@ref).
 """
 abstract type AbstractIsokinetic <: AbstractKineticAlgorithm end
 
@@ -35,9 +35,9 @@ struct Unadjusted end
 """
     KineticSamplers.stepping_style(alg)
 
-How `alg` defines its `carried_step`: `OnePieceStep()`, a method of `carried_step` itself (the
-default), or `LoopedStep()`, the five functions of the loop that `carried_step` runs (the
-[`KineticSamplers.AbstractIsokinetic`](@ref) samplers).
+How `alg` defines [`KineticSamplers.step_single!`](@ref): `OnePieceStep()`, a method of
+`step_single!` itself (the default), or `LoopedStep()`, the five functions of the loop that
+`step_single!` runs (the [`KineticSamplers.AbstractIsokinetic`](@ref) samplers).
 """
 stepping_style(::AbstractKineticAlgorithm) = OnePieceStep()
 stepping_style(::AbstractIsokinetic) = LoopedStep()
@@ -45,7 +45,8 @@ stepping_style(::AbstractIsokinetic) = LoopedStep()
 """
     KineticSamplers.OnePieceStep()
 
-The [`stepping_style`](@ref) of a sampler that defines a method of [`carried_step`](@ref).
+The [`stepping_style`](@ref) of a sampler that defines a method of
+[`KineticSamplers.step_single!`](@ref).
 """
 struct OnePieceStep end
 
@@ -53,7 +54,7 @@ struct OnePieceStep end
     KineticSamplers.LoopedStep()
 
 The [`stepping_style`](@ref) of a sampler that defines the five functions of the loop in
-[`carried_step`](@ref): [`start_step`](@ref), [`may_advance`](@ref), [`advancing`](@ref),
+[`KineticSamplers.step_single!`](@ref): [`start_step`](@ref), [`may_advance`](@ref), [`advancing`](@ref),
 [`advance_step`](@ref) and [`finish_step`](@ref).
 """
 struct LoopedStep end
@@ -66,4 +67,16 @@ function require_method(need, alg, f, types...)
         )
     )
     return nothing
+end
+
+"""
+    KineticKernel(alg, tuning)
+
+The Markov kernel of the algorithm `alg` with its tuning: [`WalnutsTuning`](@ref) for
+[`WALNUTS`](@ref), [`IsokineticTuning`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref).
+[`KineticSamplers.step!`](@ref) takes one transition of it.
+"""
+struct KineticKernel{A <: AbstractKineticAlgorithm, T}
+    alg::A
+    tuning::T
 end

@@ -45,7 +45,7 @@ Base.copy(moments::DiscountedMoments) =
                       opening_logp_drop=1000.0,
                       restart_step_size=false)
 
-Adaptation of [`WalnutsParameters`](@ref) over `num_warmup` iterations, the opening included;
+Adaptation of [`WalnutsTuning`](@ref) over `num_warmup` iterations, the opening included;
 a [`LowRankMassAdaptation`](@ref) or [`HistoryMassAdaptation`](@ref) `mass` is scheduled for the
 `num_warmup - opening` iterations after it:
 
@@ -486,12 +486,12 @@ end
 """
     KineticSamplers.parameters(adapt::WalnutsAdaptation, astate)
 
-The [`WalnutsParameters`](@ref) of the adaptation state `astate`, with the adapted step size:
+The [`WalnutsTuning`](@ref) of the adaptation state `astate`, with the adapted step size:
 the averaged iterate for [`DualAveraging`](@ref), and the current step size for other rules.
 """
 parameters(adapt::WalnutsAdaptation, os::OpeningState) = parameters(adapt, os.astate)
 
-parameters(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState) = WalnutsParameters(
+parameters(adapt::WalnutsAdaptation, astate::WalnutsAdaptationState) = WalnutsTuning(
     adapted_step_size(astate.step_size), current_inverse_mass(astate),
     min_micro_steps(adapt, astate)
 )
@@ -655,7 +655,7 @@ adaptation_advance(rng, ℓ, adapt, alg, opening_logp_drop) =
 The `adapt.num_warmup` iterations of `adapt` from `θ`: [`KineticSamplers.init`](@ref) with
 `step_size` and `inverse_mass`, then one [`KineticSamplers.run`](@ref). Returns
 `(state, params, trace)`: the [`WalnutsState`](@ref) reached, the
-[`WalnutsParameters`](@ref) to sample with, and the trace of the run, whose first
+[`WalnutsTuning`](@ref) to sample with, and the trace of the run, whose first
 `adapt.opening` iterations are the opening. Throws for a [`HostMassAdaptation`](@ref), which
 fits between runs (see [`refit!`](@ref)).
 """

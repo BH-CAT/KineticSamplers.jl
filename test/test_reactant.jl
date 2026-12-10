@@ -1,7 +1,7 @@
 using ADTypes: AutoEnzyme, AutoReactant
 using Enzyme: Enzyme
 using LinearAlgebra: eigmax
-using Reactant: Reactant, @code_hlo, @compile, ConcreteRNumber, ReactantRNG
+using Reactant: Reactant, @code_hlo, @compile, @trace, ConcreteRNumber, ReactantRNG
 
 Reactant.set_default_backend("cpu")
 
@@ -125,7 +125,7 @@ end
             (cname, alg, m0, rtol) in configs
         n = 30
         d = length(θ0)
-        params = WalnutsParameters(h, ones(d); min_micro_steps = m0)
+        params = WalnutsTuning(h, ones(d); min_micro_steps = m0)
         state = KineticSamplers.init(Xoshiro(0), ℓ, alg, θ0)
         draws_cpu = chunk_draws(d, n)
         expected_state, expected = KineticSamplers.run(draws_cpu, ℓ, alg, params, state, n)
@@ -166,7 +166,7 @@ end
             LowRankInverseMass(
                 exp.(0.2 .* randn(rng, d)), Matrix(qr(randn(rng, d, 2)).Q), [4.0, 0.3]
             )
-        params = KineticSamplers.IsokineticParameters(h / 2, 1.5, inv_mass)
+        params = KineticSamplers.IsokineticTuning(h / 2, 1.5, inv_mass)
         state = KineticSamplers.init(Xoshiro(10), ℓ, alg, θ0)
         draws() = ScriptedDraws(
             randn(Xoshiro(1), d, 2n * m), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 2n * m)
@@ -199,7 +199,7 @@ end
         state = KineticSamplers.init(Xoshiro(10), ℓ, alg, θ0)
         draws() = ScriptedDraws(randn(Xoshiro(1), d, 2n), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 1))
         sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
-        params(substeps) = KineticSamplers.IsokineticParameters(2h, 1.5, inv_mass, substeps)
+        params(substeps) = KineticSamplers.IsokineticTuning(2h, 1.5, inv_mass, substeps)
         program = @compile sample(Reactant.to_rarray(draws()), traced(params(3)), traced(state))
         # The substeps are traced: one program runs every count.
         for substeps in (3, 2)
@@ -259,7 +259,7 @@ end
         ℓ = EnzymeTarget(TestLogp(:stepped), 3)
         alg = WALNUTS(; record_failures = true)
         n = 30
-        params = WalnutsParameters(0.4, ones(3))
+        params = WalnutsTuning(0.4, ones(3))
         state = KineticSamplers.init(Xoshiro(0), ℓ, alg, zeros(3))
         _, expected = KineticSamplers.run(chunk_draws(3, n), ℓ, alg, params, state, n)
         sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
@@ -283,7 +283,7 @@ end
         rng = Xoshiro(8)
         vecs = Matrix(qr(randn(rng, d, 2)).Q)
         inv_mass = LowRankInverseMass(exp.(0.2 .* randn(rng, d)), vecs, [4.0, 0.3])
-        params = WalnutsParameters(h, inv_mass)
+        params = WalnutsTuning(h, inv_mass)
         alg = WALNUTS(; uturn, dynamics)
         state = KineticSamplers.init(Xoshiro(0), ℓ, alg, θ0)
         expected_state, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, alg, params, state, n)
@@ -588,7 +588,7 @@ end
         alg = WALNUTS()
         sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, 5)
         args = (
-            Reactant.to_rarray(chunk_draws(d, 5)), traced(WalnutsParameters(0.8, ones(d))),
+            Reactant.to_rarray(chunk_draws(d, 5)), traced(WalnutsTuning(0.8, ones(d))),
             traced(KineticSamplers.init(Xoshiro(0), ℓ, alg, fill(0.3, d))),
         )
         hlo = string(@code_hlo sample(args...))
@@ -601,8 +601,8 @@ end
         d, K = 10, 3
         ℓ = EnzymeTarget(TestLogp(:tagged), d)
         alg = KineticSamplers.MCLMC(; integrator, max_step_halvings = 3)
-        params = KineticSamplers.IsokineticParameters(0.4, 1.5, ones(d))
-        chains = KineticSamplers.init_chains(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
+        params = KineticSamplers.IsokineticTuning(0.4, 1.5, ones(d))
+        chains = KineticSamplers.init_state(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
         sample(rngs, params, chains) = KineticSamplers.run(rngs, ℓ, alg, params, chains, 5)
         hlo = string(@code_hlo sample(rngs, traced(params), traced(chains)))
@@ -617,8 +617,8 @@ end
         d, K = 10, 3
         ℓ = EnzymeTarget(TestLogp(:tagged), d)
         alg = KineticSamplers.MAMS(; refresh)
-        params = KineticSamplers.IsokineticParameters(0.4, 1.5, ones(d))
-        chains = KineticSamplers.init_chains(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
+        params = KineticSamplers.IsokineticTuning(0.4, 1.5, ones(d))
+        chains = KineticSamplers.init_state(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
         sample(rngs, params, chains) = KineticSamplers.run(rngs, ℓ, alg, params, chains, 5)
         hlo = string(@code_hlo sample(rngs, traced(params), traced(chains)))
@@ -634,7 +634,7 @@ end
         rng = ReactantRNG(Reactant.to_rarray(UInt64[7, 11]))
         sample(rng, params, state) = KineticSamplers.run(rng, ℓ, alg, params, state, 2000)
         args = (
-            rng, traced(WalnutsParameters(0.6, ones(d))),
+            rng, traced(WalnutsTuning(0.6, ones(d))),
             traced(KineticSamplers.init(Xoshiro(0), ℓ, alg, zeros(d))),
         )
         _, trace = (@compile sample(args...))(args...)
@@ -675,9 +675,9 @@ end
         inv_mass = mass === :low_rank ? LowRankInverseMass(
                 exp.(0.2 .* randn(rng, d)), Matrix(qr(randn(rng, d, 2)).Q), [4.0, 0.3]
             ) : ones(d)
-        params = alg isa WALNUTS ? WalnutsParameters(0.6, inv_mass) :
-            KineticSamplers.IsokineticParameters(0.4, 1.5, inv_mass)
-        chains = KineticSamplers.init_chains(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
+        params = alg isa WALNUTS ? WalnutsTuning(0.6, inv_mass) :
+            KineticSamplers.IsokineticTuning(0.4, 1.5, inv_mass)
+        chains = KineticSamplers.init_state(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
         bounds = KineticSamplers.draws_per_step(alg)
         langevin = alg isa KineticSamplers.MAMS && alg.refresh isa KineticSamplers.LangevinRefresh
         shared = alg isa KineticSamplers.MAMS && alg.shared_steps && !langevin
@@ -689,7 +689,7 @@ end
         )
         expected = if shared
             sources = [source(k) for k in 1:K]
-            states = [KineticSamplers.chain(chains, k) for k in 1:K]
+            states = [KineticSamplers.unstack_chain(chains, k) for k in 1:K]
             steps = map(1:n) do i
                 uniforms = KineticSamplers.shared_uniforms(sources[1], Float64, alg.thin)
                 map(1:K) do k
@@ -712,7 +712,7 @@ end
             map(1:K) do k
                 draws = source(k)
                 state, trace =
-                    KineticSamplers.run(draws, ℓ, alg, params, KineticSamplers.chain(chains, k), n)
+                    KineticSamplers.run(draws, ℓ, alg, params, KineticSamplers.unstack_chain(chains, k), n)
                 (; state, trace, draws.used)
             end
         end
@@ -725,7 +725,7 @@ end
         for k in 1:K
             @test Array(trace.positions)[:, :, k] ≈ expected[k].trace.positions rtol = 1.0e-9 atol = 1.0e-9
             @test Array(trace.logp)[:, k] ≈ expected[k].trace.logp rtol = 1.0e-9 atol = 1.0e-9
-            @test Array(new_chains.state.θ)[:, k] ≈ expected[k].state.θ rtol = 1.0e-9 atol = 1.0e-9
+            @test Array(new_chains.θ)[:, k] ≈ expected[k].state.θ rtol = 1.0e-9 atol = 1.0e-9
             @test Array(sources[k].used) == expected[k].used
             if alg isa KineticSamplers.MCLMC
                 @test Array(trace.step_halvings)[:, k] == expected[k].trace.step_halvings
@@ -747,12 +747,12 @@ end
             @test any(row -> !allequal(row), eachrow(halvings))
         end
 
-        start(rngs, Θ) = KineticSamplers.init_chains(rngs, ℓ, alg, Θ)
+        start(rngs, Θ) = KineticSamplers.init_state(rngs, ℓ, alg, Θ)
         Θ = randn(Xoshiro(1), d, K)
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
         compiled_chains = (@compile start(rngs, Reactant.to_rarray(Θ)))(rngs, Reactant.to_rarray(Θ))
-        @test Array(compiled_chains.state.θ) == Θ
-        @test Array(compiled_chains.state.logp) ≈ chains.state.logp rtol = 1.0e-12
+        @test Array(compiled_chains.θ) == Θ
+        @test Array(compiled_chains.logp) ≈ chains.logp rtol = 1.0e-12
         args = (rngs, traced(params), compiled_chains)
         _, trace = (@compile sample(args...))(args...)
         positions = Array(trace.positions)
@@ -771,17 +771,17 @@ end
         # A host generator seeds a ReactantRNG with two numbers drawn from it.
         seeded = [ReactantRNG(Reactant.to_rarray(rand(Xoshiro(k), UInt64, 2))) for k in 1:K]
         host_rngs = [Xoshiro(k) for k in 1:K]
-        @test Array(KineticSamplers.init_chains(host_rngs, target, alg, Θ).state.u) ==
-            Array(KineticSamplers.init_chains(seeded, target, alg, Θ).state.u)
+        @test Array(KineticSamplers.init_state(host_rngs, target, alg, Θ).u) ==
+            Array(KineticSamplers.init_state(seeded, target, alg, Θ).u)
         @test host_rngs == [(rng = Xoshiro(k); rand(rng, UInt64, 2); rng) for k in 1:K]
         # The target's programs are those compiled by hand.
-        start(rngs, Θ) = KineticSamplers.init_chains(rngs, ℓ, alg, Θ)
+        start(rngs, Θ) = KineticSamplers.init_state(rngs, ℓ, alg, Θ)
         sample(rngs, params, chains) = KineticSamplers.run(rngs, ℓ, alg, params, chains, n)
         by_hand, by_target = new_rngs(), new_rngs()
         chains = (@compile start(by_hand, Reactant.to_rarray(Θ)))(by_hand, Reactant.to_rarray(Θ))
-        target_chains = KineticSamplers.init_chains(by_target, target, alg, Θ)
-        @test Array(target_chains.state.u) == Array(chains.state.u)
-        params = KineticSamplers.IsokineticParameters(0.5, 2.0, exp.(0.1 .* randn(Xoshiro(2), d)))
+        target_chains = KineticSamplers.init_state(by_target, target, alg, Θ)
+        @test Array(target_chains.u) == Array(chains.u)
+        params = KineticSamplers.IsokineticTuning(0.5, 2.0, exp.(0.1 .* randn(Xoshiro(2), d)))
         _, trace = (@compile sample(by_hand, traced(params), chains))(
             by_hand, traced(params), chains
         )
@@ -793,18 +793,18 @@ end
         @test sort(collect(first.(keys(target.programs)))) == [:advance, :start]
         # Values of the same shapes reuse the programs.
         KineticSamplers.advance!(by_target, target_chains, target_trace, target, alg, params, n, recorder)
-        KineticSamplers.init_chains(by_target, target, alg, Θ .+ 1)
+        KineticSamplers.init_state(by_target, target, alg, Θ .+ 1)
         @test length(target.programs) == 2
         longer = KineticSamplers.init_trace(target, alg, params, target_chains, 2n, recorder)
         KineticSamplers.advance!(by_target, target_chains, longer, target, alg, params, 2n, recorder)
         @test length(target.programs) == 3
         # Chains or a trace on the host would be copied to the device and left unchanged.
-        host_chains = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
-        @test_throws "advance! writes into chains and a trace on the device" KineticSamplers.advance!(
+        host_chains = KineticSamplers.init_state([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
+        @test_throws "advance! writes into a state and a trace on the device" KineticSamplers.advance!(
             by_target, host_chains, target_trace, target, alg, params, n, recorder
         )
         host_trace = KineticSamplers.init_trace(ℓ, alg, params, host_chains, n, recorder)
-        @test_throws "advance! writes into chains and a trace on the device" KineticSamplers.advance!(
+        @test_throws "advance! writes into a state and a trace on the device" KineticSamplers.advance!(
             by_target, target_chains, host_trace, target, alg, params, n, recorder
         )
     end
@@ -818,19 +818,19 @@ end
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 5k])) for k in 1:K]
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
         mass = exp.(0.1 .* randn(Xoshiro(2), d))
-        params = KineticSamplers.IsokineticParameters(0.5, 2.0, mass)
+        params = KineticSamplers.IsokineticTuning(0.5, 2.0, mass)
         sampler = KineticSampler(alg; adaptation = params, n)
         state = KineticSamplers.initialize(seeds(), target, sampler, Θ)
         @test KineticSamplers.parameters(state).step_size isa ConcreteRNumber
         plain_chains, plain =
-            advanced(seeds(), target, alg, params, KineticSamplers.init_chains(seeds(), target, alg, Θ), n)
+            advanced(seeds(), target, alg, params, KineticSamplers.init_state(seeds(), target, alg, Θ), n)
         rngs = seeds()
         positions, first_state = KineticSamplers.step(rngs, target, sampler, state)
         @test first_state.chains === state.chains && first_state.trace === state.trace
         @test typeof(first_state) == typeof(state)
         @test positions === first_state.trace.positions
         @test Array(positions) ≈ Array(plain.positions)
-        @test Array(KineticSamplers.getparams(first_state)) ≈ Array(plain_chains.state.θ)
+        @test Array(KineticSamplers.getparams(first_state)) ≈ Array(plain_chains.θ)
         stats = KineticSamplers.getstats(first_state)
         @test (stats.phase, stats.block, stats.steps) == (:sampling, 1, n)
         @test stats.step_size == 0.5 && stats.trajectory_length == 2.0
@@ -839,7 +839,7 @@ end
         @test second_state.chains === state.chains && second_state.trace === first_state.trace
         programs = length(target.programs)
         overridden = KineticSamplers.setparameters!!(
-            target, second_state, KineticSamplers.IsokineticParameters(0.25, 1.0, mass)
+            target, second_state, KineticSamplers.IsokineticTuning(0.25, 1.0, mass)
         )
         _, overridden = KineticSamplers.step(rngs, target, sampler, overridden)
         @test length(target.programs) == programs
@@ -848,16 +848,16 @@ end
         # Positions set between steps go into the chains' memory and keep the velocities.
         Θ′ = randn(Xoshiro(3), d, K)
         chain_leaves = KineticSamplers.leaves(overridden.chains)
-        u = Array(overridden.chains.state.u)
+        u = Array(overridden.chains.u)
         programs = length(target.programs)
         moved = KineticSamplers.setparams!!(target, overridden, Θ′)
         @test all(map(===, KineticSamplers.leaves(moved.chains), chain_leaves))
         @test Array(KineticSamplers.getparams(moved)) == Θ′
-        @test Array(moved.chains.state.u) == u
+        @test Array(moved.chains.u) == u
         for k in 1:K
             logp, grad = KineticSamplers.logdensity_and_gradient(ℓ, Θ′[:, k])
-            @test Array(moved.chains.state.logp)[k] ≈ logp
-            @test Array(moved.chains.state.grad)[:, k] ≈ grad
+            @test Array(moved.chains.logp)[k] ≈ logp
+            @test Array(moved.chains.grad)[:, k] ≈ grad
         end
         @test length(target.programs) == programs + 1
         moved = KineticSamplers.setparams!!(target, moved, Θ′ .+ 1)
@@ -877,7 +877,7 @@ end
         Θ′ = Reactant.to_rarray(randn(Xoshiro(3), d, K))
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 5k])) for k in 1:K]
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
-        params = KineticSamplers.IsokineticParameters(0.5, 2.0, ones(d))
+        params = KineticSamplers.IsokineticTuning(0.5, 2.0, ones(d))
         sampler = KineticSampler(KineticSamplers.MCLMC(); adaptation = params, n)
         reference_rngs = seeds()
         reference = KineticSamplers.initialize(reference_rngs, target, sampler, Θ)
@@ -903,6 +903,52 @@ end
 
         @test_throws "runs only inside Reactant.@compile" KineticSamplers.step!(rngs, state, ℓ, sampler)
         @test_throws "needs a ReactantRNG per chain" @compile iteration!(Xoshiro.(1:K), state, Θ′)
+    end
+
+    @testset "compiled step! of a kernel matches the host: $name" for (name, alg) in [
+            ("MCLMC", KineticSamplers.MCLMC()), ("WALNUTS", WALNUTS(; max_depth = 4)),
+        ]
+        d, K, m = 4, 2, 5
+        ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
+        params = alg isa WALNUTS ? WalnutsTuning(0.6, ones(d)) :
+            KineticSamplers.IsokineticTuning(0.4, 1.5, ones(d))
+        kernel = KineticSamplers.KineticKernel(alg, params)
+        Θ = randn(Xoshiro(1), d, K)
+        bounds = KineticSamplers.draws_per_step(alg)
+        source(k) = ScriptedDraws(
+            randn(Xoshiro(20k), d, m * bounds[1]), rand(Xoshiro(30k), Bool, m * bounds[2] + 1),
+            rand(Xoshiro(40k), m * bounds[3] + 1)
+        )
+        function steps!(sources, state, kernel)
+            @trace track_numbers = false for _ in 1:m
+                KineticSamplers.step!(sources, state, ℓ, kernel)
+            end
+            return nothing
+        end
+        for (sources, start) in ((() -> [source(k) for k in 1:K], Θ), (() -> source(1), Θ[:, 1]))
+            rngs() = start isa AbstractMatrix ? Xoshiro.(1:K) : Xoshiro(1)
+            expected = KineticSamplers.init(rngs(), ℓ, kernel, start)
+            host_sources = sources()
+            for _ in 1:m
+                KineticSamplers.step!(host_sources, expected, ℓ, kernel)
+            end
+            state = traced(KineticSamplers.init(rngs(), ℓ, kernel, start))
+            device_sources = Reactant.to_rarray(sources())
+            args = (device_sources, state, KineticSamplers.KineticKernel(alg, traced(params)))
+            (@compile steps!(args...))(args...)
+            @test Array(state.θ) ≈ expected.θ rtol = 1.0e-9
+            @test Array(state.logp) ≈ expected.logp rtol = 1.0e-9
+            @test Array(state.grad) ≈ expected.grad rtol = 1.0e-9
+        end
+
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        state = KineticSamplers.init(Xoshiro.(1:K), target, kernel, Θ)
+        @test state.θ isa Reactant.ConcreteRArray && Array(state.θ) == Θ
+        single = KineticSamplers.init(Xoshiro(1), target, kernel, Θ[:, 1])
+        @test single.logp isa Reactant.ConcreteRArray{Float64, 0}
+        @test_throws "call step! inside Reactant.@compile" KineticSamplers.step!(
+            Xoshiro.(1:K), state, target, kernel
+        )
     end
 
     @testset "compiled curvature matches the dense Hessian: $name" for (name, quartic) in [
@@ -1020,7 +1066,7 @@ end
         @test count(==(:window), phases) > 0
         @test isfinite(params.trajectory_length) && params.trajectory_length > 0
         @test all(isfinite, only(history.windows).projections)
-        @test chains.state.θ isa Reactant.ConcreteRArray
+        @test chains.θ isa Reactant.ConcreteRArray
         @test !all(isone, params.inverse_mass.stds)
         # A block that records the positions runs the sampling block's program.
         advanced(rngs, target, alg, params, chains, n)
@@ -1028,14 +1074,14 @@ end
         # The window block records the rows and projections of the positions of a run, and runs
         # in the memory of its chains and trace.
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
-        start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)
+        start() = KineticSamplers.init_state([Xoshiro(k) for k in 1:K], target, alg, Θ)
         plain_chains, plain = advanced(seeds(), target, alg, params, start(), n)
         rows, recorder = [1, 2, 6], KineticSamplers.RecordWindow([1, 2, 6])
         block_chains = start()
-        θ_memory = block_chains.state.θ
+        θ_memory = block_chains.θ
         _, window = advanced(seeds(), target, alg, params, block_chains, n; recorder)
-        @test block_chains.state.θ === θ_memory
-        @test Array(block_chains.state.θ) ≈ Array(plain_chains.state.θ)
+        @test block_chains.θ === θ_memory
+        @test Array(block_chains.θ) ≈ Array(plain_chains.θ)
         positions = Array(plain.positions)
         @test Array(window.coordinates) ≈ positions[rows, :, :]
         (; stds, vecs) = params.inverse_mass
@@ -1049,7 +1095,7 @@ end
         host_warmup() = pooled_warmup([Xoshiro(k) for k in 1:K], target, adapt, alg, Θ)
         first_chains, first_params, first_history = host_warmup()
         second_chains, second_params, second_history = host_warmup()
-        @test Array(first_chains.state.θ) == Array(second_chains.state.θ)
+        @test Array(first_chains.θ) == Array(second_chains.θ)
         @test KineticSamplers.leaves(first_params) == KineticSamplers.leaves(second_params)
         @test isequal(first_history, second_history)
 
@@ -1160,7 +1206,7 @@ end
             _, state = KineticSamplers.step(rngs, target, sampler, state)
             @test Set(keys(target.programs)) == compiled
         end
-        fixed = KineticSampler(alg; adaptation = KineticSamplers.IsokineticParameters(0.4, 2.0, ones(d)), n)
+        fixed = KineticSampler(alg; adaptation = KineticSamplers.IsokineticTuning(0.4, 2.0, ones(d)), n)
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
         state = KineticSamplers.initialize([Xoshiro(k) for k in 1:K], target, fixed, randn(Xoshiro(1), d, K))
         @test sort(collect(first.(keys(target.programs)))) == [:advance, :start]
@@ -1226,7 +1272,7 @@ end
         in_window = findlast(p -> p.phase === :adaptation, positions) + 3
         expected_rngs = [Xoshiro(k) for k in 1:K]
         expected, saved = warm_saving(expected_rngs, (in_refit_window, in_window))
-        @test Array(KineticSamplers.getparams(expected)) == Array(chains.state.θ)
+        @test Array(KineticSamplers.getparams(expected)) == Array(chains.θ)
         @test isequal(KineticSamplers.warmup_history(expected), history)
         for block in (in_refit_window, in_window)
             resumed_rngs = [Xoshiro(0) for _ in 1:K]
@@ -1242,7 +1288,7 @@ end
         @test map(rng -> Array(rng.seed), resumed_rngs) == map(rng -> Array(rng.seed), device_rngs)
         # A compiled block records the centered moments of a run's positions.
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
-        start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)
+        start() = KineticSamplers.init_state([Xoshiro(k) for k in 1:K], target, alg, Θ)
         _, plain = advanced(seeds(), target, alg, params, start(), n)
         J = KineticSamplers.monitored_count(params.inverse_mass)
         center = collect(range(-1.0, 1.0; length = J))
@@ -1266,10 +1312,10 @@ end
         inverse_mass = LowRankInverseMass(
             fill(0.8, d), Matrix(qr(randn(Xoshiro(2), d, 2)).Q), [3.0, 0.5]
         )
-        params = KineticSamplers.IsokineticParameters(0.4, 2.0, inverse_mass)
+        params = KineticSamplers.IsokineticTuning(0.4, 2.0, inverse_mass)
         Θ = randn(Xoshiro(1), d, K) .* scales
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
-        start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)
+        start() = KineticSamplers.init_state([Xoshiro(k) for k in 1:K], target, alg, Θ)
         # A block's moments are those of its positions.
         _, plain = advanced(seeds(), target, alg, params, start(), n)
         _, moments = advanced(

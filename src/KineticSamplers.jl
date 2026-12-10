@@ -21,15 +21,15 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public DiagonalMassAdaptation, LowRankMassAdaptation, HistoryMassAdaptation,
     HostMassAdaptation, HostMassStore, StiffDirections
 @compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton
-@compat public WalnutsParameters, IsokineticParameters, LowRankInverseMass
-@compat public WalnutsState, IsokineticState, Chains
-@compat public init, init_chains, init_trace, advance!, run, kernel_step, parameters, chain, warmup, refit!, replay_failure
+@compat public WalnutsTuning, IsokineticTuning, LowRankInverseMass, KineticKernel
+@compat public WalnutsState, IsokineticState
+@compat public init, init_trace, advance!, run, parameters, warmup, refit!, replay_failure
 @compat public check_energy, energy_statistics, BiasCheck, measure_bias, tune_step_size, RecordMoments,
     RecordPositions, NoPositions
-@compat public metropolis_adjusted, stepping_style, OnePieceStep, LoopedStep, carried_step,
-    start_step, may_advance, advancing, advance_step, finish_step, initial_carry, info_vectors,
+@compat public metropolis_adjusted, stepping_style, OnePieceStep, LoopedStep,
+    start_step, may_advance, advancing, advance_step, finish_step, info_vectors,
     draws_per_step, draw_momentum, draw_direction, draw_uniform
-@compat public KineticSampler, KineticState, step, step!, step_warmup, warmup_done, getparams,
+@compat public KineticSampler, KineticState, step, step!, step_single!, step_warmup, warmup_done, getparams,
     getstats, setparams!!, setparameters!!, warmup_history, initialize, to_host, to_backend
 @compat public saved_generator, restore_generator!, restored_generator, SavedDeviceRNG
 @compat public Target, backend_rngs, batch_chains, has_hessian_vector_product,

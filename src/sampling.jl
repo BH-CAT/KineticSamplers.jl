@@ -1,93 +1,123 @@
 """
+    KineticSamplers.step!(rng, state, ℓ, kernel::KineticKernel)
+    KineticSamplers.step!(rngs::AbstractVector, state, ℓ, kernel::KineticKernel)
+
+One transition of `kernel` from `state` for the log density `ℓ`, written into the memory of
+`state`. Returns the transition's `info`, whose fields are listed in the docstring of each
+algorithm. With one generator `rng`, `state` is one chain, as [`KineticSamplers.init`](@ref)
+returns it (its log density a 0-dimensional array); with a vector `rngs`, one generator per
+chain, it is `K` chains whose arrays have a trailing chain dimension, and each field of `info`
+holds the chains' values. A generator is an `AbstractRNG` or a `Reactant.ReactantRNG`.
+
+Under Reactant, call it inside a function compiled with `Reactant.@compile` with `ℓ` the log
+density itself, the chains stepping together in one batched program.
+
+Both forms step each chain with [`KineticSamplers.step_single!`](@ref), which is what an
+algorithm defines. An algorithm that steps all chains in one batched step of its own may also
+define the method for `rngs::AbstractVector` and its kernel type.
+"""
+function step!(rng, state, ℓ, kernel::KineticKernel)
+    ndims(state.θ) == 1 || throw(one_generator_for_chains(rng))
+    return step_single!(rng, state, step_density(ℓ), kernel)
+end
+
+function step!(rngs::AbstractVector, state, ℓ, kernel::KineticKernel)
+    check_generators(rngs, state)
+    return step_chains!(rngs, state, step_density(ℓ), kernel)
+end
+
+"""
+    KineticSamplers.step_single!(rng, state, ℓ, kernel::KineticKernel)
+
+One transition of `kernel` from the one chain `state` for the log density `ℓ`, written into the
+memory of `state`; returns the transition's `info`. `state` is as
+[`KineticSamplers.init`](@ref) returns it for one chain, its log density a 0-dimensional array,
+and `rng` is the source of its random values. [`KineticSamplers.step!`](@ref) calls it for one
+chain and for each of `K` chains, which on the host it steps one after another and under
+Reactant batches into one program.
+
+An algorithm with [`stepping_style`](@ref) `OnePieceStep()` (the default) defines the method
+
+    KineticSamplers.step_single!(rng, state, ℓ, kernel::KineticKernel{<:MyAlg})
+
+and one with `LoopedStep()` defines instead the five functions of the loop
+
+    m = start_step(rng, ℓ, alg, tuning, state)
+    while advancing(alg, m)
+        m = advance_step(rng, ℓ, alg, tuning, m)
+    end
+    state′, info = finish_step(rng, alg, tuning, state, m)
+
+that the generic method of `step_single!` runs, where `m` holds the step in progress, `state`
+has its log density as a number, and the loop is left out when `may_advance(alg)` is false.
+Each `advance_step` takes at most one integrator step, and `start_step`, `advance_step` and
+`finish_step` have no loops or branches on traced values: the Reactant extension batches each
+of them over chains and runs one loop for all chains, until none is advancing, so every pass
+shares one batched gradient among the chains. A draw that only some calls take uses the masked
+forms such as `draw_uniform(source, T, take)`.
+"""
+step_single!(rng, state, ℓ, kernel::KineticKernel) = step_in_place!(rng, state, ℓ, kernel)
+
+# Steps the one chain `state` with the out-of-place `kernel_step` and writes the result into it.
+function step_in_place!(rng, state, ℓ, kernel)
+    next, info = kernel_step(rng, ℓ, kernel.alg, kernel.tuning, scalar_leaves(state))
+    assign_leaves!(state, next)
+    return info
+end
+
+check_generators(rngs, state) = length(rngs) == size(state.θ, 2) ||
+    throw(DimensionMismatch("$(length(rngs)) generators for $(size(state.θ, 2)) chains"))
+
+one_generator_for_chains(rng) = ArgumentError(
+    "chains with a trailing chain dimension need a vector of generators, one per chain, got a $(typeof(rng))"
+)
+
+# `x` with its 0-dimensional array leaves as numbers.
+scalar_leaves(x) = rebuild_from(x, map(scalar_leaf, leaves(x)))
+scalar_leaf(x::AbstractArray{<:Any, 0}) = @allowscalar x[]
+scalar_leaf(x) = x
+
+# `x` with the values of `y`, leaf by leaf, written into its memory.
+assign_leaves!(x, y) = foreach(assign_leaf!, leaves(x), leaves(y))
+assign_leaf!(x::AbstractArray{<:Any, 0}, y::Number) = @allowscalar x[] = y
+assign_leaf!(x::AbstractArray, y) = copyto!(x, y)
+
+"""
     KineticSamplers.run(rng, ℓ, alg::AbstractKineticAlgorithm, params, state, n)
 
-`n` calls of [`KineticSamplers.kernel_step`](@ref) in one loop, which is one compiled program under
-Reactant.
+`n` transitions of `alg` from the one chain `state` (its log density a number) in one loop,
+which is one compiled program under Reactant.
 
 Returns `(state′, trace)`: `trace.positions` has one column per step, `trace.logp` holds the
 log density at each of those positions, and the other fields of `trace` are vectors of the
-`info` fields of [`KineticSamplers.kernel_step`](@ref).
+`info` fields of [`KineticSamplers.step!`](@ref).
 """
 function run(rng, ℓ, alg::AbstractKineticAlgorithm, params, state, n::Integer)
+    ndims(state.θ) == 1 || throw(one_generator_for_chains(rng))
     trace = sampler_trace(alg, state.θ, n)
-    function advance(carried)
-        next, info, carry = carried_step(rng, ℓ, alg, params, carried.state, carried.carry)
-        return Carried(next, carry), info
-    end
-    start = Carried(copy(state), initial_carry(alg, params, state))
-    carried, _ = record_steps!(trace, advance, start, traced(0), n)
-    return carried.state, trace
+    stepped(s) = kernel_step(rng, ℓ, alg, params, s)
+    state, _ = record_steps!(trace, stepped, copy(state), traced(0), n)
+    return state, trace
 end
 
-"""
-A sampler state with what a run with fixed parameters passes from one step to the next
-besides it: for MCLMC, the whitened gradient, which saves one product with the inverse mass
-per step; nothing for the other samplers.
-"""
-struct Carried{S, C}
-    state::S
-    carry::C
-end
+# One transition of `alg` from the one chain `state`, whose log density is a number, as
+# `(state′, info)`.
+kernel_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, state) =
+    kernel_step(stepping_style(alg), rng, ℓ, alg, params, state)
 
 """
-    KineticSamplers.kernel_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, state)
+    KineticSamplers.start_step(rng, ℓ, alg, tuning, state)
 
-One step of `alg` from `state` for the log density `ℓ` (a LogDensityProblems object with
-gradients). `rng` is an `AbstractRNG` or a `Reactant.ReactantRNG`.
-
-Returns `(state′, info)`. The fields of `info` are listed in the docstring of each sampler.
-"""
-function kernel_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, state)
-    next, info, _ = carried_step(rng, ℓ, alg, params, state, initial_carry(alg, params, state))
-    return next, info
-end
-
-"""
-    KineticSamplers.initial_carry(alg, params, state)
-
-What a step of `alg` from `state` receives besides it, which [`carried_step`](@ref) returns
-updated for the next step: `()` by default; for [`MCLMC`](@ref), the whitened gradient.
-"""
-initial_carry(alg, params, state) = ()
-
-"""
-    KineticSamplers.carried_step(rng, ℓ, alg, params, state, carry)
-
-One step of `alg` from `state` and its carry (see `Carried`), returning
-`(state′, info, carry′)`. [`KineticSamplers.kernel_step`](@ref), [`KineticSamplers.run`](@ref) and
-[`Chains`](@ref) step every sampler through this function. A sampler whose
-[`stepping_style`](@ref) is `OnePieceStep()` defines a method for it. One whose style is
-`LoopedStep()` defines instead the five functions of the loop
-
-    m = start_step(rng, ℓ, alg, params, state, carry)
-    while advancing(alg, m)
-        m = advance_step(rng, ℓ, alg, params, m)
-    end
-    finish_step(rng, alg, params, state, carry, m)
-
-where `m` holds the step in progress and the loop is left out when `may_advance(alg)` is
-false. Each `advance_step` takes at most one integrator step, and `start_step`,
-`advance_step` and `finish_step` have no loops or branches on traced values: the Reactant
-extension batches each of them over chains and runs one loop for all chains, until none is
-advancing, so every pass shares one batched gradient among the chains. A draw that only some
-calls take uses the masked forms such as `draw_uniform(source, T, take)`.
-"""
-carried_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, state, carry) =
-    carried_step(stepping_style(alg), rng, ℓ, alg, params, state, carry)
-
-"""
-    KineticSamplers.start_step(rng, ℓ, alg, params, state, carry)
-
-For a `LoopedStep` sampler, the step in progress at the start of a step from `state` and its
-carry (see [`carried_step`](@ref)): a struct, tuple or named tuple of arrays and numbers.
+For a `LoopedStep` algorithm, the step in progress at the start of a step from `state` (see
+[`KineticSamplers.step!`](@ref)): a struct, tuple or named tuple of arrays and numbers.
 """
 function start_step end
 
 """
     KineticSamplers.may_advance(alg)
 
-Whether a step of the `LoopedStep` sampler `alg` can take [`advance_step`](@ref)s; when false,
-[`carried_step`](@ref) leaves out the loop.
+Whether a step of the `LoopedStep` algorithm `alg` can take [`advance_step`](@ref)s; when
+false, [`KineticSamplers.step!`](@ref) leaves out the loop.
 """
 function may_advance end
 
@@ -100,22 +130,21 @@ Reactant.
 function advancing end
 
 """
-    KineticSamplers.advance_step(rng, ℓ, alg, params, m)
+    KineticSamplers.advance_step(rng, ℓ, alg, tuning, m)
 
 The step in progress `m` of `alg` after at most one more integrator step.
 """
 function advance_step end
 
 """
-    KineticSamplers.finish_step(rng, alg, params, state, carry, m)
+    KineticSamplers.finish_step(rng, alg, tuning, state, m)
 
-`(state′, info, carry′)` from the step in progress `m` of the step of `alg` from `state` and
-`carry`.
+`(state′, info)` from the step in progress `m` of the step of `alg` from `state`.
 """
 function finish_step end
 
-function carried_step(::LoopedStep, rng, ℓ, alg, params, state, carry)
-    m = start_step(rng, ℓ, alg, params, state, carry)
+function kernel_step(::LoopedStep, rng, ℓ, alg, params, state)
+    m = start_step(rng, ℓ, alg, params, state)
     if may_advance(alg)
         # A traced loop writes its final values into the objects it starts from.
         m = within_compile() ? rebuild_from(m, map(copy, leaves(m))) : m
@@ -123,7 +152,7 @@ function carried_step(::LoopedStep, rng, ℓ, alg, params, state, carry)
             m = advance_step(rng, ℓ, alg, params, m)
         end
     end
-    return finish_step(rng, alg, params, state, carry, m)
+    return finish_step(rng, alg, params, state, m)
 end
 
 # `a` where `condition` holds and `b` elsewhere, leaf by leaf.
@@ -180,8 +209,8 @@ function record_steps!(trace, advance, state, i, stop)
     return state, i
 end
 
+# The chain's state in a state that holds it, such as an adaptation state.
 chain_state(state) = state
-chain_state(carried::Carried) = chain_state(carried.state)
 
 function record!(trace, i, state, info)
     trace.positions[:, i] = state.θ

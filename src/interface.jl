@@ -3,8 +3,8 @@
 
 The configuration of `K` chains of the algorithm `alg` that [`KineticSamplers.initialize`](@ref)
 starts and [`KineticSamplers.step`](@ref) advances one block of `n` integrator steps at a time. `adaptation` is either the algorithm's
-fixed parameters, [`WalnutsParameters`](@ref) for [`WALNUTS`](@ref) or
-[`IsokineticParameters`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref), or a
+fixed parameters, [`WalnutsTuning`](@ref) for [`WALNUTS`](@ref) or
+[`IsokineticTuning`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref), or a
 [`PooledAdaptation`](@ref) that [`KineticSamplers.step_warmup`](@ref) runs one block at a time
 with the algorithm `warmup_alg`, of the type of `alg` (for example [`MCLMC`](@ref) without step
 halvings). With fixed parameters there is no warmup: [`KineticSamplers.warmup_done`](@ref) is always true,
@@ -48,9 +48,9 @@ function sampler_block_length(adapt::PooledAdaptation, alg, warmup_alg, n)
     return m
 end
 
-sampler_block_length(params::WalnutsParameters, alg::WALNUTS, warmup_alg, n) =
+sampler_block_length(params::WalnutsTuning, alg::WALNUTS, warmup_alg, n) =
     fixed_block_length(alg, warmup_alg, n)
-sampler_block_length(params::IsokineticParameters, alg::AbstractIsokinetic, warmup_alg, n) =
+sampler_block_length(params::IsokineticTuning, alg::AbstractIsokinetic, warmup_alg, n) =
     fixed_block_length(alg, warmup_alg, n)
 
 function fixed_block_length(alg, warmup_alg, n)
@@ -58,7 +58,7 @@ function fixed_block_length(alg, warmup_alg, n)
     return n
 end
 
-const FixedSampler = KineticSampler{<:Any, <:Union{WalnutsParameters, IsokineticParameters}}
+const FixedSampler = KineticSampler{<:Any, <:Union{WalnutsTuning, IsokineticTuning}}
 const PooledSampler = KineticSampler{<:Any, <:PooledAdaptation}
 
 """
@@ -78,7 +78,7 @@ with [`KineticSamplers.getparams`](@ref), [`KineticSamplers.getstats`](@ref) and
 [`KineticSamplers.parameters`](@ref); a step or [`KineticSamplers.setparameters!!`](@ref) may
 reuse its memory, after which only the state returned may be used.
 """
-struct KineticState{A <: AbstractKineticAlgorithm, C <: Chains, T, P, W}
+struct KineticState{A <: AbstractKineticAlgorithm, C, T, P, W}
     alg::A
     chains::C
     trace::T
@@ -133,7 +133,7 @@ products the warmup computes), so that no step waits on a first compile. The pro
 """
 function initialize(rngs, ℓ, sampler::FixedSampler, Θ)
     target = as_target(ℓ)
-    chains = init_chains(rngs, target, sampler.alg, Θ)
+    chains = init_state(rngs, target, sampler.alg, Θ)
     params = to_backend(target.backend, sampler.adaptation)
     trace = init_trace(target, sampler.alg, params, chains, sampler.n, sampler.recorder)
     state = KineticState(sampler.alg, chains, trace, params, :sampling, 0, 0, nothing)
@@ -146,13 +146,13 @@ function initialize(rngs, ℓ, sampler::PooledSampler, Θ)
     (; adaptation, n) = sampler
     alg = sampler.warmup_alg
     pstate = init(adaptation, alg, Θ)
-    chains = init_chains(rngs, target, alg, Θ)
+    chains = init_state(rngs, target, alg, Θ)
     mass = to_backend(target.backend, pstate.inverse_mass)
     params = to_backend(target.backend, current_parameters(adaptation, pstate, mass))
     backend = target.backend
     warmup = PooledWarmup(
         adaptation, pstate, mass, init_trace(target, alg, params, chains, n, NoPositions()), nothing,
-        host_matrix(chains.state.θ), host_matrix(chains.state.θ), host_matrix(chains.state.grad),
+        host_matrix(chains.θ), host_matrix(chains.θ), host_matrix(chains.grad),
         Any[], :adaptation, nothing, nothing, Any[], 0, false
     )
     trace = init_trace(target, sampler.alg, params, chains, n, sampler.recorder)
@@ -301,7 +301,7 @@ function step_warmup(rngs, ℓ, sampler::PooledSampler, state::KineticState)
     backend = target.backend
     rngs = backend_rngs(backend, rngs)
     chains = state.chains
-    d = size(chains.state.θ, 1)
+    d = size(chains.θ, 1)
     if !isnothing(warmup.window)
         isnothing(warmup.rows) && (
             warmup.rows = window_rows(adaptation, alg, target, warmup.pstate.inverse_mass, chains, n)
@@ -327,12 +327,12 @@ function adaptation_block!(warmup::PooledWarmup, rngs, target, sampler, params, 
     (; adaptation, n) = sampler
     alg = sampler.warmup_alg
     pstate = warmup.pstate
-    copyto!(warmup.from, chains.state.θ)
+    copyto!(warmup.from, chains.θ)
     advance!(rngs, chains, warmup.trace, target, alg, params, n, NoPositions())
     restart = observe_block!(
         pstate, adaptation, warmup.from, chains, warmup.trace;
         stiff = stiff_with_products(adaptation.mass.stiff, target), target,
-        positions = copyto!(warmup.ends, chains.state.θ), warmup.grads
+        positions = copyto!(warmup.ends, chains.θ), warmup.grads
     )
     isnothing(restart) || restart_chains!(rngs, target, alg, chains, restart)
     if last(pstate.history.refit)
@@ -492,7 +492,7 @@ warmup_done(::PooledSampler, state::KineticState) = state.phase === :sampling ||
 
 The chains' positions, `d × K`. They may share memory with `state` until the next step.
 """
-getparams(state::KineticState) = state.chains.state.θ
+getparams(state::KineticState) = getparams(state.chains)
 
 """
     KineticSamplers.setparams!!(target, state::KineticState, Θ)
@@ -507,12 +507,7 @@ new values. With `ℓ` the log density itself rather than a Reactant target, it 
 function the caller compiles, like [`KineticSamplers.step!`](@ref).
 """
 function setparams!!(ℓ, state::KineticState, Θ)
-    target = as_target(ℓ)
-    size(Θ) == size(getparams(state)) ||
-        throw(DimensionMismatch("positions of size $(size(Θ)) for chains of size $(size(getparams(state)))"))
-    # Under Reactant the chains' memory is donated, so it cannot also be read as `Θ`.
-    Θ === getparams(state) && return state
-    reposition_chains!(target, state.chains, Θ)
+    setparams!!(ℓ, state.chains, Θ)
     return state
 end
 
@@ -536,15 +531,15 @@ function getstats(state::KineticState)
     statistic = block_statistic(adjustment(alg), alg, trace, size(getparams(state), 1), step_size)
     return (;
         state.phase, state.block, state.steps, step_size, trajectory_length, statistic...,
-        logp = state.chains.state.logp,
+        logp = state.chains.logp,
     )
 end
 
 last_trace(state::KineticState) = state.phase === :sampling ? state.trace :
     state.phase === :window ? state.warmup.window_trace : state.warmup.trace
 
-host_trajectory_length(::WalnutsParameters) = nothing
-host_trajectory_length(params::IsokineticParameters) = host_leaf(params.trajectory_length)
+host_trajectory_length(::WalnutsTuning) = nothing
+host_trajectory_length(params::IsokineticTuning) = host_leaf(params.trajectory_length)
 
 block_statistic(::Adjusted, ::WALNUTS, trace, d, h) =
     (; acceptance = block_mean(x -> x, trace, :accept_stat, h))
@@ -607,7 +602,7 @@ end
 They must have the type of [`KineticSamplers.parameters`](@ref)`(state)` once moved, which
 keeps the compiled programs of the earlier blocks in use under Reactant (where numbers are
 device numbers): for example, override the step size with
-`IsokineticParameters(h, L, inverse_mass)` and the same number types. In the warmup of a
+`IsokineticTuning(h, L, inverse_mass)` and the same number types. In the warmup of a
 [`PooledAdaptation`](@ref) they hold for the next block only, after which the adaptation sets
 the parameters again. Only the state returned may be used afterward.
 """

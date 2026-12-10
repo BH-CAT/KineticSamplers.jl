@@ -39,7 +39,7 @@ end
 with gradients. A sampling step returns the positions of one block of `n = sampler.n` steps.
 
 `num_warmup` and the other lengths of the schedule count steps, not gradients: calls of
-[`KineticSamplers.kernel_step`](@ref), or whole transitions for MAMS. The history records both
+[`KineticSamplers.step!`](@ref), or whole transitions for MAMS. The history records both
 the steps and the gradients per chain after each block.
 
 To run the chains with Reactant, pass a [`KineticSamplers.Target`](@ref) with the
