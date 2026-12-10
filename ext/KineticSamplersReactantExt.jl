@@ -70,23 +70,47 @@ end
 function KineticSamplers.step_chains!(
         rngs::AbstractVector{<:ReactantRNG{<:TracedRArray}}, state, ℓ, kernel
     )
-    (; alg, tuning) = kernel
-    d = size(state.θ, 1)
-    num_normals, num_directions, num_uniforms = KineticSamplers.draws_per_step(alg)
     T = Reactant.unwrapped_eltype(state.θ)
-    steps = shared_steps(rngs, alg, T)
-    normals = [randn(rng, T, d, num_normals) for rng in rngs]
-    directions = [rand(rng, UInt32, max(num_directions, 1)) .>= 0x80000000 for rng in rngs]
-    uniforms = [rand(rng, T, max(num_uniforms, 1)) for rng in rngs]
-    used = fill!(similar(state.θ, Int, (3, length(rngs))), 0)
-    draws = (;
-        normals = stack_traced(normals), directions = stack_traced(directions),
-        uniforms = stack_traced(uniforms), used, steps...,
-    )
-    noise = langevin_noise(rngs, alg, T, d)
-    next, info, _ = step_scripted(draws, ℓ, alg, tuning, state; noise)
-    KineticSamplers.assign_leaves!(state, next)
+    d = size(state.θ, 1)
+    steps = shared_steps(rngs, kernel.alg, T)
+    sources = [drawn_ahead(rng, kernel.alg, T, d) for rng in rngs]
+    noise = langevin_noise(rngs, kernel.alg, T, d)
+    info, _ = step_drawn!(sources, steps, state, ℓ, kernel; noise)
     return info
+end
+
+function KineticSamplers.step_chains!(
+        sources::AbstractVector{<:KineticSamplers.ScriptedDraws{<:TracedRArray}}, state, ℓ,
+        kernel
+    )
+    steps = shared_steps(sources, kernel.alg, Reactant.unwrapped_eltype(state.θ))
+    info, used = step_drawn!(sources, steps, state, ℓ, kernel)
+    foreach((source, k) -> copyto!(source.used, used[:, k]), sources, axes(used, 2))
+    return info
+end
+
+# The most random values one step of `alg` takes (see `KineticSamplers.draws_per_step`),
+# drawn from `rng`.
+function drawn_ahead(rng, alg, T, d)
+    num_normals, num_directions, num_uniforms = KineticSamplers.draws_per_step(alg)
+    normals = randn(rng, T, d, num_normals)
+    directions = rand(rng, UInt32, max(num_directions, 1)) .>= 0x80000000
+    uniforms = rand(rng, T, max(num_uniforms, 1))
+    used = fill!(similar(normals, Int, 3), 0)
+    return KineticSamplers.ScriptedDraws(normals, directions, uniforms, used)
+end
+
+# One step of the chains of `state`, chain `k` drawing from `sources[k]`, written into
+# `state`; returns the info and the draws each chain used.
+function step_drawn!(sources, steps, state, ℓ, kernel; noise = nothing)
+    stacked(name) = stack_traced([getfield(source, name) for source in sources])
+    draws = (;
+        normals = stacked(:normals), directions = stacked(:directions),
+        uniforms = stacked(:uniforms), used = stacked(:used), steps...,
+    )
+    next, info, used = step_scripted(draws, ℓ, kernel.alg, kernel.tuning, state; noise)
+    KineticSamplers.assign_leaves!(state, next)
+    return info, used
 end
 
 # For Langevin MAMS, a function giving each chain's noise for one pass of the batched loop,
@@ -95,26 +119,6 @@ langevin_noise(rngs, alg, T, d) = nothing
 langevin_noise(rngs, alg::KineticSamplers.MAMS, T, d) =
     KineticSamplers.draws_step_noise(alg.refresh) ?
     () -> stack_traced([randn(rng, T, d) for rng in rngs]) : nothing
-
-function KineticSamplers.step_chains!(
-        sources::AbstractVector{<:KineticSamplers.ScriptedDraws{<:TracedRArray}}, state, ℓ,
-        kernel
-    )
-    (; alg, tuning) = kernel
-    steps = shared_steps(sources, alg, Reactant.unwrapped_eltype(state.θ))
-    draws = NamedTuple{DRAW_FIELDS}(
-        map(name -> stack_traced([getfield(source, name) for source in sources]), DRAW_FIELDS)
-    )
-    draws = merge(draws, steps)
-    next, info, used = step_scripted(draws, ℓ, alg, tuning, state)
-    KineticSamplers.assign_leaves!(state, next)
-    for (k, source) in enumerate(sources)
-        copyto!(source.used, used[:, k])
-    end
-    return info
-end
-
-const DRAW_FIELDS = (:normals, :directions, :uniforms, :used)
 
 # The shared numbers of steps of a step's transitions (see `KineticSamplers.step_sources`), as a
 # field `steps` holding them for each chain, drawn from the first chain's source; empty without
