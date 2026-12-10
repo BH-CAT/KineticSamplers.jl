@@ -23,7 +23,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton
 @compat public WalnutsParameters, IsokineticParameters, LowRankInverseMass
 @compat public WalnutsState, IsokineticState, Chains
-@compat public init, init_chains, run, kernel_step, parameters, chain, warmup, refit!, replay_failure
+@compat public init, init_chains, init_trace, advance!, run, kernel_step, parameters, chain, warmup, refit!, replay_failure
 @compat public check_energy, energy_statistics, BiasCheck, measure_bias, tune_step_size, RecordMoments,
     RecordPositions, NoPositions
 @compat public metropolis_adjusted, stepping_style, OnePieceStep, LoopedStep, carried_step,

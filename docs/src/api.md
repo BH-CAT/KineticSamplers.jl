@@ -60,6 +60,8 @@ NoPositions
 ```@docs
 init
 init_chains
+init_trace
+advance!
 run
 kernel_step
 parameters

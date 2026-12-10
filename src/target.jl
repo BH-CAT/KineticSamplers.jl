@@ -11,22 +11,22 @@ with gradients (`capabilities`, `dimension` and `logdensity_and_gradient`) and, 
 
 The stepping functions of a [`KineticSampler`](@ref) ([`KineticSamplers.initialize`](@ref),
 [`KineticSamplers.step`](@ref), [`KineticSamplers.step_warmup`](@ref)),
-[`KineticSamplers.init_chains`](@ref), [`KineticSamplers.setparams!!`](@ref) and the
-[`KineticSamplers.run`](@ref) of [`Chains`](@ref) take a target in place of `ℓ`; given `ℓ`
-itself, they run it as `Target(ℓ)`. With Reactant they run outside `Reactant.@compile` and
-compile each program the first time they need it and keep it in the target, keyed on the
-algorithm, the block length and the types and shapes of the arrays, so later calls with values
-of the same shapes reuse it. Host arrays and numbers passed to them (starting positions,
-parameters, chains) move to the device on each call; those already on the device are used as
-they are, so parameters moved once with `Reactant.to_rarray(params; track_numbers = Number)`
-before repeated runs are not copied again. Each run returns a new chain state and trace on the
-device, whose memory Reactant frees when Julia's garbage collector finalizes them. A generator
-is either a `Reactant.ReactantRNG` whose seed is on the device, which advances there, or a host
+[`KineticSamplers.init_chains`](@ref), [`KineticSamplers.setparams!!`](@ref),
+[`KineticSamplers.advance!`](@ref) and [`KineticSamplers.init_trace`](@ref) take a target in
+place of `ℓ`; given `ℓ` itself, they run it as `Target(ℓ)`. With Reactant they run outside
+`Reactant.@compile` and compile each program the first time they need it and keep it in the
+target, keyed on the algorithm, the block length and the types and shapes of the arrays, so
+later calls with values of the same shapes reuse it. Host arrays and numbers passed to them
+(starting positions, parameters) move to the device on each call; those already on the device
+are used as they are, so parameters moved once with
+`Reactant.to_rarray(params; track_numbers = Number)` before repeated runs are not copied again.
+Chains and traces stay on the device, and the programs write into their memory. A generator is
+either a `Reactant.ReactantRNG` whose seed is on the device, which advances there, or a host
 `Random.AbstractRNG`, from which each call draws two `UInt64`s to seed a `ReactantRNG` for its
-chain (see [`KineticSamplers.backend_rngs`](@ref)).
-Equal host generators thus give equal draws. Inside a function the caller compiles,
-[`KineticSamplers.step!`](@ref) and [`KineticSamplers.setparams!!`](@ref) take `ℓ` itself and
-trace with the rest of the function.
+chain (see [`KineticSamplers.backend_rngs`](@ref)). Equal host generators thus give equal
+draws. Inside a function the caller compiles, [`KineticSamplers.step!`](@ref),
+[`KineticSamplers.setparams!!`](@ref) and [`KineticSamplers.advance!`](@ref) take `ℓ` itself
+and trace with the rest of the function.
 """
 struct Target{L, B}
     ℓ::L
@@ -96,9 +96,9 @@ as_target(ℓ) = Target(ℓ)
 
 log_density_state(target::Target, θ) = throw(
     ArgumentError(
-        "only the stepping functions of a KineticSampler, KineticSamplers.init_chains " *
-            "and the KineticSamplers.run of Chains take a KineticSamplers.Target; pass the " *
-            "log density `target.ℓ` here"
+        "only the stepping functions of a KineticSampler, KineticSamplers.init_chains, " *
+            "KineticSamplers.advance! and KineticSamplers.init_trace take a " *
+            "KineticSamplers.Target; pass the log density `target.ℓ` here"
     )
 )
 
@@ -142,7 +142,7 @@ function logdensity_and_hessian_vector_product(ℓ, x, v)
 end
 
 """
-    KineticSamplers.negative_hessian_products(backend, target::KineticSamplers.Target)
+    KineticSamplers.negative_hessian_products(target::KineticSamplers.Target)
 
 The function `(θ, V) ->` the Hessian of the negative log density of `target` at `θ` times each
 column of the matrix `V`, with `θ`, `V` and the result on the host. On the host it takes
@@ -153,7 +153,7 @@ the products of the log density if it has them (see
 differentiation with Enzyme of its gradient, in the mode of
 `KineticSamplers.forward_mode`.
 """
-function negative_hessian_products(::Nothing, target)
+function negative_hessian_products(target::Target{<:Any, Nothing})
     ℓ = target.ℓ
     has_hessian_vector_product(ℓ) || throw(
         ArgumentError(
@@ -172,50 +172,44 @@ end
 [`Chains`](@ref) started at the columns of `Θ` for the log density of `target`, on its backend
 (see [`KineticSamplers.Target`](@ref)).
 """
-init_chains(rngs, target::Target, alg, Θ) = start_chains(target.backend, rngs, target, alg, Θ)
+init_chains(rngs, target::Target{<:Any, Nothing}, alg, Θ) = init_chains(rngs, target.ℓ, alg, Θ)
 
-start_chains(::Nothing, rngs, target, alg, Θ) = init_chains(rngs, target.ℓ, alg, Θ)
-
-reposition_chains!(target::Target, chains::Chains, Θ) =
-    reposition_backend_chains!(target.backend, target, chains, Θ)
-
-reposition_backend_chains!(::Nothing, target, chains, Θ) =
+reposition_chains!(target::Target{<:Any, Nothing}, chains::Chains, Θ) =
     reposition_chains!(target.ℓ, chains, Θ)
 
-restart_chains!(rngs, target::Target, alg, chains::Chains, Θ) =
-    restart_backend_chains!(target.backend, rngs, target, alg, chains, Θ)
-
-restart_backend_chains!(::Nothing, rngs, target, alg, chains, Θ) =
+restart_chains!(rngs, target::Target{<:Any, Nothing}, alg, chains::Chains, Θ) =
     restart_chains!(rngs, target.ℓ, alg, chains, Θ)
 
 """
-    KineticSamplers.run(rngs, target::KineticSamplers.Target, alg, params, chains::Chains, n)
+    KineticSamplers.advance!(rngs, chains::Chains, trace, target, alg, params, n, recorder)
 
-The [`KineticSamplers.run`](@ref) of `chains` for the log density of `target`, on its backend
-(see [`KineticSamplers.Target`](@ref)).
+Runs `n` integrator steps of `chains` with `alg` and `params`, one generator per chain in
+`rngs`, and writes the new chains into the memory of `chains` and what `recorder` records
+(`RecordPositions()`, `NoPositions()`, `RecordWindow(rows)` or `RecordMoments(center)`) into
+the memory of `trace`, made by [`KineticSamplers.init_trace`](@ref) for the same arguments.
+Returns `nothing`.
+
+`target` is a [`KineticSamplers.Target`](@ref) or a log density. With a Reactant target the
+block is a program compiled on its first call and kept in the target, `chains` and `trace` must
+be on the device, and host generators seed device generators afresh at each call (see
+[`KineticSamplers.backend_rngs`](@ref)). With a log density it runs as plain Julia, and traces
+inside a function the caller compiles with `Reactant.@compile`.
 """
-run(rngs::AbstractVector, target::Target, alg::AbstractKineticAlgorithm, params, chains::Chains, n::Integer) =
-    run_chains(target.backend, rngs, target, alg, params, chains, n)
+function advance!(rngs, chains::Chains, trace, ℓ, alg, params, n, recorder)
+    next, next_trace = run_recorded(rngs, ℓ, alg, params, chains, n, recorder)
+    foreach(copyto!, leaves(chains), leaves(next))
+    foreach(copyto!, leaves(trace), leaves(next_trace))
+    return nothing
+end
 
-run_chains(::Nothing, rngs, target, alg, params, chains, n) =
-    run(rngs, target.ℓ, alg, params, chains, n)
+advance!(rngs, chains::Chains, trace, target::Target{<:Any, Nothing}, alg, params, n, recorder) =
+    advance!(rngs, chains, trace, target.ℓ, alg, params, n, recorder)
 
 """
-    run_block(rngs, target::KineticSamplers.Target, alg, params, chains::Chains, trace, n, recorder)
+    KineticSamplers.init_trace(target, alg, params, chains::Chains, n, recorder)
 
-The `run_recorded` of `chains` for the log density of `target`, on its backend, as
-`(chains′, trace′)`. `trace` is `nothing` or the `trace′` of an earlier call with the same
-`alg`, `n`, `recorder` and shapes. With Reactant the results are written into the memory of
-`chains` and `trace`, which Reactant reuses for them: `chains′` and `trace′` are `chains` and
-`trace` (or a new trace for `nothing`) holding the new values. `chains` and `trace` must not be
-used afterward except as `chains′` and `trace′`.
+An uninitialized trace for [`KineticSamplers.advance!`](@ref) of `chains` with these
+arguments, on the backend of `target` (a [`KineticSamplers.Target`](@ref) or a log density).
 """
-run_block(rngs, target::Target, alg, params, chains, trace, n, recorder) =
-    run_block_chains(target.backend, rngs, target, alg, params, chains, trace, n, recorder)
-
-run_block_chains(::Nothing, rngs, target, alg, params, chains, trace, n, recorder) =
-    run_recorded(rngs, target.ℓ, alg, params, chains, n, recorder)
-
-# An uninitialized trace of the type `run_block` returns for `n` steps of `chains` on `backend`.
-block_trace(::Nothing, recorder, alg, chains, n, params) =
+init_trace(ℓ, alg, params, chains::Chains, n, recorder) =
     chains_trace(recorder, alg, chains.state.θ, n, params)

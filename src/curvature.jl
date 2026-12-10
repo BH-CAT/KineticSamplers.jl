@@ -125,17 +125,17 @@ const HESSIAN_VECTOR_GRADIENTS = 2
 to_backend(::Nothing, x) = x
 
 """
-    curvature_coefficients(backend, target, inverse_mass, X, start, iterations)
+    curvature_coefficients(target::Target, inverse_mass, X, start, iterations)
 
 The `lanczos_coefficients` of the whitened Hessians of the negative log density of
-`target` at the columns of `X` (on the host), started at the columns of `start`, on `backend`,
-returned on the host. On the host the products come from
+`target` at the columns of `X` (on the host), started at the columns of `start`, on the backend
+of `target`, returned on the host. On the host the products come from
 `whitened_hessian_products`; with Reactant the whole Lanczos iteration is one compiled
 program, and so are the products: those of the log density if it has them (see
 [`KineticSamplers.has_hessian_vector_product`](@ref)), and otherwise forward-mode
 differentiation with Enzyme of its gradient.
 """
-curvature_coefficients(::Nothing, target, inverse_mass, X, start, iterations) =
+curvature_coefficients(target::Target{<:Any, Nothing}, inverse_mass, X, start, iterations) =
     lanczos_coefficients(whitened_hessian_products(target.ℓ, inverse_mass, X), start, iterations)
 
 """
@@ -160,7 +160,7 @@ function largest_curvatures(
     groups = map(1:width:P) do first
         columns = min.(first:(first + width - 1), P)
         α, β, steps = curvature_coefficients(
-            target.backend, target, inverse_mass, X[:, columns], start[:, columns], iterations
+            target, inverse_mass, X[:, columns], start[:, columns], iterations
         )
         kept = 1:(min(first + width - 1, P) - first + 1)
         tridiagonal_eigmax(α[:, kept], β[:, kept], steps[kept])

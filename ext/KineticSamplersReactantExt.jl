@@ -312,8 +312,10 @@ KineticSamplers.restored_generator(saved::KineticSamplers.SavedDeviceRNG) =
 
 KineticSamplers.host_leaf(x::Reactant.ConcreteRNumber) = Reactant.to_number(x)
 
-function KineticSamplers.start_chains(backend::AutoReactant, rngs, target, alg, Θ)
-    rngs = KineticSamplers.backend_rngs(backend, rngs)
+const ReactantTarget = KineticSamplers.Target{<:Any, <:AutoReactant}
+
+function KineticSamplers.init_chains(rngs, target::ReactantTarget, alg, Θ)
+    rngs = KineticSamplers.backend_rngs(target.backend, rngs)
     args = (rngs, device(Θ))
     key = (:start, alg, map(signature, args)...)
     program = compiled!(target, key) do
@@ -324,10 +326,10 @@ function KineticSamplers.start_chains(backend::AutoReactant, rngs, target, alg, 
     return program(args...)
 end
 
-# The program writes the new positions into the memory of `chains` with `copyto!`, so it donates
-# them and reuses their memory.
-function KineticSamplers.reposition_backend_chains!(::AutoReactant, target, chains, Θ)
-    args = (device(chains), device(Θ))
+# The programs below write into the memory of their `chains` and `trace` arguments with
+# `copyto!`, so they donate them and reuse their memory.
+function KineticSamplers.reposition_chains!(target::ReactantTarget, chains::KineticSamplers.Chains, Θ)
+    args = (chains, device(Θ))
     key = (:reposition, map(signature, args)...)
     program = compiled!(target, key) do
         ℓ = target.ℓ
@@ -338,19 +340,19 @@ function KineticSamplers.reposition_backend_chains!(::AutoReactant, target, chai
         @compile reposition!(args...)
     end
     program(args...)
-    return first(args)
+    return chains
 end
 
-# The program writes the restarted chains into the memory of `chains` with `copyto!`, so it
-# donates them and reuses their memory.
-function KineticSamplers.restart_backend_chains!(backend::AutoReactant, rngs, target, alg, chains, Θ)
-    args = (KineticSamplers.backend_rngs(backend, rngs), device(chains), device(Θ))
+function KineticSamplers.restart_chains!(
+        rngs, target::ReactantTarget, alg, chains::KineticSamplers.Chains, Θ
+    )
+    args = (KineticSamplers.backend_rngs(target.backend, rngs), chains, device(Θ))
     restart_program(target, alg, args)(args...)
-    return args[2]
+    return chains
 end
 
-KineticSamplers.compile_restart(backend::AutoReactant, rngs, target, alg, chains, Θ) =
-    restart_program(target, alg, (compile_rngs(backend, rngs), device(chains), device(Θ)))
+KineticSamplers.compile_restart(rngs, target::ReactantTarget, alg, chains, Θ) =
+    restart_program(target, alg, (compile_rngs(target.backend, rngs), chains, device(Θ)))
 
 function restart_program(target, alg, args)
     key = (:restart, alg, map(signature, args)...)
@@ -364,59 +366,44 @@ function restart_program(target, alg, args)
     end
 end
 
-function KineticSamplers.run_chains(backend::AutoReactant, rngs, target, alg, params, chains, n)
-    rngs = KineticSamplers.backend_rngs(backend, rngs)
-    args = (rngs, device(params), device(chains))
-    key = (:run, alg, n, map(signature, args)...)
-    program = compiled!(target, key) do
-        ℓ = target.ℓ
-        block(rngs, params, chains) = KineticSamplers.run(rngs, ℓ, alg, params, chains, n)
-        @compile block(args...)
-    end
-    return program(args...)
-end
-
-# The block writes its results into the memory of `chains` and `trace` with `copyto!`, so the
-# compiled program donates them and reuses their memory for its outputs.
-function KineticSamplers.run_block_chains(
-        backend::AutoReactant, rngs, target, alg, params, chains, trace, n, recorder
+function KineticSamplers.advance!(
+        rngs, chains::KineticSamplers.Chains, trace, target::ReactantTarget, alg, params, n,
+        recorder
     )
-    args = block_args(backend, KineticSamplers.backend_rngs(backend, rngs), alg, params, chains, trace, n, recorder)
-    block_program(target, alg, n, args)(args...)
-    return args[3], args[4]
-end
-
-function KineticSamplers.compile_block(
-        backend::AutoReactant, rngs, target, alg, params, chains, trace, n, recorder
+    all(on_device, KineticSamplers.leaves((chains, trace))) || throw(
+        ArgumentError(
+            "with a Reactant target, advance! writes into chains and a trace on the device: " *
+                "make them with KineticSamplers.init_chains and KineticSamplers.init_trace"
+        )
     )
-    args = block_args(backend, compile_rngs(backend, rngs), alg, params, chains, trace, n, recorder)
-    return block_program(target, alg, n, args)
+    args = advance_args(KineticSamplers.backend_rngs(target.backend, rngs), chains, trace, params, recorder)
+    advance_program(target, alg, n, args)(args...)
+    return nothing
 end
 
-function block_args(backend, rngs, alg, params, chains, trace, n, recorder)
-    params, chains, recorder = device(params), device(chains), device(recorder)
-    if isnothing(trace)
-        trace = KineticSamplers.block_trace(backend, recorder, alg, chains, n, params)
-    end
-    return (rngs, params, chains, trace, recorder)
-end
+KineticSamplers.compile_advance(rngs, chains, trace, target::ReactantTarget, alg, params, n, recorder) =
+    advance_program(
+        target, alg, n, advance_args(compile_rngs(target.backend, rngs), chains, trace, params, recorder)
+    )
 
-function block_program(target, alg, n, args)
-    key = (:block, alg, n, map(signature, args)...)
+advance_args(rngs, chains, trace, params, recorder) =
+    (rngs, chains, trace, device(params), device(recorder))
+
+function advance_program(target, alg, n, args)
+    key = (:advance, alg, n, map(signature, args)...)
     return compiled!(target, key) do
         ℓ = target.ℓ
-        function block!(rngs, params, chains, trace, recorder)
-            next, next_trace =
-                KineticSamplers.run_recorded(rngs, ℓ, alg, params, chains, n, recorder)
-            foreach(copyto!, KineticSamplers.leaves(chains), KineticSamplers.leaves(next))
-            foreach(copyto!, KineticSamplers.leaves(trace), KineticSamplers.leaves(next_trace))
+        function advance!(rngs, chains, trace, params, recorder)
+            KineticSamplers.advance!(rngs, chains, trace, ℓ, alg, params, n, recorder)
             return nothing
         end
-        @compile block!(args...)
+        @compile advance!(args...)
     end
 end
 
-function KineticSamplers.block_trace(::AutoReactant, recorder, alg, chains, n, params)
+function KineticSamplers.init_trace(
+        target::ReactantTarget, alg, params, chains::KineticSamplers.Chains, n, recorder
+    )
     params, recorder = device(params), device(recorder)
     Θ = Array{Reactant.unwrapped_eltype(chains.state.θ)}(undef, size(chains.state.θ))
     return device(KineticSamplers.chains_trace(recorder, alg, Θ, n, params))
@@ -425,13 +412,13 @@ end
 KineticSamplers.to_backend(::AutoReactant, x) = device(x)
 
 function KineticSamplers.curvature_coefficients(
-        ::AutoReactant, target, inverse_mass, X, start, iterations
+        target::ReactantTarget, inverse_mass, X, start, iterations
     )
     args = (device(X), device(start), device(inverse_mass))
     return map(host_array, curvature_program(target, iterations, args)(args...))
 end
 
-KineticSamplers.compile_curvature(::AutoReactant, target, inverse_mass, X, start, iterations) =
+KineticSamplers.compile_curvature(target::ReactantTarget, inverse_mass, X, start, iterations) =
     curvature_program(target, iterations, (device(X), device(start), device(inverse_mass)))
 
 function curvature_program(target, iterations, args)
@@ -459,14 +446,14 @@ whitened_hessian(ℓ, mode, inverse_mass, X) = function (V)
     return KineticSamplers.whitened(inverse_mass, -HU)
 end
 
-function KineticSamplers.negative_hessian_products(::AutoReactant, target)
+function KineticSamplers.negative_hessian_products(target::ReactantTarget)
     return function (θ, V)
         args = (device(θ), device(V))
         return Array(hessian_products_program(target, args)(args...))
     end
 end
 
-KineticSamplers.compile_hessian_products(::AutoReactant, target, θ, V) =
+KineticSamplers.compile_hessian_products(target::ReactantTarget, θ, V) =
     hessian_products_program(target, (device(θ), device(V)))
 
 function hessian_products_program(target, args)

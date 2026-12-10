@@ -135,7 +135,7 @@ function initialize(rngs, ℓ, sampler::FixedSampler, Θ)
     target = as_target(ℓ)
     chains = init_chains(rngs, target, sampler.alg, Θ)
     params = to_backend(target.backend, sampler.adaptation)
-    trace = block_trace(target.backend, sampler.recorder, sampler.alg, chains, sampler.n, params)
+    trace = init_trace(target, sampler.alg, params, chains, sampler.n, sampler.recorder)
     state = KineticState(sampler.alg, chains, trace, params, :sampling, 0, 0, nothing)
     compile_programs(rngs, target, sampler, state)
     return state
@@ -151,11 +151,11 @@ function initialize(rngs, ℓ, sampler::PooledSampler, Θ)
     params = to_backend(target.backend, current_parameters(adaptation, pstate, mass))
     backend = target.backend
     warmup = PooledWarmup(
-        adaptation, pstate, mass, block_trace(backend, NoPositions(), alg, chains, n, params), nothing,
+        adaptation, pstate, mass, init_trace(target, alg, params, chains, n, NoPositions()), nothing,
         host_matrix(chains.state.θ), host_matrix(chains.state.θ), host_matrix(chains.state.grad),
         Any[], :adaptation, nothing, nothing, Any[], 0, false
     )
-    trace = block_trace(backend, sampler.recorder, sampler.alg, chains, n, params)
+    trace = init_trace(target, sampler.alg, params, chains, n, sampler.recorder)
     state = KineticState(alg, chains, trace, params, :adaptation, 0, 0, warmup)
     compile_programs(rngs, target, sampler, state)
     return state
@@ -164,10 +164,9 @@ end
 # Compiles, without running them, the programs that the steps of `sampler` from `state` run
 # with the backend of `target`, from arguments of the types and shapes the steps pass.
 function compile_programs(rngs, target, sampler::FixedSampler, state)
-    (; backend) = target
-    isnothing(backend) && return nothing
+    isnothing(target.backend) && return nothing
     (; alg, n, recorder) = sampler
-    compile_block(backend, rngs, target, alg, state.params, state.chains, state.trace, n, recorder)
+    compile_advance(rngs, state.chains, state.trace, target, alg, state.params, n, recorder)
     return nothing
 end
 
@@ -178,35 +177,32 @@ function compile_programs(rngs, target, sampler::PooledSampler, state)
     alg = sampler.warmup_alg
     (; chains, params, warmup) = state
     (; pstate) = warmup
-    compile_block(backend, rngs, target, alg, params, chains, warmup.trace, n, NoPositions())
-    compile_block(
-        backend, rngs, target, sampler.alg, params, chains, state.trace, n, sampler.recorder
-    )
-    compile_restart(backend, rngs, target, alg, chains, warmup.ends)
+    compile_advance(rngs, chains, warmup.trace, target, alg, params, n, NoPositions())
+    compile_advance(rngs, chains, state.trace, target, sampler.alg, params, n, sampler.recorder)
+    compile_restart(rngs, target, alg, chains, warmup.ends)
     if has_window(adaptation, alg)
         rows = window_rows(adaptation, alg, target, pstate.inverse_mass, chains, n)
         window = window_parameters(alg, current_step_size(pstate), pstate.trajectory_length, warmup.mass)
-        compile_block(
-            backend, rngs, target, alg, to_backend(backend, window), chains, nothing, n,
-            rows.recorder
-        )
+        window = to_backend(backend, window)
+        trace = init_trace(target, alg, window, chains, n, rows.recorder)
+        compile_advance(rngs, chains, trace, target, alg, window, n, rows.recorder)
     end
     d, K = size(warmup.ends)
     S = position_eltype(pstate.store)
     curvature_capped(adaptation, alg) && compile_curvature(
-        backend, target, warmup.mass, zeros(S, d, K), zeros(float(S), d, K),
+        target, warmup.mass, zeros(S, d, K), zeros(float(S), d, K),
         adaptation.curvature_iterations
     )
     stiff = adaptation.mass.stiff
     stiff isa StiffDirections{Nothing} &&
-        compile_hessian_products(backend, target, zeros(S, d), zeros(S, d, stiff.block))
+        compile_hessian_products(target, zeros(S, d), zeros(S, d, stiff.block))
     return nothing
 end
 
 # The Reactant extension adds the methods: each compiles the program that the matching run
-# (`run_block`, `restart_chains!`, `curvature_coefficients`, `negative_hessian_products`) runs
+# (`advance!`, `restart_chains!`, `curvature_coefficients`, `negative_hessian_products`) runs
 # for these arguments.
-function compile_block end
+function compile_advance end
 function compile_restart end
 function compile_curvature end
 function compile_hessian_products end
@@ -232,10 +228,13 @@ function step(rngs, ℓ, sampler::KineticSampler, state::KineticState)
     target = as_target(ℓ)
     (; alg, n, recorder) = sampler
     check_state_alg(sampler, state)
-    chains, trace = run_block(rngs, target, alg, state.params, state.chains, state.trace, n, recorder)
+    advance!(rngs, state.chains, state.trace, target, alg, state.params, n, recorder)
     block, steps = state.phase === :sampling ? (state.block, state.steps) : (0, 0)
-    next = KineticState(alg, chains, trace, state.params, :sampling, block + 1, steps + n, state.warmup)
-    return transition(recorder, trace), next
+    next = KineticState(
+        alg, state.chains, state.trace, state.params, :sampling, block + 1, steps + n,
+        state.warmup
+    )
+    return transition(recorder, state.trace), next
 end
 
 """
@@ -258,9 +257,7 @@ function step!(rngs, state::KineticState, ℓ, sampler::KineticSampler)
     (; alg, n, recorder) = sampler
     check_state_alg(sampler, state)
     check_traceable(rngs, getparams(state))
-    chains, trace = run_recorded(rngs, as_target(ℓ).ℓ, alg, state.params, state.chains, n, recorder)
-    foreach(copyto!, leaves(state.chains), leaves(chains))
-    foreach(copyto!, leaves(state.trace), leaves(trace))
+    advance!(rngs, state.chains, state.trace, as_target(ℓ).ℓ, alg, state.params, n, recorder)
     return transition(recorder, state.trace)
 end
 
@@ -318,7 +315,7 @@ function step_warmup(rngs, ℓ, sampler::PooledSampler, state::KineticState)
         chains = final_block!(warmup, rngs, target, sampler, state.params, chains, d)
         phase, steps = :final, warmup.final_steps
     end
-    params = advance!(warmup, sampler, target, d, phase)
+    params = next_parameters!(warmup, sampler, target, d, phase)
     next = KineticState(
         alg, chains, state.trace, to_backend(backend, params), phase, state.block + 1, steps,
         warmup
@@ -331,7 +328,7 @@ function adaptation_block!(warmup::PooledWarmup, rngs, target, sampler, params, 
     alg = sampler.warmup_alg
     pstate = warmup.pstate
     copyto!(warmup.from, chains.state.θ)
-    chains, warmup.trace = run_block(rngs, target, alg, params, chains, warmup.trace, n, NoPositions())
+    advance!(rngs, chains, warmup.trace, target, alg, params, n, NoPositions())
     restart = observe_block!(
         pstate, adaptation, warmup.from, chains, warmup.trace;
         stiff = stiff_with_products(adaptation.mass.stiff, target), target,
@@ -350,7 +347,9 @@ end
 function window_block!(warmup::PooledWarmup, rngs, target, alg, params, chains, n)
     (; rows, window) = warmup
     trace = reusable_trace(warmup.window_trace, rows, warmup.mass)
-    chains, warmup.window_trace = run_block(rngs, target, alg, params, chains, trace, n, rows.recorder)
+    isnothing(trace) && (trace = init_trace(target, alg, params, chains, n, rows.recorder))
+    advance!(rngs, chains, trace, target, alg, params, n, rows.recorder)
+    warmup.window_trace = trace
     observe_window!(rows, warmup.window_trace)
     push!(window.energies, host_energy(warmup.window_trace))
     window.steps += n
@@ -361,7 +360,7 @@ function final_block!(warmup::PooledWarmup, rngs, target, sampler, params, chain
     (; adaptation, n) = sampler
     alg = sampler.warmup_alg
     pstate = warmup.pstate
-    chains, warmup.trace = run_block(rngs, target, alg, params, chains, warmup.trace, n, NoPositions())
+    advance!(rngs, chains, warmup.trace, target, alg, params, n, NoPositions())
     pstate.step_size, _ = update_block(pstate.step_size, adaptation, alg, warmup.trace, d)
     pstate.step_size = capped_adapter(pstate.step_size, step_size_cap(pstate))
     push!(warmup.energies, host_energy(warmup.trace))
@@ -372,7 +371,7 @@ end
 # Moves the schedule past the block of `phase` just run, as `warmup` does, and returns the
 # parameters of the next block. Work that reads the chains' positions (the window rows) waits
 # for the next `step_warmup`, so that it follows the caller's `setparams!!`.
-function advance!(warmup::PooledWarmup, sampler, target, d, phase)
+function next_parameters!(warmup::PooledWarmup, sampler, target, d, phase)
     (; adaptation) = sampler
     alg = sampler.warmup_alg
     pstate = warmup.pstate

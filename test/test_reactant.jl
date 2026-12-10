@@ -6,6 +6,17 @@ using Reactant: Reactant, @code_hlo, @compile, ConcreteRNumber, ReactantRNG
 Reactant.set_default_backend("cpu")
 
 """
+    advanced(rngs, target, alg, params, chains, n; recorder=RecordPositions())
+
+`chains` and a new trace after `KineticSamplers.advance!` of `n` steps, as `(chains, trace)`.
+"""
+function advanced(rngs, target, alg, params, chains, n; recorder = KineticSamplers.RecordPositions())
+    trace = KineticSamplers.init_trace(target, alg, params, chains, n, recorder)
+    KineticSamplers.advance!(rngs, chains, trace, target, alg, params, n, recorder)
+    return chains, trace
+end
+
+"""
     EnzymeTarget(logp, dim)
 
 The log density `logp` on `dim` dimensions as a LogDensityProblems object whose gradient comes
@@ -774,18 +785,28 @@ end
         _, trace = (@compile sample(by_hand, traced(params), chains))(
             by_hand, traced(params), chains
         )
-        target_chains, target_trace =
-            KineticSamplers.run(by_target, target, alg, params, target_chains, n)
+        recorder = KineticSamplers.RecordPositions()
+        target_trace = KineticSamplers.init_trace(target, alg, params, target_chains, n, recorder)
+        @test target_trace.positions isa Reactant.ConcreteRArray
+        KineticSamplers.advance!(by_target, target_chains, target_trace, target, alg, params, n, recorder)
         @test Array(target_trace.positions) == Array(trace.positions)
-        @test target_chains.state.θ isa Reactant.ConcreteRArray
-        @test sort(collect(first.(keys(target.programs)))) == [:run, :start]
-        # Values of the same shapes reuse the programs, and chains on the host move to the device.
-        host_chains = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
-        KineticSamplers.run(by_target, target, alg, params, host_chains, n)
+        @test sort(collect(first.(keys(target.programs)))) == [:advance, :start]
+        # Values of the same shapes reuse the programs.
+        KineticSamplers.advance!(by_target, target_chains, target_trace, target, alg, params, n, recorder)
         KineticSamplers.init_chains(by_target, target, alg, Θ .+ 1)
         @test length(target.programs) == 2
-        KineticSamplers.run(by_target, target, alg, params, target_chains, 2n)
+        longer = KineticSamplers.init_trace(target, alg, params, target_chains, 2n, recorder)
+        KineticSamplers.advance!(by_target, target_chains, longer, target, alg, params, 2n, recorder)
         @test length(target.programs) == 3
+        # Chains or a trace on the host would be copied to the device and left unchanged.
+        host_chains = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
+        @test_throws "advance! writes into chains and a trace on the device" KineticSamplers.advance!(
+            by_target, host_chains, target_trace, target, alg, params, n, recorder
+        )
+        host_trace = KineticSamplers.init_trace(ℓ, alg, params, host_chains, n, recorder)
+        @test_throws "advance! writes into chains and a trace on the device" KineticSamplers.advance!(
+            by_target, target_chains, host_trace, target, alg, params, n, recorder
+        )
     end
 
     @testset "compiled steps of a KineticSampler reuse the state's memory" begin
@@ -802,7 +823,7 @@ end
         state = KineticSamplers.initialize(seeds(), target, sampler, Θ)
         @test KineticSamplers.parameters(state).step_size isa ConcreteRNumber
         plain_chains, plain =
-            KineticSamplers.run(seeds(), target, alg, params, KineticSamplers.init_chains(seeds(), target, alg, Θ), n)
+            advanced(seeds(), target, alg, params, KineticSamplers.init_chains(seeds(), target, alg, Θ), n)
         rngs = seeds()
         positions, first_state = KineticSamplers.step(rngs, target, sampler, state)
         @test first_state.chains === state.chains && first_state.trace === state.trace
@@ -989,7 +1010,7 @@ end
         chains, params, history = pooled_warmup(
             rngs, target, adapt, alg, Θ; each_block = hook
         )
-        @test sort(collect(first.(keys(target.programs)))) == [:block, :block, :block, :curvature, :restart, :start]
+        @test sort(collect(first.(keys(target.programs)))) == [:advance, :advance, :advance, :curvature, :restart, :start]
         L = stack(i -> KineticSamplers.unwhitened(params.inverse_mass, Float64.(1:d .== i)), 1:d)
         λ = eigmax(Symmetric(L' * Diagonal(1 ./ scales .^ 2) * L))
         @test all(x -> isapprox(x, λ; rtol = 1.0e-10), history.curvature.curvatures)
@@ -1001,30 +1022,29 @@ end
         @test all(isfinite, only(history.windows).projections)
         @test chains.state.θ isa Reactant.ConcreteRArray
         @test !all(isone, params.inverse_mass.stds)
-        KineticSamplers.run(rngs, target, alg, params, chains, n)
-        @test length(target.programs) == 7
+        # A block that records the positions runs the sampling block's program.
+        advanced(rngs, target, alg, params, chains, n)
+        @test length(target.programs) == 6
         # The window block records the rows and projections of the positions of a run, and runs
         # in the memory of its chains and trace.
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
         start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)
-        plain_chains, plain = KineticSamplers.run(seeds(), target, alg, params, start(), n)
+        plain_chains, plain = advanced(seeds(), target, alg, params, start(), n)
         rows, recorder = [1, 2, 6], KineticSamplers.RecordWindow([1, 2, 6])
         block_chains = start()
-        next_chains, window = KineticSamplers.run_block(
-            seeds(), target, alg, params, block_chains, nothing, n, recorder
-        )
-        @test next_chains === block_chains
+        θ_memory = block_chains.state.θ
+        _, window = advanced(seeds(), target, alg, params, block_chains, n; recorder)
+        @test block_chains.state.θ === θ_memory
         @test Array(block_chains.state.θ) ≈ Array(plain_chains.state.θ)
         positions = Array(plain.positions)
         @test Array(window.coordinates) ≈ positions[rows, :, :]
         (; stds, vecs) = params.inverse_mass
         @test Array(window.projections) ≈
             reshape(vecs' * (reshape(positions, d, :) ./ stds), :, n, K)
-        again_chains, again = KineticSamplers.run_block(
-            seeds(), target, alg, params, block_chains, window, n, recorder
-        )
-        @test again === window && again_chains === block_chains
-        @test length(target.programs) == 7
+        coordinates = Array(window.coordinates)
+        KineticSamplers.advance!(seeds(), block_chains, window, target, alg, params, n, recorder)
+        @test Array(window.coordinates) != coordinates
+        @test length(target.programs) == 6
         # Equal host generators give equal warmups.
         host_warmup() = pooled_warmup([Xoshiro(k) for k in 1:K], target, adapt, alg, Θ)
         first_chains, first_params, first_history = host_warmup()
@@ -1050,7 +1070,7 @@ end
         )
         @test all(==(1), history.restarted)
         @test length(freezing.starts) == 1 + length(history.restarted)
-        @test sort(collect(first.(keys(freezing.target.programs)))) == [:block, :restart, :start]
+        @test sort(collect(first.(keys(freezing.target.programs)))) == [:advance, :restart, :start]
     end
 
     @testset "compiled warmup steps of a KineticSampler reuse the state's memory" begin
@@ -1077,7 +1097,7 @@ end
         @test state.warmup.trace === warmup_trace
         @test KineticSamplers.parameters(state).step_size isa ConcreteRNumber
         @test count(KineticSamplers.warmup_history(state).refit) > 0
-        @test sort(collect(first.(keys(target.programs)))) == [:block, :block, :curvature, :restart, :start]
+        @test sort(collect(first.(keys(target.programs)))) == [:advance, :advance, :curvature, :restart, :start]
         _, sampled = KineticSamplers.step(rngs, target, sampler, state)
         @test sampled.chains === state.chains
     end
@@ -1133,7 +1153,7 @@ end
             state = KineticSamplers.initialize(rngs, target, sampler, randn(Xoshiro(1), d, K))
             compiled = Set(keys(target.programs))
             @test sort(first.(collect(compiled))) ==
-                [:block, :block, :block, :curvature, :hvp, :restart, :start]
+                [:advance, :advance, :advance, :curvature, :hvp, :restart, :start]
             while !KineticSamplers.warmup_done(sampler, state)
                 _, state = KineticSamplers.step_warmup(rngs, target, sampler, state)
             end
@@ -1143,7 +1163,7 @@ end
         fixed = KineticSampler(alg; adaptation = KineticSamplers.IsokineticParameters(0.4, 2.0, ones(d)), n)
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
         state = KineticSamplers.initialize([Xoshiro(k) for k in 1:K], target, fixed, randn(Xoshiro(1), d, K))
-        @test sort(collect(first.(keys(target.programs)))) == [:block, :start]
+        @test sort(collect(first.(keys(target.programs)))) == [:advance, :start]
         KineticSamplers.step([Xoshiro(k) for k in 1:K], target, fixed, state)
         @test length(target.programs) == 2
     end
@@ -1164,7 +1184,7 @@ end
         positions = []
         chains, params, history = warm(; each_block = position -> push!(positions, position))
         # One block program serves the adaptation, one the refit and final windows, and one sampling.
-        @test sort(collect(first.(keys(target.programs)))) == [:block, :block, :block, :curvature, :restart, :start]
+        @test sort(collect(first.(keys(target.programs)))) == [:advance, :advance, :advance, :curvature, :restart, :start]
         for w in history.windows
             @test length(w.coordinates) == d && all(isfinite, w.coordinates)
             @test all(isfinite, w.projections) && all(>(0), w.errors.coordinates)
@@ -1223,11 +1243,11 @@ end
         # A compiled block records the centered moments of a run's positions.
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
         start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)
-        _, plain = KineticSamplers.run(seeds(), target, alg, params, start(), n)
+        _, plain = advanced(seeds(), target, alg, params, start(), n)
         J = KineticSamplers.monitored_count(params.inverse_mass)
         center = collect(range(-1.0, 1.0; length = J))
         recorder = KineticSamplers.RecordMoments(Reactant.to_rarray(center))
-        _, moments = KineticSamplers.run_block(seeds(), target, alg, params, start(), nothing, n, recorder)
+        _, moments = advanced(seeds(), target, alg, params, start(), n; recorder)
         positions = Array(plain.positions)
         Y = stack(
             k -> KineticSamplers.monitored_coordinates(params.inverse_mass, positions[:, :, k]),
@@ -1251,9 +1271,9 @@ end
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
         start() = KineticSamplers.init_chains([Xoshiro(k) for k in 1:K], target, alg, Θ)
         # A block's moments are those of its positions.
-        _, plain = KineticSamplers.run(seeds(), target, alg, params, start(), n)
-        _, moments = KineticSamplers.run_block(
-            seeds(), target, alg, params, start(), nothing, n, KineticSamplers.RecordMoments()
+        _, plain = advanced(seeds(), target, alg, params, start(), n)
+        _, moments = advanced(
+            seeds(), target, alg, params, start(), n; recorder = KineticSamplers.RecordMoments()
         )
         positions = Array(plain.positions)
         Y = stack(k -> KineticSamplers.monitored_coordinates(inverse_mass, positions[:, :, k]), 1:K)

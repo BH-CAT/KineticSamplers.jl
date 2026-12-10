@@ -46,6 +46,22 @@
         )
     end
 
+    @testset "advance! writes the run into its chains and trace: $name" for (name, alg, params) in samplers
+        rngs() = [Xoshiro(10 + k) for k in 1:K]
+        recorder = KineticSamplers.RecordPositions()
+        expected_chains, expected =
+            KineticSamplers.run(rngs(), ℓ, alg, params, KineticSamplers.init_chains(rngs(), ℓ, alg, Θ), n)
+        for target in (ℓ, KineticSamplers.Target(ℓ))
+            chains = KineticSamplers.init_chains(rngs(), target, alg, Θ)
+            trace = KineticSamplers.init_trace(target, alg, params, chains, n, recorder)
+            θ, positions = chains.state.θ, trace.positions
+            @test KineticSamplers.advance!(rngs(), chains, trace, target, alg, params, n, recorder) === nothing
+            @test chains.state.θ === θ && trace.positions === positions
+            @test chains.state.θ == expected_chains.state.θ
+            @test KineticSamplers.leaves(trace) == KineticSamplers.leaves(expected)
+        end
+    end
+
     @testset "the sampler follows the log density" begin
         alg, params = WALNUTS(), WalnutsParameters(0.5, ones(d))
         state = KineticSamplers.init(Xoshiro(1), ℓ, alg, Θ[:, 1])

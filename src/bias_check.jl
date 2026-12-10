@@ -241,16 +241,13 @@ function coupled_moments(rngs, target, alg, params, chains, n, check, steps)
     coarse = copy(chains)
     coarse_params, fine_params = with_substeps(params, n), with_substeps(params, 2n)
     recorder = RecordMoments()
-    coarse_trace = fine_trace = nothing
+    coarse_trace = init_trace(target, alg, coarse_params, coarse, check.batch, recorder)
+    fine_trace = init_trace(target, alg, fine_params, chains, check.batch, recorder)
     blocks = steps ÷ check.batch
     sums = map(_ -> Array{Float64, 3}[], 1:4)
     for _ in 1:blocks
-        coarse, coarse_trace = run_block(
-            coarse_rngs, target, alg, coarse_params, coarse, coarse_trace, check.batch, recorder
-        )
-        chains, fine_trace = run_block(
-            rngs, target, alg, fine_params, chains, fine_trace, check.batch, recorder
-        )
+        advance!(coarse_rngs, coarse, coarse_trace, target, alg, coarse_params, check.batch, recorder)
+        advance!(rngs, chains, fine_trace, target, alg, fine_params, check.batch, recorder)
         for (s, x) in zip(
                 sums, (
                     coarse_trace.moment_sums, coarse_trace.square_sums,

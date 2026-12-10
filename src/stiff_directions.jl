@@ -75,7 +75,7 @@ with the product of `target` (see `KineticSamplers.negative_hessian_products`).
 stiff_with_products(stiff, target) = stiff
 
 stiff_with_products(stiff::StiffDirections{Nothing}, target) = StiffDirections(
-    negative_hessian_products(target.backend, target), stiff.draws, stiff.directions,
+    negative_hessian_products(target), stiff.draws, stiff.directions,
     stiff.block, stiff.iterations, stiff.power, stiff.level, stiff.from
 )
 

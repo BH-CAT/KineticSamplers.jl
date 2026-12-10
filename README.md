@@ -107,7 +107,10 @@ chains = KineticSamplers.init_chains(Xoshiro.(1:4), ℓ, alg, randn(3, 4))
 chains, trace = KineticSamplers.run(Xoshiro.(5:8), ℓ, alg, params, chains, 1000)
 ```
 
-`trace.positions` is then `d × n × K`, and the other fields gain a trailing chain dimension. `KineticSamplers.chain(chains, k)` is the state of chain `k`. On ordinary
+`trace.positions` is then `d × n × K`, and the other fields gain a trailing chain dimension. `KineticSamplers.chain(chains, k)` is the state of chain `k`.
+`KineticSamplers.advance!(rngs, chains, trace, target, alg, params, n, recorder)` runs the
+same block in place, writing into `chains` and a trace from `KineticSamplers.init_trace`; with
+a Reactant `KineticSamplers.Target` it runs a program compiled once and kept in the target. On ordinary
 arrays the chains take turns; under Reactant, with a vector of `ReactantRNG`s, each step of all
 chains is one batched program, so log densities and products with the inverse mass are evaluated
 for all chains at once. A WALNUTS or MAMS step's own loops run once per chain within that

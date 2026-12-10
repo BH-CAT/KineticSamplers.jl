@@ -1027,7 +1027,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             KineticSamplers.logdensity_and_hessian_vector_product(Quartic(A), x, V[:, 1])
         )
         @test_throws "pass `hvp` to StiffDirections" KineticSamplers.negative_hessian_products(
-            nothing, KineticSamplers.Target(Quartic(A))
+            KineticSamplers.Target(Quartic(A))
         )
         # The fallback through the dense Hessian of a log density of order 2.
         dense = Quartic(A; order = 2)
@@ -1036,19 +1036,13 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         logp, Hv = KineticSamplers.logdensity_and_hessian_vector_product(dense, x, V[:, 1])
         @test logp == LogDensityProblems.logdensity(dense, x)
         @test Hv ≈ -(quartic_hessian(dense, x) * V[:, 1]) rtol = 1.0e-12
-        @test KineticSamplers.negative_hessian_products(nothing, KineticSamplers.Target(dense))(
-            x,
-            V
-        ) ≈
+        @test KineticSamplers.negative_hessian_products(KineticSamplers.Target(dense))(x, V) ≈
             quartic_hessian(dense, x) * V rtol = 1.0e-12
         # A log density's own product.
         own = QuarticProducts(Quartic(A))
         @test KineticSamplers.has_hessian_vector_product(own)
         calls = QUARTIC_PRODUCTS[]
-        @test KineticSamplers.negative_hessian_products(nothing, KineticSamplers.Target(own))(
-            x,
-            V
-        ) ≈
+        @test KineticSamplers.negative_hessian_products(KineticSamplers.Target(own))(x, V) ≈
             quartic_hessian(dense, x) * V rtol = 1.0e-12
         @test QUARTIC_PRODUCTS[] == calls + 3
     end
@@ -1298,7 +1292,9 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         expected = KineticSamplers.init_chains(r_expected, ℓ, MCLMC(), Θ)
         @test chains.state.u == expected.state.u
         params = KineticSamplers.IsokineticParameters(0.3, 2.0, ones(d))
-        _, trace = KineticSamplers.run(r, target, MCLMC(), params, chains, 5)
+        recorder = KineticSamplers.RecordPositions()
+        trace = KineticSamplers.init_trace(target, MCLMC(), params, chains, 5, recorder)
+        KineticSamplers.advance!(r, chains, trace, target, MCLMC(), params, 5, recorder)
         _, expected_trace = KineticSamplers.run(r_expected, ℓ, MCLMC(), params, expected, 5)
         @test trace.positions == expected_trace.positions
         # A log density and its target on the host give the same warmup.
