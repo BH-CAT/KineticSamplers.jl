@@ -65,7 +65,7 @@ end
                          mass=LowRankMassAdaptation(), step_size_rule=DualAveraging(),
                          restart_step_size=false)
 
-Adaptation of [`IsokineticTuning`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref) over
+Adaptation of [`IsokineticParams`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref) over
 `num_warmup` iterations, the opening included, run by [`KineticSamplers.warmup`](@ref). The step
 size adapts by
 - for MAMS, the Optimisers.jl rule `step_size_rule` with gradient
@@ -345,7 +345,7 @@ kernel_step(rng, ℓ, adapt::IsokineticAdaptation, alg::AbstractIsokinetic, asta
 function step_with_mass(rng, ℓ, adapt, alg, mass_adapt, astate)
     h = step_size(astate.step_size)
     L = astate.trajectory_length
-    params = IsokineticTuning(h, L, mass_estimate(astate.mass))
+    params = IsokineticParams(h, L, mass_estimate(astate.mass))
     state, info = kernel_step(rng, ℓ, alg, params, astate.state)
     adapter = update_step_size(alg, astate.step_size, info, length(state.θ))
     kept = kept_draw(alg, info)
@@ -387,13 +387,13 @@ adaptation_vectors(::IsokineticAdaptation, θ, indices) = (; trajectory_length =
 """
     KineticSamplers.parameters(adapt::IsokineticAdaptation, astate)
 
-The [`IsokineticTuning`](@ref) reached: the adapted step size (the averaged iterate for
+The [`IsokineticParams`](@ref) reached: the adapted step size (the averaged iterate for
 [`DualAveraging`](@ref)), the trajectory length (tied to that step size during the main phase
 of MAMS) and the mass estimate.
 """
 function parameters(adapt::IsokineticAdaptation, astate::IsokineticAdaptationState)
     h = adapted_step_size(astate.step_size)
-    return IsokineticTuning(h, trajectory_length(astate, h), mass_estimate(astate.mass))
+    return IsokineticParams(h, trajectory_length(astate, h), mass_estimate(astate.mass))
 end
 
 # The trajectory length for step size `h`: tied to it while `steps_per_length > 0`.
@@ -408,7 +408,7 @@ trajectory_length(astate::IsokineticAdaptationState, h) = ifelse(
 All phases of `adapt` from `θ` (see [`IsokineticAdaptation`](@ref)), each a
 [`KineticSamplers.run`](@ref); the trajectory length from the autocorrelation window is computed
 on the host. Returns `(state, params, traces)`: the [`IsokineticState`](@ref) reached, the
-[`IsokineticTuning`](@ref) to sample with, and the traces of the phases run (`opening` when
+[`IsokineticParams`](@ref) to sample with, and the traces of the phases run (`opening` when
 `adapt.opening > 0`, `main`, and with [`AutocorrelationTrajectory`](@ref) also `window` and
 `final`).
 """
@@ -432,7 +432,7 @@ after_main(rng, ℓ, adapt, ::FixedTrajectory, alg, astate, n) =
 function after_main(rng, ℓ, adapt, rule::AutocorrelationTrajectory, alg, astate, n)
     n_window, n_final = window_final_lengths(rule, n)
     params = parameters(adapt, astate)
-    window_params = IsokineticTuning(
+    window_params = IsokineticParams(
         params.step_size, sqrt(oftype(params.step_size, length(astate.state.θ))),
         params.inverse_mass
     )

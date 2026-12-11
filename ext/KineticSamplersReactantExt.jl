@@ -108,7 +108,7 @@ function step_drawn!(sources, steps, state, ℓ, kernel; noise = nothing)
         normals = stacked(:normals), directions = stacked(:directions),
         uniforms = stacked(:uniforms), used = stacked(:used), steps...,
     )
-    next, info, used = step_scripted(draws, ℓ, kernel.alg, kernel.tuning, state; noise)
+    next, info, used = step_scripted(draws, ℓ, kernel.alg, kernel.params, state; noise)
     KineticSamplers.assign_leaves!(state, next)
     return info, used
 end

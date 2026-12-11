@@ -9,8 +9,8 @@ with gradients (`capabilities`, `dimension` and `logdensity_and_gradient`) and, 
 - `ADTypes.AutoReactant()`: programs that the samplers compile with Reactant, which must be
   loaded, and run on Reactant's default device. The log density must trace under Reactant.
 
-The stepping functions of a [`KineticSampler`](@ref) ([`KineticSamplers.initialize`](@ref),
-[`KineticSamplers.step`](@ref), [`KineticSamplers.step_warmup`](@ref)),
+The warmup functions ([`KineticSamplers.init_adaptation`](@ref),
+[`KineticSamplers.step_warmup!`](@ref), [`KineticSamplers.warmup!`](@ref)),
 [`KineticSamplers.init`](@ref), [`KineticSamplers.setparams!!`](@ref),
 [`KineticSamplers.advance!`](@ref) and [`KineticSamplers.init_trace`](@ref) take a target in
 place of `ℓ`; given `ℓ` itself, they run it as `Target(ℓ)`. With Reactant they run outside
@@ -96,7 +96,7 @@ as_target(ℓ) = Target(ℓ)
 
 log_density_state(target::Target, θ) = throw(
     ArgumentError(
-        "only the stepping functions of a KineticSampler, KineticSamplers.init, " *
+        "only the warmup functions, KineticSamplers.init, " *
             "KineticSamplers.advance! and KineticSamplers.init_trace take a " *
             "KineticSamplers.Target; pass the log density `target.ℓ` here"
     )

@@ -33,17 +33,15 @@ LangevinRefresh
 ## Stepping
 
 ```@docs
-KineticSampler
-KineticState
-initialize
-step
 step!
-step_warmup
-warmup_done
 getparams
-getstats
 setparams!!
-setparameters!!
+init_adaptation
+step_warmup!
+warmup!
+warmup_done
+warmup_check
+getstats
 warmup_history
 to_host
 to_backend
@@ -105,8 +103,8 @@ EnergyNewton
 ## Parameters
 
 ```@docs
-WalnutsTuning
-IsokineticTuning
+WalnutsParams
+IsokineticParams
 LowRankInverseMass
 ```
 

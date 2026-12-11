@@ -10,7 +10,7 @@ abstract type AbstractKineticAlgorithm end
     KineticSamplers.AbstractIsokinetic <: KineticSamplers.AbstractKineticAlgorithm
 
 The supertype of the algorithms of the isokinetic dynamics with a fixed trajectory length,
-[`MAMS`](@ref) and [`MCLMC`](@ref), whose parameters are [`IsokineticTuning`](@ref).
+[`MAMS`](@ref) and [`MCLMC`](@ref), whose parameters are [`IsokineticParams`](@ref).
 """
 abstract type AbstractIsokinetic <: AbstractKineticAlgorithm end
 
@@ -70,13 +70,24 @@ function require_method(need, alg, f, types...)
 end
 
 """
-    KineticKernel(alg, tuning)
+    KineticKernel(alg, params)
 
-The Markov kernel of the algorithm `alg` with its tuning: [`WalnutsTuning`](@ref) for
-[`WALNUTS`](@ref), [`IsokineticTuning`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref).
+The Markov kernel of the algorithm `alg` with its parameters: [`WalnutsParams`](@ref) for
+[`WALNUTS`](@ref), [`IsokineticParams`](@ref) for [`MAMS`](@ref) and [`MCLMC`](@ref).
 [`KineticSamplers.step!`](@ref) takes one transition of it.
 """
 struct KineticKernel{A <: AbstractKineticAlgorithm, T}
     alg::A
-    tuning::T
+    params::T
 end
+
+"""
+    KineticSamplers.kernel_params(alg, step_size, inverse_mass)
+
+The kernel parameters of `alg` with step size `step_size` and inverse mass `inverse_mass`, which
+a [`PooledAdaptation`](@ref) builds from the values it adapts. An algorithm defines a method to
+be warmed up by it; its parameters must also have the fields `step_size` and `inverse_mass`,
+which the warmup starts from. [`MAMS`](@ref) and [`MCLMC`](@ref), whose parameters also hold an
+adapted trajectory length, are built by the adaptation itself.
+"""
+function kernel_params end

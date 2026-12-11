@@ -39,7 +39,7 @@ Versions before 1.0 are in the private [BHCATRegistry](https://github.com/BH-CAT
 The target is a [LogDensityProblems](https://github.com/tpapp/LogDensityProblems.jl) object
 with gradients. `WALNUTS` holds the settings that are fixed in a compiled loop;
 `WalnutsAdaptation` tunes the step size, the inverse mass and the micro steps per macro step,
-which `KineticSamplers.parameters` returns as `WalnutsTuning`.
+which `KineticSamplers.parameters` returns as `WalnutsParams`.
 
 ```julia
 using KineticSamplers
@@ -72,35 +72,9 @@ transition in place.
 
 ### Several chains
 
-A `KineticSampler` runs `K` chains with shared parameters, one block of `n` steps per call.
-With fixed parameters (`WalnutsTuning` or `IsokineticTuning`) there is no warmup. With a
-`PooledAdaptation`, each `step_warmup` adapts the parameters from all chains (see the
-documentation's "Pooled adaptation" page); loop until `warmup_done`, then sample with `step`:
-
-```julia
-using KineticSamplers: KineticSampler, PooledAdaptation, MCLMC
-
-sampler = KineticSampler(MCLMC(); adaptation = PooledAdaptation(10_000))
-rngs = Xoshiro.(1:4)
-state = KineticSamplers.initialize(rngs, ℓ, sampler, randn(3, 4))
-while !KineticSamplers.warmup_done(sampler, state)
-    _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
-end
-positions, state = KineticSamplers.step(rngs, ℓ, sampler, state)
-```
-
-`positions` is `d × n × K`. Between steps, `KineticSamplers.getparams(state)` returns the
-positions (`d × K`), `KineticSamplers.setparams!!(ℓ, state, Θ)` moves the chains to new ones,
-and `KineticSamplers.getstats(state)` reports the phase, block, step size and log densities. A
-step reuses the memory of the state passed in: use only the returned state, and copy the
-positions to keep them past the next step. To checkpoint, serialize
-`KineticSamplers.to_host(state)`. Under Reactant the steps compile their own programs;
-`KineticSamplers.step!(rngs, state, ℓ, sampler)` runs a sampling block inside a function you
-compile yourself, writing into the memory of `state`.
-
-Outside a `KineticSampler`, a `KineticKernel` pairs an algorithm with its tuning.
-`KineticSamplers.init` with one generator per chain starts one chain per column of a matrix,
-and `KineticSamplers.step!` takes one transition of all of them in place:
+A `KineticKernel` pairs an algorithm with its parameters. `KineticSamplers.init` with one
+generator per chain starts one chain per column of a matrix, and `KineticSamplers.step!` takes
+one transition of all of them in place:
 
 ```julia
 kernel = KineticSamplers.KineticKernel(alg, params)
@@ -110,6 +84,29 @@ for i in 1:1000
     info = KineticSamplers.step!(rngs, state, ℓ, kernel)
 end
 ```
+
+A `PooledAdaptation` tunes one kernel for all chains, from the kernel's parameters, one block of
+steps of all chains at a time (see the documentation's "Pooled adaptation" page).
+`KineticSamplers.warmup!` runs it to the end and returns the tuned kernel; a loop of
+`KineticSamplers.step_warmup!` until `KineticSamplers.warmup_done(adapter)` runs it block by
+block, with the caller's code in between:
+
+```julia
+using KineticSamplers: KineticKernel, IsokineticParams, PooledAdaptation, MCLMC
+
+kernel = KineticKernel(MCLMC(), IsokineticParams(sqrt(3) / 4, sqrt(3), ones(3)))
+rngs = Xoshiro.(1:4)
+state = KineticSamplers.init(rngs, ℓ, kernel, randn(3, 4))
+adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, PooledAdaptation(10_000), state)
+kernel = KineticSamplers.warmup!(rngs, adapter, state, ℓ)
+```
+
+Between blocks, `KineticSamplers.getparams(state)` returns the positions (`d × K`),
+`KineticSamplers.setparams!!(ℓ, state, Θ)` moves the chains to new ones, and
+`KineticSamplers.getstats(adapter)` reports the phase, block and step size. To checkpoint,
+serialize `KineticSamplers.to_host` of the state and the adapter. Under Reactant the warmup
+compiles its own programs, and `KineticSamplers.step!` runs inside a function you compile
+yourself, writing into the memory of `state`.
 
 The arrays of `state` have a trailing chain dimension: `KineticSamplers.getparams(state)` is
 `d × K`, and each field of `info` holds the chains' values. `KineticSamplers.run(rngs, ℓ, alg,

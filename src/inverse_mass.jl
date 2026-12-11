@@ -5,7 +5,7 @@ The inverse mass matrix `Σ = D (I + U (Λ - I) Uᵀ) D`, with `D = Diagonal(std
 (orthonormal columns) and `Λ = Diagonal(vals)`: a diagonal scaling with a correction in the
 span of `U`. A column with eigenvalue 1 leaves `Σ` unchanged. Products with `U` are computed
 in the element type of `vecs`, which may be narrower than that of `stds`, such as `Float32`
-columns for `Float64` positions. Use it as the `inverse_mass` of [`WalnutsTuning`](@ref);
+columns for `Float64` positions. Use it as the `inverse_mass` of [`WalnutsParams`](@ref);
 a vector there is the diagonal of the inverse mass.
 """
 struct LowRankInverseMass{V, M, W}

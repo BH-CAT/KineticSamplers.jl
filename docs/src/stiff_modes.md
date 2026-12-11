@@ -108,8 +108,8 @@ step, the same at ``d = 594000``.
 The curvature and the phase describe harmonic modes. A target can also be biased along curved
 directions, such as a hyperparameter that scales many coordinates, where no harmonic phase
 applies. [`measure_bias`](@ref) measures the bias instead of predicting it. It and
-[`tune_step_size`](@ref) run on the state of an MCLMC [`KineticSampler`](@ref), typically after
-its warmup: `state, rounds = KineticSamplers.tune_step_size(rngs, target, sampler, state, BiasCheck())`.
+[`tune_step_size`](@ref) run on an MCLMC kernel and the state of its chains, typically after
+the warmup: `kernel, rounds = KineticSamplers.tune_step_size(rngs, target, kernel, state, BiasCheck())`.
 
 **Claim 7 (Heuristic).** For a second-order integrator the bias of a moment at the integrator
 step ``\epsilon`` is ``c\,\epsilon^2`` to leading order, so the bias with ``n`` substeps is

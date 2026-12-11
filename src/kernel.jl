@@ -105,7 +105,7 @@ which are fixed in a compiled sampling loop:
 - `dynamics`: a [`KineticSamplers.WalnutsDynamics`](@ref), [`EuclideanDynamics`](@ref) or
   [`IsokineticDynamics`](@ref).
 
-The step size, inverse mass and micro steps per macro step are [`WalnutsTuning`](@ref),
+The step size, inverse mass and micro steps per macro step are [`WalnutsParams`](@ref),
 which [`WalnutsAdaptation`](@ref) tunes. Sample with [`KineticSamplers.init`](@ref),
 [`KineticSamplers.step!`](@ref) and [`KineticSamplers.run`](@ref). Each step is one transition,
 whose `info` has fields `depth` (doublings kept), `trajectory_size` (`2^depth`),
@@ -219,17 +219,17 @@ end
 record_failures(::WALNUTS{T, R}) where {T, R} = R
 
 """
-    WalnutsTuning(step_size, inverse_mass; min_micro_steps=1)
+    WalnutsParams(step_size, inverse_mass; min_micro_steps=1)
 
 The tuned parameters of a WALNUTS transition: the macro step size, the inverse mass (a vector
 holding its diagonal, or a [`LowRankInverseMass`](@ref)), and the number of micro steps in the
 first attempt of each macro step.
 """
-struct WalnutsTuning{T, V, I}
+struct WalnutsParams{T, V, I}
     step_size::T
     inverse_mass::V
     min_micro_steps::I
-    function WalnutsTuning{T, V, I}(step_size, inverse_mass, min_micro_steps) where {T, V, I}
+    function WalnutsParams{T, V, I}(step_size, inverse_mass, min_micro_steps) where {T, V, I}
         step_size isa Real && !(isfinite(step_size) && step_size > 0) &&
             throw(ArgumentError("step_size must be finite and positive, got $step_size"))
         min_micro_steps isa Integer && min_micro_steps < 1 &&
@@ -238,11 +238,13 @@ struct WalnutsTuning{T, V, I}
     end
 end
 
-WalnutsTuning(step_size, inverse_mass, min_micro_steps) = WalnutsTuning{
+WalnutsParams(step_size, inverse_mass, min_micro_steps) = WalnutsParams{
     typeof(step_size), typeof(inverse_mass), typeof(min_micro_steps),
 }(step_size, inverse_mass, min_micro_steps)
-WalnutsTuning(step_size, inverse_mass; min_micro_steps = 1) =
-    WalnutsTuning(step_size, inverse_mass, min_micro_steps)
+WalnutsParams(step_size, inverse_mass; min_micro_steps = 1) =
+    WalnutsParams(step_size, inverse_mass, min_micro_steps)
+
+kernel_params(::WALNUTS, step_size, inverse_mass) = WalnutsParams(step_size, inverse_mass)
 
 """
     WalnutsState(θ, logp, grad)
@@ -560,7 +562,7 @@ end
                opening_logp_drop=nothing)
 
 One WALNUTS transition from `state` with macro step size `h`, inverse mass `inv_mass` (see
-[`WalnutsTuning`](@ref)) and `min_micro_steps` micro steps in the first attempt of each
+[`WalnutsParams`](@ref)) and `min_micro_steps` micro steps in the first attempt of each
 macro step. Random values come from `draws` (an `AbstractRNG` or a `ScriptedDraws`) in the order
 momentum, then per doubling a direction and the point-selection uniforms. The acceptance
 statistic of every macro step is passed to `update(adapter, α)`. A numeric
@@ -809,7 +811,7 @@ failure_info(failure::NamedTuple, failed) = (;
 )
 
 """
-    KineticSamplers.replay_failure(ℓ, alg::WALNUTS, params::WalnutsTuning, θ, ρ, step;
+    KineticSamplers.replay_failure(ℓ, alg::WALNUTS, params::WalnutsParams, θ, ρ, step;
                            opening_logp_drop=nothing)
 
 The macro step of signed size `step` from `(θ, ρ)` with `alg`'s deterministic step selection
@@ -821,7 +823,7 @@ Returns `(; ok, num_steps, energy_change)`: whether the macro step succeeds, and
 across it.
 """
 function replay_failure(
-        ℓ, alg::WALNUTS, params::WalnutsTuning, θ, ρ, step;
+        ℓ, alg::WALNUTS, params::WalnutsParams, θ, ρ, step;
         opening_logp_drop = nothing
     )
     alg.step_selection isa DeterministicSelection || throw(

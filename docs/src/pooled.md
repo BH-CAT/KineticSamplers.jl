@@ -11,32 +11,34 @@ steps in one compiled run, so their gradients are evaluated together.
 
 ## Running it
 
-A [`KineticSampler`](@ref) with a `PooledAdaptation` is the configuration, and
-[`KineticSamplers.initialize`](@ref) returns a [`KineticState`](@ref) that holds the chains
-and the adaptation. Each [`KineticSamplers.step_warmup`](@ref) runs one block of the schedule
-on all chains. Loop until [`KineticSamplers.warmup_done`](@ref), then sample from the same
-state with [`KineticSamplers.step`](@ref):
+The chains are the state from [`KineticSamplers.init`](@ref) for a
+[`KineticKernel`](@ref), whose parameters are where the warmup starts.
+[`KineticSamplers.init_adaptation`](@ref) builds the adapter, which holds the adaptation's data
+between blocks and the kernel of the next block, but no chains. Each
+[`KineticSamplers.step_warmup!`](@ref) runs one block of the schedule on all chains and returns
+the kernel with the parameters reached so far;
+[`KineticSamplers.warmup!`](@ref) loops it until [`KineticSamplers.warmup_done`](@ref). Then
+sample from the same state with [`KineticSamplers.step!`](@ref):
 
 ```julia
-adapt = KineticSamplers.PooledAdaptation(75_000)    # MCLMC steps per chain
-sampler = KineticSamplers.KineticSampler(KineticSamplers.MCLMC(); adaptation = adapt)
+d = size(Θ, 1)
+alg = KineticSamplers.MCLMC()
+kernel = KineticSamplers.KineticKernel(alg, KineticSamplers.IsokineticParams(sqrt(d) / 4, sqrt(d), ones(d)))
 rngs = [Random.Xoshiro(k) for k in 1:K]
-state = KineticSamplers.initialize(rngs, ℓ, sampler, Θ)
-while !KineticSamplers.warmup_done(sampler, state)
-    _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
-end
-params = KineticSamplers.parameters(state)
-history = KineticSamplers.warmup_history(state)
+state = KineticSamplers.init(rngs, ℓ, kernel, Θ)
+adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, KineticSamplers.PooledAdaptation(75_000), state)
+kernel = KineticSamplers.warmup!(rngs, adapter, state, ℓ)
+history = KineticSamplers.warmup_history(adapter)
 
-draws = Array{Float64, 3}[]
-for _ in 1:100
-    positions, state = KineticSamplers.step(rngs, ℓ, sampler, state)    # d × n × K
-    push!(draws, copy(positions))
+draws = Matrix{Float64}[]
+for _ in 1:1000
+    KineticSamplers.step!(rngs, state, ℓ, kernel)
+    push!(draws, copy(KineticSamplers.getparams(state)))    # d × K
 end
 ```
 
 `Θ` is `d × K`, one starting position per column, and `ℓ` is a LogDensityProblems log density
-with gradients. A sampling step returns the positions of one block of `n = sampler.n` steps.
+with gradients.
 
 `num_warmup` and the other lengths of the schedule count steps, not gradients: calls of
 [`KineticSamplers.step!`](@ref), or whole transitions for MAMS. The history records both
@@ -47,109 +49,103 @@ To run the chains with Reactant, pass a [`KineticSamplers.Target`](@ref) with th
 
 ```julia
 using ADTypes: AutoReactant
-using Reactant: Reactant, ReactantRNG
+using Reactant: Reactant, ReactantRNG, @trace
 
 target = KineticSamplers.Target(ℓ; backend = AutoReactant())
 rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
-state = KineticSamplers.initialize(rngs, target, sampler, Θ)
-while !KineticSamplers.warmup_done(sampler, state)
-    _, state = KineticSamplers.step_warmup(rngs, target, sampler, state)
-end
-positions, state = KineticSamplers.step(rngs, target, sampler, state)
+state = KineticSamplers.init(rngs, target, kernel, Θ)
+adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state)
+kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
 ```
 
-The steps run compiled programs cached in the target, so call them outside
-`Reactant.@compile`. [`KineticSamplers.initialize`](@ref) compiles them all before the first
-step, so no block waits on a compile: a block run for the warmup's adaptation and final blocks,
-which record no positions, one for its window blocks, which record only the window's rows, one
-for sampling, and programs for restarting stuck chains, for the Hessian-vector products of the
-stiff directions and for the curvature cap. The program of
-[`KineticSamplers.setparams!!`](@ref) compiles on its first call. A program is reused for calls
-with the same algorithm, block length, number of chains, and array types and shapes. The
-parameters keep their shapes at every refit, so each block run compiles once. The chains and
-parameters stay on the device.
+The warmup runs compiled programs cached in the target, so call it outside
+`Reactant.@compile`. [`KineticSamplers.init_adaptation`](@ref) compiles them all before the
+first block, so no block waits on a compile: a block run for the adaptation and final blocks,
+which record no positions, one for the window blocks, which record only the window's rows, and
+programs for restarting stuck chains, for the Hessian-vector products of the stiff directions
+and for the curvature cap. The program of [`KineticSamplers.setparams!!`](@ref) compiles on its
+first call. A program is reused for calls with the same algorithm, block length, number of
+chains, and array types and shapes. The parameters keep their shapes at every refit, so each
+block run compiles once. The chains and parameters stay on the device, and each block writes
+into the memory of `state`, so device memory does not grow with the number of blocks.
 
-Each block writes into the memory of the state passed in, so device memory does not grow with
-the number of blocks. Use only the returned state afterward. The positions a step returns, and
-[`KineticSamplers.getparams`](@ref)`(state)`, share memory with the new state until the next
-step: copy them to keep them.
-
-To run a sampling block in the same compiled program as other work, such as a move of the
-chains, call [`KineticSamplers.step!`](@ref) inside `Reactant.@compile` with the log density
-itself:
+Sampling after the warmup runs [`KineticSamplers.step!`](@ref) inside a function compiled with
+`Reactant.@compile`, with the log density itself, in the same program as other work such as a
+move of the chains. Pass it the kernel the warmup returned, whose parameters are on the device, and
+compile it after the warmup: the inverse mass of that kernel can have another type than the
+starting kernel's, such as a [`LowRankInverseMass`](@ref) in place of a vector.
 
 ```julia
-function iteration!(rngs, state, Θ′)
-    positions = KineticSamplers.step!(rngs, state, ℓ, sampler)
+function iteration!(rngs, state, Θ′, kernel)
+    @trace for _ in 1:100
+        KineticSamplers.step!(rngs, state, ℓ, kernel)
+    end
     KineticSamplers.setparams!!(ℓ, state, Θ′)
-    return positions
+    return nothing
 end
-program = Reactant.@compile iteration!(rngs, state, Θ′)
-positions = program(rngs, state, Θ′)
+program = Reactant.@compile iteration!(rngs, state, Θ′, kernel)
+program(rngs, state, Θ′, kernel)
 ```
 
-The block and the move write into the memory of `state`, which the program does not return, so
-each call reuses its buffers. `step!` leaves the counters reported by
-[`KineticSamplers.getstats`](@ref) as they were.
+The steps and the move write into the memory of `state`, which the program does not return, so
+each call reuses its buffers.
 
 `rngs` holds one generator per chain: a `ReactantRNG` with its seed on the device, which
-advances in place, or a host generator such as `Random.Xoshiro`, from which each step draws
+advances in place, or a host generator such as `Random.Xoshiro`, from which each block draws
 two numbers to seed a `ReactantRNG` (see [`KineticSamplers.backend_rngs`](@ref)). Equal host
 generators give equal warmups.
 
 ## Between blocks
 
-Code in the caller's loop runs between blocks. [`KineticSamplers.getstats`](@ref)`(state)`
-reports the phase of the last block (`:adaptation`, `:window` or `:final` during the warmup,
-`:sampling` after it), the blocks and steps per chain in that phase, the step size and
-trajectory length, the block's mean energy error variance or acceptance, and each chain's log
-density.
+Code in the caller's loop runs between blocks. [`KineticSamplers.getstats`](@ref)`(adapter)`
+reports the phase of the last block (`:adaptation`, `:window` or `:final`), the blocks taken,
+the steps per chain in that phase, the step size and trajectory length of the next block, and
+the last block's mean energy error variance or acceptance.
 
 To apply a move that leaves the target invariant, such as steps of another sampler, read the
 positions with [`KineticSamplers.getparams`](@ref) and write the new ones with
 [`KineticSamplers.setparams!!`](@ref), which keeps the velocities:
 
 ```julia
-while !KineticSamplers.warmup_done(sampler, state)
-    _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
+while !KineticSamplers.warmup_done(adapter)
+    KineticSamplers.step_warmup!(rngs, adapter, state, ℓ)
     Θ′ = my_move(copy(KineticSamplers.getparams(state)))    # d × K
-    state = KineticSamplers.setparams!!(ℓ, state, Θ′)
+    KineticSamplers.setparams!!(ℓ, state, Θ′)
 end
 ```
 
-The next block starts from the moved positions, and so do the rows of a window it starts. To
-switch to another sampler, start it from the current positions:
-`KineticSamplers.initialize(rngs, ℓ, other, copy(KineticSamplers.getparams(state)))`.
-
-[`KineticSamplers.setparameters!!`](@ref) replaces the parameters of the next blocks, for
-example with a smaller step size. The new parameters must have the same types, so that the
-compiled programs are reused. During the warmup the replacement lasts one block, after which
-the adaptation sets the parameters again.
+The next block starts from the moved positions, and so do the rows of a window it starts. The
+adapter holds no positions, so it needs no update after a move.
 
 ## Checkpoints
 
-A checkpoint is the state from [`KineticSamplers.to_host`](@ref), serialized together with the
-generators from [`KineticSamplers.saved_generator`](@ref), which are not part of the state.
-[`KineticSamplers.to_backend`](@ref) moves a saved state back to a target's backend for the
-same sampler. A warmup resumed from a checkpoint gives the same chains, parameters and history
-as one that was not interrupted:
+A checkpoint is the state and the adapter from [`KineticSamplers.to_host`](@ref), serialized
+together with the generators from [`KineticSamplers.saved_generator`](@ref).
+[`KineticSamplers.to_backend`](@ref) moves the saved state and adapter back to a target's
+backend. A warmup resumed from a checkpoint gives the same chains, kernel parameters and history as one
+that was not interrupted:
 
 ```julia
 using Serialization: serialize, deserialize
-while !KineticSamplers.warmup_done(sampler, state)
-    _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
-    KineticSamplers.getstats(state).block % 50 == 0 || continue
+while !KineticSamplers.warmup_done(adapter)
+    KineticSamplers.step_warmup!(rngs, adapter, state, target)
+    KineticSamplers.getstats(adapter).block % 50 == 0 || continue
+    saved = (
+        KineticSamplers.to_host(state), KineticSamplers.to_host(adapter),
+        map(KineticSamplers.saved_generator, rngs),
+    )
     # Write, then rename, so that "warmup.jls" is never partly written.
-    serialize("warmup.jls.tmp", (KineticSamplers.to_host(state), map(KineticSamplers.saved_generator, rngs)))
+    serialize("warmup.jls.tmp", saved)
     mv("warmup.jls.tmp", "warmup.jls"; force = true)
 end
 # In a new process, with generators of the same types:
-host, saved = deserialize("warmup.jls")
-foreach(KineticSamplers.restore_generator!, rngs, saved)
-state = KineticSamplers.to_backend(ℓ, sampler, host)
+host_state, host_adapter, generators = deserialize("warmup.jls")
+foreach(KineticSamplers.restore_generator!, rngs, generators)
+state = KineticSamplers.to_backend(target, host_state)
+adapter = KineticSamplers.to_backend(target, host_adapter)
 ```
 
-From the first record to the end of the adaptation, the state also holds the records for the
+From the first record to the end of the adaptation, the adapter also holds the records for the
 inverse-mass fits: about `2 d` `mass.capacity` numbers of the `store_eltype` of `mass`.
 
 ## The burn-in
@@ -282,9 +278,9 @@ steps, and the mean energy error. The warmup history holds them for every block.
 sampling steps, [`check_energy`](@ref)`(state)` throws when the variance of the last block
 exceeds 4 times the target or more than 1% of its steps diverge or are halved, so that a run
 whose step size is too large where the chains are stops instead of producing biased draws. The
-`step_warmup` that ends an MCLMC warmup runs this check on the blocks of its last phase, which
+`step_warmup!` that ends an MCLMC warmup runs this check (see [`KineticSamplers.warmup_check`](@ref)) on the blocks of its last phase, which
 run at the adapted step size: the final phase if there is one, else the last window, else the
-adaptation blocks after the last refit. The sampler's `check = false` turns it off.
+adaptation blocks after the last refit. `init_adaptation(…; check = false)` turns it off.
 
 The energy error variance cannot see a few stiff directions (see
 [Stiff modes in MCLMC](@ref)), so a run that passes the check can still be biased along them.

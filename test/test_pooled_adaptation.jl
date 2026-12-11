@@ -17,6 +17,8 @@ struct CappedTestSampler <: KineticSamplers.AbstractKineticAlgorithm end
 KineticSamplers.metropolis_adjusted(::CappedTestSampler) = false
 KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::WindowedTestSampler) = true
 KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTestSampler) = false
+KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::WindowedTestSampler) = 0.8
+KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTestSampler) = 2.6e-4
 
 @testset "pooled adaptation" begin
     @testset "the store keeps or drops a record's chains together: K = $K" for K in (1, 4)
@@ -902,7 +904,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
     end
 
     @testset "RecordMoments sums the monitored coordinates about a center" begin
-        params = KineticSamplers.IsokineticTuning(0.3, 2.0, ones(d))
+        params = KineticSamplers.IsokineticParams(0.3, 2.0, ones(d))
         chains = KineticSamplers.init_state(rngs(), ℓ, MCLMC(), Θ)
         center = collect(1.0:d)
         _, plain = KineticSamplers.run(rngs(), ℓ, MCLMC(), params, chains, 20)
@@ -1291,7 +1293,7 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
         chains = KineticSamplers.init_state(r, target, MCLMC(), Θ)
         expected = KineticSamplers.init_state(r_expected, ℓ, MCLMC(), Θ)
         @test chains.u == expected.u
-        params = KineticSamplers.IsokineticTuning(0.3, 2.0, ones(d))
+        params = KineticSamplers.IsokineticParams(0.3, 2.0, ones(d))
         recorder = KineticSamplers.RecordPositions()
         trace = KineticSamplers.init_trace(target, MCLMC(), params, chains, 5, recorder)
         KineticSamplers.advance!(r, chains, trace, target, MCLMC(), params, 5, recorder)
@@ -1477,27 +1479,33 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             ),
             ("MAMS", MAMS(), KineticSamplers.PooledAdaptation(1000)),
         ]
-        sampler = KineticSamplers.KineticSampler(alg; adaptation = adapt)
         expected_rngs = rngs()
-        state = KineticSamplers.initialize(expected_rngs, ℓ, sampler, Θ)
-        # Saving the state does not change the warmup.
+        kernel = KineticSamplers.KineticKernel(alg, start_params(alg, size(Θ, 1)))
+        state = KineticSamplers.init(expected_rngs, ℓ, kernel, Θ)
+        adapter = KineticSamplers.init_adaptation(expected_rngs, ℓ, kernel, adapt, state)
+        # Saving the state and adapter does not change the warmup.
         saved = []
         positions = []
         flags = []
-        while !KineticSamplers.warmup_done(sampler, state)
-            _, state = KineticSamplers.step_warmup(expected_rngs, ℓ, sampler, state)
+        while !KineticSamplers.warmup_done(adapter)
+            kernel = KineticSamplers.step_warmup!(expected_rngs, adapter, state, ℓ)
             io = IOBuffer()
-            serialize(io, (KineticSamplers.to_host(state), map(KineticSamplers.saved_generator, expected_rngs)))
+            serialize(
+                io, (
+                    KineticSamplers.to_host(state), KineticSamplers.to_host(adapter),
+                    map(KineticSamplers.saved_generator, expected_rngs),
+                )
+            )
             push!(saved, take!(io))
-            push!(positions, (; state.phase, state.block, state.steps))
-            pstate = state.warmup.pstate
-            push!(flags, (; pstate.burn_in, refit = state.phase === :adaptation && last(pstate.history.refit)))
+            stats = KineticSamplers.getstats(adapter)
+            push!(positions, (; stats.phase, stats.block, stats.steps))
+            push!(flags, (; adapter.burn_in, refit = stats.phase === :adaptation && last(adapter.history.refit)))
         end
-        expected = state
+        expected, expected_adapter = state, adapter
         chains, params, history = pooled_warmup(rngs(), ℓ, adapt, alg, Θ)
         @test chains.θ == KineticSamplers.getparams(expected)
-        @test KineticSamplers.leaves(params) == KineticSamplers.leaves(KineticSamplers.parameters(expected))
-        @test isequal(history, KineticSamplers.warmup_history(expected))
+        @test KineticSamplers.leaves(params) == KineticSamplers.leaves(KineticSamplers.to_host(kernel.params))
+        @test isequal(history, KineticSamplers.warmup_history(expected_adapter))
         @test [p.block for p in positions] == eachindex(positions)
         last_adaptation = findlast(p -> p.phase === :adaptation, positions)
         refit_window = findfirst(p -> p.phase === :window, positions)
@@ -1530,53 +1538,40 @@ KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTest
             )
             @test flags[refit_window - 1].refit
         end
+        target = KineticSamplers.Target(ℓ)
         function restored(block)
-            host, generators = deserialize(IOBuffer(saved[block]))
+            host_state, host_adapter, generators = deserialize(IOBuffer(saved[block]))
             r = [Xoshiro(1) for _ in 1:K]
             foreach(KineticSamplers.restore_generator!, r, generators)
-            return r, KineticSamplers.to_backend(ℓ, sampler, host)
+            return r, KineticSamplers.to_backend(target, host_state),
+                KineticSamplers.to_backend(target, host_adapter)
         end
-        function finish(r, state)
-            while !KineticSamplers.warmup_done(sampler, state)
-                _, state = KineticSamplers.step_warmup(r, ℓ, sampler, state)
-            end
-            return state
+        function finished(r, state, adapter)
+            KineticSamplers.warmup!(r, adapter, state, ℓ)
+            return same_state(state, expected) && same_adapter(adapter, expected_adapter)
         end
         @testset "stopped after a block: $stage" for (stage, block) in stops
-            r, state = restored(block)
-            @test (; state.phase, state.block, state.steps) == positions[block]
+            r, state, adapter = restored(block)
+            stats = KineticSamplers.getstats(adapter)
+            @test (; stats.phase, stats.block, stats.steps) == positions[block]
             # The records are released when the adaptation ends.
-            store = state.warmup.pstate.store
-            if state.warmup.stage === :adaptation
+            store = adapter.store
+            if adapter.stage === :adaptation
                 @test isempty(store.records) == flags[block].burn_in
             else
                 @test isempty(store.records) && isempty(store.slots)
                 @test size(store.positions, 2) == size(store.grads, 2) == 0
             end
-            @test same_state(finish(r, state), expected)
+            @test finished(r, state, adapter)
             @test r == expected_rngs
-            r, state = restored(block)
-            state = KineticSamplers.setparams!!(ℓ, state, copy(KineticSamplers.getparams(state)))
-            @test same_state(finish(r, state), expected)
-            r, state = restored(block)
+            r, state, adapter = restored(block)
+            KineticSamplers.setparams!!(ℓ, state, copy(KineticSamplers.getparams(state)))
+            @test finished(r, state, adapter)
+            r, state, adapter = restored(block)
             moved = KineticSamplers.getparams(state) .+ 0.1
-            state = KineticSamplers.setparams!!(ℓ, state, moved)
+            KineticSamplers.setparams!!(ℓ, state, moved)
             @test KineticSamplers.getparams(state) == moved
-            @test !same_state(finish(r, state), expected)
+            @test !finished(r, state, adapter)
         end
-    end
-
-    @testset "a state continues only with the adaptation it was started with" begin
-        adapt = KineticSamplers.PooledAdaptation(2000; block = 10, refits = (0.1, 0.3))
-        sampler = KineticSamplers.KineticSampler(MCLMC(); adaptation = adapt)
-        state = KineticSamplers.initialize(rngs(), ℓ, sampler, Θ)
-        host = KineticSamplers.to_host(state)
-        other = KineticSamplers.KineticSampler(
-            MCLMC(); adaptation = KineticSamplers.PooledAdaptation(3000; block = 10, refits = (0.1, 0.3))
-        )
-        @test_throws "the state's adaptation differs from the sampler's in num_warmup" KineticSamplers.to_backend(
-            ℓ, other, host
-        )
-        @test same_state(KineticSamplers.to_backend(ℓ, sampler, host), state)
     end
 end

@@ -62,7 +62,7 @@ abstract type MAMSRefresh end
 
 The [`MAMS`](@ref) refresh that draws a new velocity at the start of each transition only and
 a number of steps `n` independently of the state, so that its mean is
-`trajectory_length / step_size` (see [`IsokineticTuning`](@ref)).
+`trajectory_length / step_size` (see [`IsokineticParams`](@ref)).
 """
 struct FullRefresh <: MAMSRefresh end
 
@@ -152,7 +152,7 @@ instead. Its draws are biased by the integration error, which a small enough
 `step_size` controls.
 
 A step is `n` integrator steps of `step_size / n`, with `n` the `substeps` of the
-[`IsokineticTuning`](@ref). A step whose energy error exceeds `max_error * √d` in
+[`IsokineticParams`](@ref). A step whose energy error exceeds `max_error * √d` in
 magnitude, or is not finite, is redone from the same start as `2^k n` integrator steps of
 `step_size / (2^k n)`, for the smallest `k` up to `max_step_halvings` that brings the energy
 error within `max_error * √d`. Every step advances the dynamics by the same time `step_size`,
@@ -222,7 +222,7 @@ it redoes a step with half the step size, which [`EnergyNewton`](@ref) counts fo
 max_energy_error(alg::MCLMC) = alg.max_error
 
 """
-    IsokineticTuning(step_size, trajectory_length, inverse_mass, substeps=1)
+    IsokineticParams(step_size, trajectory_length, inverse_mass, substeps=1)
 
 The tuned parameters of [`MAMS`](@ref) and [`MCLMC`](@ref): the integrator step size, the
 trajectory length (the mean distance of a MAMS trajectory, and the velocity decorrelation
@@ -231,12 +231,12 @@ distance of MCLMC), the inverse mass (a vector holding its diagonal, or a
 `step_size / substeps` in each step of time `step_size`; MAMS takes `substeps = 1`. Distances
 are in the coordinates whitened by the inverse mass, in which the velocity has unit length.
 """
-struct IsokineticTuning{T, L, V, N}
+struct IsokineticParams{T, L, V, N}
     step_size::T
     trajectory_length::L
     inverse_mass::V
     substeps::N
-    function IsokineticTuning{T, L, V, N}(
+    function IsokineticParams{T, L, V, N}(
             step_size, trajectory_length, inverse_mass, substeps
         ) where {T, L, V, N}
         step_size isa Real && !(isfinite(step_size) && step_size > 0) &&
@@ -249,8 +249,8 @@ struct IsokineticTuning{T, L, V, N}
     end
 end
 
-IsokineticTuning(step_size, trajectory_length, inverse_mass, substeps = 1) =
-    IsokineticTuning{
+IsokineticParams(step_size, trajectory_length, inverse_mass, substeps = 1) =
+    IsokineticParams{
     typeof(step_size), typeof(trajectory_length), typeof(inverse_mass), typeof(substeps),
 }(step_size, trajectory_length, inverse_mass, substeps)
 

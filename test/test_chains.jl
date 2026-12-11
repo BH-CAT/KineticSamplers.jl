@@ -13,7 +13,7 @@ KineticSamplers.init(rng, ℓ, ::RandomWalk, θ) =
     RandomWalkState(θ, LogDensityProblems.logdensity_and_gradient(ℓ, θ)...)
 
 function KineticSamplers.step_single!(rng, state, ℓ, kernel::KineticSamplers.KineticKernel{RandomWalk})
-    proposal = state.θ .+ kernel.tuning .* randn(rng, length(state.θ))
+    proposal = state.θ .+ kernel.params .* randn(rng, length(state.θ))
     logp, grad = LogDensityProblems.logdensity_and_gradient(ℓ, proposal)
     accepted = log(rand(rng)) < logp - state.logp[]
     if accepted
@@ -31,9 +31,9 @@ end
     ℓ = CorrelatedGaussian(zeros(d), A * A' / d + 0.1I)
     Θ = randn(Xoshiro(1), d, K)
     samplers = [
-        ("WALNUTS", WALNUTS(), WalnutsTuning(0.5, ones(d))),
-        ("MAMS", MAMS(; thin = 2, shared_steps = false), IsokineticTuning(0.4, 1.5, ones(d))),
-        ("MCLMC", MCLMC(), IsokineticTuning(0.4, 1.5, ones(d))),
+        ("WALNUTS", WALNUTS(), WalnutsParams(0.5, ones(d))),
+        ("MAMS", MAMS(; thin = 2, shared_steps = false), IsokineticParams(0.4, 1.5, ones(d))),
+        ("MCLMC", MCLMC(), IsokineticParams(0.4, 1.5, ones(d))),
     ]
 
     @testset "chains run as separate chains: $name" for (name, alg, params) in samplers
@@ -90,7 +90,7 @@ end
     end
 
     @testset "the sampler follows the log density" begin
-        alg, params = WALNUTS(), WalnutsTuning(0.5, ones(d))
+        alg, params = WALNUTS(), WalnutsParams(0.5, ones(d))
         state = KineticSamplers.init(Xoshiro(1), ℓ, alg, Θ[:, 1])
         @test_throws MethodError KineticSamplers.init(alg, ℓ, Θ[:, 1])
         @test_throws MethodError KineticSamplers.kernel_step(Xoshiro(1), alg, ℓ, params, state)
@@ -100,7 +100,7 @@ end
 
     @testset "MAMS chains share their numbers of steps" begin
         alg = MAMS(; thin = 2)
-        params = IsokineticTuning(0.4, 1.5, ones(d))
+        params = IsokineticParams(0.4, 1.5, ones(d))
         chains = KineticSamplers.init_state([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
         new_chains, trace =
             KineticSamplers.run([Xoshiro(10 + k) for k in 1:K], ℓ, alg, params, chains, n)
@@ -122,8 +122,8 @@ end
     end
 
     # Each case also asserts, from the steps' infos, that it reached the situation it tests.
-    walnuts_params(h) = WalnutsTuning(h, ones(d))
-    isokinetic_params(h, L) = IsokineticTuning(h, L, ones(d))
+    walnuts_params(h) = WalnutsParams(h, ones(d))
+    isokinetic_params(h, L) = IsokineticParams(h, L, ones(d))
     @testset "draws per step bound a step's draws: $name" for (name, alg, params, reached) in [
             ("MCLMC", MCLMC(), isokinetic_params(0.4, 1.5), infos -> true),
             (
@@ -224,7 +224,7 @@ end
     end
 
     @testset "setparams!! moves the chains and keeps their velocities" begin
-        kernel = KineticKernel(MCLMC(), IsokineticTuning(0.4, 1.5, ones(d)))
+        kernel = KineticKernel(MCLMC(), IsokineticParams(0.4, 1.5, ones(d)))
         for (rngs, start) in ((Xoshiro(1), Θ[:, 1]), ([Xoshiro(k) for k in 1:K], Θ))
             state = KineticSamplers.init(rngs, ℓ, kernel, start)
             u = copy(state.u)

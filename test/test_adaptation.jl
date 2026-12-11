@@ -89,7 +89,7 @@
         expected, expected_trace = KineticSamplers.run(rng, target, with_opening, alg, astate, 120)
         @test state.θ == expected.state.θ
         expected_params = KineticSamplers.parameters(with_opening, expected)
-        for name in fieldnames(WalnutsTuning)
+        for name in fieldnames(WalnutsParams)
             @test getfield(params, name) == getfield(expected_params, name)
         end
         @test trace.positions == expected_trace.positions
@@ -141,7 +141,7 @@
             stepped, _ = KineticSamplers.kernel_step(rng, target, with_opening, alg, stepped)
         end
         @test stepped.state.θ == astate.state.θ
-        for name in fieldnames(WalnutsTuning)
+        for name in fieldnames(WalnutsParams)
             @test getfield(KineticSamplers.parameters(with_opening, stepped), name) ==
                 getfield(KineticSamplers.parameters(with_opening, astate), name)
         end
@@ -166,7 +166,7 @@
         ran, trace = KineticSamplers.run(Xoshiro(1), target, adapt, alg, astate, 100)
         @test trace.step_size == step_sizes
         @test trace.positions[:, end] == stepped.state.θ
-        for name in fieldnames(WalnutsTuning)
+        for name in fieldnames(WalnutsParams)
             @test getfield(KineticSamplers.parameters(adapt, ran), name) ==
                 getfield(KineticSamplers.parameters(adapt, stepped), name)
         end

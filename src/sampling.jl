@@ -26,6 +26,10 @@ function step!(rngs::AbstractVector, state, ℓ, kernel::KineticKernel)
     return step_chains!(rngs, state, step_density(ℓ), kernel)
 end
 
+# Throws where `step!` cannot run on these generators and positions: the Reactant extension adds
+# the methods.
+check_traceable(rngs, θ) = nothing
+
 """
     KineticSamplers.step_single!(rng, state, ℓ, kernel::KineticKernel)
 
@@ -42,11 +46,11 @@ An algorithm with [`stepping_style`](@ref) `OnePieceStep()` (the default) define
 
 and one with `LoopedStep()` defines instead the five functions of the loop
 
-    m = start_step(rng, ℓ, alg, tuning, state)
+    m = start_step(rng, ℓ, alg, params, state)
     while advancing(alg, m)
-        m = advance_step(rng, ℓ, alg, tuning, m)
+        m = advance_step(rng, ℓ, alg, params, m)
     end
-    state′, info = finish_step(rng, alg, tuning, state, m)
+    state′, info = finish_step(rng, alg, params, state, m)
 
 that the generic method of `step_single!` runs, where `m` holds the step in progress, `state`
 has its log density as a number, and the loop is left out when `may_advance(alg)` is false.
@@ -60,7 +64,7 @@ step_single!(rng, state, ℓ, kernel::KineticKernel) = step_in_place!(rng, state
 
 # Steps the one chain `state` with the out-of-place `kernel_step` and writes the result into it.
 function step_in_place!(rng, state, ℓ, kernel)
-    next, info = kernel_step(rng, ℓ, kernel.alg, kernel.tuning, scalar_leaves(state))
+    next, info = kernel_step(rng, ℓ, kernel.alg, kernel.params, scalar_leaves(state))
     assign_leaves!(state, next)
     return info
 end
@@ -106,7 +110,7 @@ kernel_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, state) =
     kernel_step(stepping_style(alg), rng, ℓ, alg, params, state)
 
 """
-    KineticSamplers.start_step(rng, ℓ, alg, tuning, state)
+    KineticSamplers.start_step(rng, ℓ, alg, params, state)
 
 For a `LoopedStep` algorithm, the step in progress at the start of a step from `state` (see
 [`KineticSamplers.step!`](@ref)): a struct, tuple or named tuple of arrays and numbers.
@@ -130,14 +134,14 @@ Reactant.
 function advancing end
 
 """
-    KineticSamplers.advance_step(rng, ℓ, alg, tuning, m)
+    KineticSamplers.advance_step(rng, ℓ, alg, params, m)
 
 The step in progress `m` of `alg` after at most one more integrator step.
 """
 function advance_step end
 
 """
-    KineticSamplers.finish_step(rng, alg, tuning, state, m)
+    KineticSamplers.finish_step(rng, alg, params, state, m)
 
 `(state′, info)` from the step in progress `m` of the step of `alg` from `state`.
 """

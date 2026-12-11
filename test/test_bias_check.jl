@@ -1,4 +1,4 @@
-using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
+using KineticSamplers: MCLMC, IsokineticParams, LowRankInverseMass
 
 @testset "bias check" begin
     K, dim = 4, 200
@@ -15,7 +15,7 @@ using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
                 ),
             ),
         ]
-        params = IsokineticTuning(0.5, 10.0, inverse_mass)
+        params = IsokineticParams(0.5, 10.0, inverse_mass)
         chains = KineticSamplers.init_state(rngs(), target, MCLMC(), start)
         _, plain = KineticSamplers.run(rngs(), target, MCLMC(), params, chains, 50)
         _, moments = KineticSamplers.run_recorded(
@@ -31,11 +31,15 @@ using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
         @test !haskey(moments, :positions)
     end
 
-    sampler(params) = KineticSamplers.KineticSampler(
-        MCLMC(); adaptation = params, n = 1000, recorder = KineticSamplers.NoPositions()
-    )
-    started(r, params) = KineticSamplers.initialize(r, target, sampler(params), start)
-    warmed(r, params) = last(KineticSamplers.step(r, target, sampler(params), started(r, params)))
+    kernel(params) = KineticSamplers.KineticKernel(MCLMC(), params)
+    started(r, params) = KineticSamplers.init(r, target, kernel(params), start)
+    function warmed(r, params)
+        state = started(r, params)
+        recorder = KineticSamplers.NoPositions()
+        trace = KineticSamplers.init_trace(target, MCLMC(), params, state, 1000, recorder)
+        KineticSamplers.advance!(r, state, trace, target, MCLMC(), params, 1000, recorder)
+        return state
+    end
 
     stiff_variance(params, chains, r) = begin
         _, trace = KineticSamplers.run(r, target, MCLMC(), params, chains, 20_000)
@@ -47,12 +51,12 @@ using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
 
     @testset "the step size shrinks until the bias is within the tolerances: h = $h" for h in
         (0.3, 1.5)
-        params = IsokineticTuning(h, 10.0, ones(dim))
+        params = IsokineticParams(h, 10.0, ones(dim))
         r = rngs()
         state = warmed(r, params)
         θ = copy(KineticSamplers.getparams(state))
-        checked, rounds = KineticSamplers.tune_step_size(r, target, sampler(params), state, tight)
-        tuned = KineticSamplers.parameters(checked)
+        tuned_kernel, rounds = KineticSamplers.tune_step_size(r, target, kernel(params), state, tight)
+        tuned = tuned_kernel.params
         @test first(rounds).step_size == h
         @test all(
             rounds[i + 1].step_size ≈ rounds[i].step_size / min(sqrt(rounds[i].excess), 4)
@@ -62,24 +66,23 @@ using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
         @test last(rounds).accepted && !any(round -> round.accepted, rounds[1:(end - 1)])
         @test tuned.step_size == last(rounds).step_size
         @test tuned.trajectory_length == params.trajectory_length && tuned.substeps == 1
-        @test KineticSamplers.getparams(checked) != θ
-        @test checked.phase === :sampling && checked.block == 1
-        @test abs(stiff_variance(tuned, checked.chains, r) - 1) < 0.05
+        @test KineticSamplers.getparams(state) != θ
+        @test abs(stiff_variance(tuned, state, r) - 1) < 0.05
         if h == 0.3
             @test only(rounds).step_size == 0.3
         else
             @test length(rounds) > 1
-            @test abs(stiff_variance(params, checked.chains, rngs()) - 1) > 0.1
+            @test abs(stiff_variance(params, state, rngs()) - 1) > 0.1
             @test abs(first(rounds).worst_variance.bias) > 0.1
         end
     end
 
     @testset "the tuning reports each round" begin
-        params = IsokineticTuning(1.5, 10.0, ones(dim))
+        params = IsokineticParams(1.5, 10.0, ones(dim))
         r = rngs()
         reported = []
         _, rounds = KineticSamplers.tune_step_size(
-            r, target, sampler(params), started(r, params), tight;
+            r, target, kernel(params), started(r, params), tight;
             report = round -> push!(reported, round)
         )
         @test length(rounds) > 1
@@ -87,29 +90,24 @@ using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
     end
 
     @testset "coordinates the check cannot resolve do not raise the substeps" begin
-        params = IsokineticTuning(0.3, 10.0, ones(dim))
+        params = IsokineticParams(0.3, 10.0, ones(dim))
         r = rngs()
         # Two blocks of five steps resolve no moment to 1e-3.
         short = KineticSamplers.BiasCheck(;
             steps = 10, batch = 5, max_mean_bias = 1.0e-3, max_variance_bias = 1.0
         )
         state = started(r, params)
-        measured, estimate = KineticSamplers.measure_bias(r, target, sampler(params), state, short)
-        @test KineticSamplers.parameters(measured) == params && measured.block == 0
+        estimate = KineticSamplers.measure_bias(r, target, kernel(params), state, short)
         @test estimate.substeps == 1
         @test estimate.unresolved_means > 0
         @test estimate.unresolved_variances == 0
     end
 
     @testset "the focus coordinates have their own tolerances" begin
-        params = IsokineticTuning(1.0, 10.0, ones(dim))
+        params = IsokineticParams(1.0, 10.0, ones(dim))
         r = rngs()
         state = warmed(r, params)
-        measure(check) = last(
-            KineticSamplers.measure_bias(
-                copy.(r), target, sampler(params), KineticSamplers.to_host(state), check
-            )
-        )
+        measure(check) = KineticSamplers.measure_bias(copy.(r), target, kernel(params), copy(state), check)
         # The stiff coordinates' variance bias, about 0.05, is within ESS 100's tolerance.
         wide = measure(KineticSamplers.BiasCheck(; steps = 4000))
         @test wide.accepted && wide.worst_variance.monitored in (1, 2)
@@ -145,11 +143,11 @@ using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
     end
 
     @testset "an undecided round doubles its run length" begin
-        params = IsokineticTuning(1.0, 10.0, ones(dim))
+        params = IsokineticParams(1.0, 10.0, ones(dim))
         r = rngs()
         check = KineticSamplers.BiasCheck(; steps = 1000, max_steps = 4000, focus = 1:2, focus_ess = 2000)
         _, rounds = KineticSamplers.tune_step_size(
-            r, target, sampler(params), warmed(r, params), check; max_rounds = 3
+            r, target, kernel(params), warmed(r, params), check; max_rounds = 3
         )
         @test [round.steps for round in rounds] == [1000, 2000, 4000]
         @test all(round -> round.step_size == 1.0, rounds)
@@ -157,7 +155,7 @@ using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
     end
 
     @testset "the tuning stops at its budget" begin
-        params = IsokineticTuning(1.5, 10.0, ones(dim))
+        params = IsokineticParams(1.5, 10.0, ones(dim))
         r = rngs()
         strict = KineticSamplers.BiasCheck(;
             steps = 40, batch = 20, max_mean_bias = 1.0e-9, max_variance_bias = 1.0e-9
@@ -165,43 +163,22 @@ using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
         tuned, rounds = @test_logs (
             :warn, r"^the bias check stops at its budget of 100 coupled steps per chain after 2 rounds",
         ) KineticSamplers.tune_step_size(
-            r, target, sampler(params), started(r, params), strict; max_total_steps = 100
+            r, target, kernel(params), started(r, params), strict; max_total_steps = 100
         )
         @test length(rounds) == 2 && sum(round -> round.steps, rounds) <= 100
-        @test KineticSamplers.parameters(tuned).step_size < last(rounds).step_size
+        @test tuned.params.step_size < last(rounds).step_size
         # The first round runs whatever the budget; a rejected one then stops at it.
         _, first_only = @test_logs (:warn,) match_mode = :any KineticSamplers.tune_step_size(
-            r, target, sampler(params), started(r, params), strict; max_total_steps = 10
+            r, target, kernel(params), started(r, params), strict; max_total_steps = 10
         )
         @test length(first_only) == 1
         @test_throws "max_total_steps must be positive or nothing, got 0" KineticSamplers.tune_step_size(
-            r, target, sampler(params), started(r, params), strict; max_total_steps = 0
-        )
-    end
-
-    @testset "the checks run on a state's chains" begin
-        params = IsokineticTuning(0.5, 10.0, ones(dim))
-        r = rngs()
-        state = started(r, params)
-        @test_throws "the state has run no block" KineticSamplers.energy_statistics(state)
-        _, state = KineticSamplers.step(r, target, sampler(params), state)
-        statistics = KineticSamplers.energy_statistics(state)
-        @test statistics == KineticSamplers.energy_statistics(state.trace, dim)
-        loose = (; max_divergent = 1, max_halved = 1)
-        @test KineticSamplers.check_energy(state; desired_energy_var = 1.0, loose...) == statistics
-        @test_throws "energy error variance per dimension" KineticSamplers.check_energy(
-            state; desired_energy_var = 1.0e-12, loose...
-        )
-        other = KineticSamplers.KineticSampler(
-            MCLMC(; max_step_halvings = 0); adaptation = params, n = 1000
-        )
-        @test_throws "the state's algorithm" KineticSamplers.measure_bias(
-            r, target, other, state, KineticSamplers.BiasCheck()
+            r, target, kernel(params), started(r, params), strict; max_total_steps = 0
         )
     end
 
     @testset "argument checks" begin
-        params = IsokineticTuning(1.5, 10.0, ones(dim))
+        params = IsokineticParams(1.5, 10.0, ones(dim))
         r = rngs()
         state() = started(r, params)
         strict = KineticSamplers.BiasCheck(;
@@ -210,11 +187,11 @@ using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
         tuned, rounds = @test_logs (
             :warn,
             r"^the bias check accepts no step size in max_rounds = 1 rounds, the last at step size 1.5; using step size 0.375, whose bias is not measured$",
-        ) KineticSamplers.tune_step_size(r, target, sampler(params), state(), strict; max_rounds = 1)
+        ) KineticSamplers.tune_step_size(r, target, kernel(params), state(), strict; max_rounds = 1)
         @test only(rounds).rejected && only(rounds).excess > 16
-        @test KineticSamplers.parameters(tuned).step_size == 0.375 && !only(rounds).accepted
+        @test tuned.params.step_size == 0.375 && !only(rounds).accepted
         @test_throws "max_rounds must be at least 1, got 0" KineticSamplers.tune_step_size(
-            r, target, sampler(params), state(), strict; max_rounds = 0
+            r, target, kernel(params), state(), strict; max_rounds = 0
         )
         @test_throws "steps must be a multiple of batch of at least 2 batches, got 300 and 250" KineticSamplers.BiasCheck(; steps = 300)
         @test_throws "steps must be a multiple of batch of at least 2 batches, got 250 and 250" KineticSamplers.BiasCheck(; steps = 250)
@@ -228,10 +205,10 @@ using KineticSamplers: MCLMC, IsokineticTuning, LowRankInverseMass
         @test_throws "max_steps must be a multiple of batch of at least steps, got 1000, with steps 2000 and batch 250" KineticSamplers.BiasCheck(; max_steps = 1000)
         @test_throws "max_steps must be a multiple of batch of at least steps, got 2100, with steps 2000 and batch 250" KineticSamplers.BiasCheck(; max_steps = 2100)
         @test_throws "the bias check's focus holds coordinates beyond the dimension 200" KineticSamplers.measure_bias(
-            r, target, sampler(params), state(), KineticSamplers.BiasCheck(; focus = [dim + 1])
+            r, target, kernel(params), state(), KineticSamplers.BiasCheck(; focus = [dim + 1])
         )
         @test_throws "steps must be a multiple of the batch 250 of at least 2 batches, got 300" KineticSamplers.measure_bias(
-            r, target, sampler(params), state(), KineticSamplers.BiasCheck(); steps = 300
+            r, target, kernel(params), state(), KineticSamplers.BiasCheck(); steps = 300
         )
         focused = KineticSamplers.BiasCheck(; focus = 1:2, focus_ess = 400)
         @test focused.focus == [1, 2] && focused.max_mean_bias == 0.1 && focused.focus_mean_bias == 0.05

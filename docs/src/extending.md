@@ -12,7 +12,7 @@ of [`MAMS`](@ref) and [`MCLMC`](@ref) (src/isokinetic.jl) are worked examples.
 ## Values the package takes apart
 
 `K` chains and the Reactant extension stack, batch and rebuild an algorithm's state, its
-tuning and, for a looped step, the step in progress, field by
+kernel parameters and, for a looped step, the step in progress, field by
 field: each must be an array, a number, or a struct, tuple or named tuple of these, and a struct
 must be constructible from its fields in order (the default constructor). The state also needs:
 
@@ -23,8 +23,8 @@ must be constructible from its fields in order (the default constructor). The st
 
 ## Stepping: `step_single!`
 
-[`KineticSamplers.step!`](@ref), [`KineticSamplers.run`](@ref) and the steps of a
-[`KineticSampler`](@ref) all step an algorithm one chain at a time. An algorithm defines
+[`KineticSamplers.step!`](@ref), [`KineticSamplers.run`](@ref) and the warmup blocks of a
+[`PooledAdaptation`](@ref) all step an algorithm one chain at a time. An algorithm defines
 [`KineticSamplers.init`](@ref), [`info_vectors`](@ref), and either a method of
 `step_single!(rng, state, ℓ, kernel::KineticKernel{<:MyAlg})` or, with
 [`LoopedStep`](@ref) as its [`stepping_style`](@ref), the five functions of the loop. It may
@@ -73,9 +73,12 @@ default_step_size
 
 ### `PooledAdaptation`
 
-[`PooledAdaptation`](@ref) adapts any algorithm that defines [`block_target`](@ref),
-[`block_time`](@ref), [`has_window`](@ref), [`sampler_parameters`](@ref) and, unless
-`step_size` is given, [`default_step_size`](@ref).
+[`PooledAdaptation`](@ref) adapts any algorithm that defines [`kernel_params`](@ref), whose result
+has the fields `step_size` and `inverse_mass` that the warmup starts from. A method of
+[`block_target`](@ref) gives the step-size rule a default target; without one, the adaptation
+must set `target_accept` or `desired_energy_var`. [`block_time`](@ref), [`has_window`](@ref),
+[`sampler_parameters`](@ref) and [`warmup_check`](@ref) have defaults: a record every block,
+no window, the parameters from [`kernel_params`](@ref), and no check at the end of the warmup.
 With a window it also needs [`window_parameters`](@ref), [`window_factor`](@ref) and
 [`window_trajectory_length`](@ref); with the curvature cap (by default for unadjusted algorithms)
 and no `max_mode_phase`, [`default_mode_phase`](@ref). `init` checks these, since the warmup
@@ -83,6 +86,7 @@ first calls them partway through. [`default_final_length`](@ref) and [`block_ran
 optional.
 
 ```@docs
+kernel_params
 block_target
 block_range
 block_time
@@ -99,7 +103,7 @@ default_final_length
 ### `IsokineticAdaptation`
 
 [`IsokineticAdaptation`](@ref) adapts subtypes of [`AbstractIsokinetic`](@ref), whose
-parameters are [`IsokineticTuning`](@ref), that define [`initial_trajectory`](@ref) and,
+parameters are [`IsokineticParams`](@ref), that define [`initial_trajectory`](@ref) and,
 unless given `trajectory` and `step_size`, [`default_trajectory`](@ref) and
 [`default_step_size`](@ref). With [`AutocorrelationTrajectory`](@ref) they also define
 [`autocorrelation_trajectory_length`](@ref), which `init` checks, and

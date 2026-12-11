@@ -10,11 +10,14 @@ const DEFAULT_REFITS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
                      trajectory_rows=:all, trajectory_quantile=nothing,
                      refit_trajectory_step=1, final=nothing,
                      curvature_cap=nothing, curvature_positions=200, curvature_iterations=12,
-                     curvature_quantile=0.99, max_mode_phase=nothing, max_mode_bias=nothing)
+                     curvature_quantile=0.99, max_mode_phase=nothing, max_mode_bias=nothing,
+                     warmup_alg=nothing)
 
-Adaptation of one set of parameters shared by `K` chains over `num_warmup` steps
-per chain, run by [`KineticSamplers.step_warmup`](@ref) of a [`KineticSampler`](@ref) on the
-host between compiled runs of `block` steps of all chains. Every length and fraction of the schedule (`num_warmup`, `refits`,
+Adaptation of one set of tuning parameters shared by `K` chains over `num_warmup` steps
+per chain, run by [`KineticSamplers.step_warmup!`](@ref) on the host between compiled runs of
+`block` steps of all chains (see [`KineticSamplers.init_adaptation`](@ref)). The blocks run
+`warmup_alg`, by default the kernel's algorithm; it must have the algorithm's type (for
+example [`MCLMC`](@ref) without step halvings). Every length and fraction of the schedule (`num_warmup`, `refits`,
 `window`, `final`, `mass.num_warmup` and so `mass.stiff.from`) counts steps, calls of
 [`KineticSamplers.step!`](@ref) (for MAMS, transitions of `trajectory_steps` integrator steps),
 whatever the number of gradients each one takes. By default `block` gives about 300 blocks per
@@ -87,7 +90,7 @@ fit. The schedule settings of `mass` are not used; its schedule is set for `num_
 toward `num_warmup`.
 
 The trajectory length is `trajectory_steps` times the step size for MAMS during adaptation. For
-MCLMC it starts at `√d`. With `refit_window` positive (by default 0, no refit windows), after
+MCLMC it starts at the kernel's. With `refit_window` positive (by default 0, no refit windows), after
 each refit a refit window of `refit_window` steps per chain runs at the current step size and
 trajectory length, and the adaptation continues at the trajectory
 length the window gives, so that it explores at a trajectory length near the one it samples
@@ -145,7 +148,7 @@ cap costs one Hessian-vector product per Lanczos step and position, reported as 
 `2 curvature_iterations positions / K` gradients per chain, which do not count toward
 `num_warmup`.
 """
-struct PooledAdaptation{T, H, R}
+struct PooledAdaptation{T, H, R, W}
     num_warmup::Int
     block::Union{Int, Nothing}
     refits::Vector{T}
@@ -174,6 +177,7 @@ struct PooledAdaptation{T, H, R}
     curvature_quantile::T
     max_mode_phase::Union{T, Nothing}
     max_mode_bias::Union{T, Nothing}
+    warmup_alg::W
 end
 
 function PooledAdaptation(
@@ -185,7 +189,8 @@ function PooledAdaptation(
         trajectory_rows = :all, trajectory_quantile = nothing, refit_trajectory_step = 1,
         final = nothing,
         curvature_cap = nothing, curvature_positions = 200, curvature_iterations = 12,
-        curvature_quantile = 0.99, max_mode_phase = nothing, max_mode_bias = nothing
+        curvature_quantile = 0.99, max_mode_phase = nothing, max_mode_bias = nothing,
+        warmup_alg = nothing
     )
     num_warmup >= 1 || throw(ArgumentError("num_warmup must be at least 1, got $num_warmup"))
     isnothing(block) || block >= 1 ||
@@ -271,7 +276,7 @@ function PooledAdaptation(
             typeof(refit_trajectory_step)
         )
     )
-    return PooledAdaptation{T, typeof(mass), typeof(step_size_rule)}(
+    return PooledAdaptation{T, typeof(mass), typeof(step_size_rule), typeof(warmup_alg)}(
         num_warmup, block, collect(T, refits), mass, step_size_rule, target_accept,
         desired_energy_var, burn_in_factor,
         burn_in_accept, trajectory_steps, record_length, record_steps, min_refit_blocks, window,
@@ -279,7 +284,7 @@ function PooledAdaptation(
         trajectory_quantile isa Real ? T(trajectory_quantile) : trajectory_quantile,
         refit_trajectory_step, final, curvature_cap,
         curvature_positions, curvature_iterations, curvature_quantile, max_mode_phase,
-        max_mode_bias
+        max_mode_bias, warmup_alg
     )
 end
 
@@ -323,11 +328,23 @@ end
 
 The target of the step-size rule of `adapt` for `alg`: an acceptance rate for an adjusted
 sampler (see [`metropolis_adjusted`](@ref)), the variance of the energy error per dimension for
-an unadjusted one.
+an unadjusted one. An algorithm may define a method that supplies a default; without one,
+`adapt` must set `target_accept` or `desired_energy_var`.
 """
 block_target(adapt::PooledAdaptation, ::MCLMC) = something(adapt.desired_energy_var, 2.6e-4)
 block_target(adapt::PooledAdaptation, ::MAMS) = something(adapt.target_accept, 0.9)
 block_target(adapt::PooledAdaptation, ::WALNUTS) = something(adapt.target_accept, 0.8)
+function block_target(adapt::PooledAdaptation, alg)
+    name = metropolis_adjusted(alg) ? :target_accept : :desired_energy_var
+    target = getfield(adapt, name)
+    isnothing(target) && throw(
+        ArgumentError(
+            "the PooledAdaptation has no step-size target for $(nameof(typeof(alg))): set " *
+                "$name or define KineticSamplers.block_target for it"
+        )
+    )
+    return target
+end
 
 # The window and the curvature cap start partway through the warmup, so check their methods
 # up front.
@@ -591,7 +608,7 @@ throws if more than a fraction `max_divergent` of the steps diverged, if more th
 `max_halved` were halved, or if the energy error variance per dimension exceeds `factor` times
 `desired_energy_var`. Between blocks of sampling, it stops a run whose step size has become too
 large for where the chains are, instead of letting it continue with biased draws;
-[`KineticSamplers.step_warmup`](@ref) applies it at the end of an MCLMC warmup.
+the warmup of [`MCLMC`](@ref) applies it at its end (see [`KineticSamplers.warmup_check`](@ref)).
 
 Where the variance follows `h⁶`, `factor = 4` is a step size about 26% above the one that
 reaches the target, beyond the scatter of a block of a few hundred steps. A diverged step keeps
@@ -793,9 +810,10 @@ end
 """
     PooledState
 
-The host state of a [`PooledAdaptation`](@ref): the sampler, the step-size adapter, the inverse
-mass and its stiff summary, the store of records, the steps over which each chain's position has
-not changed (counted in whole blocks), the trajectory length (for MCLMC, and for MAMS once it no
+The state of a [`PooledAdaptation`](@ref), which [`KineticSamplers.init_adaptation`](@ref)
+returns as the adapter of a warmup and [`KineticSamplers.step_warmup!`](@ref) updates: the
+algorithm the warmup blocks run, the step-size adapter, the inverse mass and its stiff summary,
+the store of records, the steps over which each chain's position has not changed (counted in whole blocks), the trajectory length (for MCLMC, and for MAMS once it no
 longer follows the step size), whether the MAMS trajectory length follows the step size, the
 steps per chain so far (see [`PooledAdaptation`](@ref)), the gradients per chain so far, which
 no schedule uses, the record length and the time the dynamics have advanced since the last
@@ -809,8 +827,19 @@ statistic for the step-size rule (see `update_block`), its [`energy_statistics`]
 for WALNUTS), its mean log density over the steps of all chains, the steps and gradients per
 chain after it, whether it was part of the burn-in, whether a record was stored and a refit
 followed after it, and the number of stuck chains restarted after it.
+
+It also holds the adaptation, whether the warmup ends with
+[`KineticSamplers.warmup_check`](@ref), the kernel of the next block (the kernel's algorithm
+and its parameters on the target's backend; `nothing` before `init_adaptation`), the traces of the
+last adaptation or final block and of the last window block, host buffers for the chains' positions at the start and end of a
+block and for their gradients, the energy errors of the blocks of the last phase, the stage of
+the schedule (`:adaptation`, `:window` or `:final`), the phase of the last block, the blocks
+taken and the steps per chain of the phase (see [`KineticSamplers.getstats`](@ref)), the window
+rows (`nothing` until the first block of a window computes them from the chains' positions),
+the window in progress, the windows completed, the steps per chain of the final stage, and
+whether the warmup is done. It holds no chains.
 """
-mutable struct PooledState{G, A, L, S, M, T}
+mutable struct PooledState{G, A, L, S, M, T, P, H}
     alg::G
     step_size::A
     inverse_mass::L
@@ -842,21 +871,42 @@ mutable struct PooledState{G, A, L, S, M, T}
             Vector{Int}, Vector{Int}, Vector{Bool}, Vector{Bool}, Vector{Bool}, Vector{Int},
         },
     }
+    adaptation::P
+    check::Bool
+    kernel::Any
+    trace::Any
+    window_trace::Any
+    from::H
+    ends::H
+    grads::H
+    energies::Vector{Any}
+    stage::Symbol
+    phase::Symbol
+    block::Int
+    phase_steps::Int
+    rows::Any
+    window::Any
+    windows::Vector{Any}
+    final_steps::Int
+    done::Bool
 end
 
 """
-    KineticSamplers.init(adapt::PooledAdaptation, alg, Θ; step_size=nothing, inverse_mass=nothing)
+    KineticSamplers.init(adapt::PooledAdaptation, alg, Θ; step_size=nothing, inverse_mass=nothing,
+                         trajectory_length=nothing)
 
 The adaptation state for chains at the columns of `Θ` (on the host), starting from
-`step_size` (by default `√d / 5` for MAMS, `√d / 4` for MCLMC and 1 for WALNUTS) and
+`step_size` (by default `√d / 5` for MAMS, `√d / 4` for MCLMC and 1 for WALNUTS),
 `inverse_mass` (ones by default, or a vector holding the diagonal, or a
-[`LowRankInverseMass`](@ref) of the rank of the fits), in the burn-in.
+[`LowRankInverseMass`](@ref) of the rank of the fits) and `trajectory_length` (`√d` by
+default), in the burn-in.
 """
 function init(
         adapt::PooledAdaptation, alg::AbstractKineticAlgorithm, Θ::AbstractMatrix;
-        step_size = nothing, inverse_mass = nothing
+        step_size = nothing, inverse_mass = nothing, trajectory_length = nothing
     )
     check_targets(adapt, alg)
+    block_target(adapt, alg)
     d, K = size(Θ)
     K <= adapt.mass.max_fit_draws || throw(
         ArgumentError(
@@ -885,14 +935,17 @@ function init(
         alg, block_adapter(rule, h), low_rank,
         initial_stiff_summary(adapt.mass.stiff, low_rank),
         PooledMassStore(Θ, store_eltype(adapt.mass, eltype(Θ))), zeros(Int, K),
-        sqrt(T(d)), true, 0, 0, T(something(adapt.record_length, sqrt(T(d)))), zero(T),
+        T(something(trajectory_length, sqrt(T(d)))), true, 0, 0,
+        T(something(adapt.record_length, sqrt(T(d)))), zero(T),
         first_record_steps(adapt, K), 0, firstindex(adapt.refits), nothing, true, T[], nothing,
         Tuple{Int, T}[], Any[],
         (;
             step_size = T[], error = T[], energy_var = T[], divergent = T[], halved = T[],
             mean_energy_error = T[], logp = T[], steps = Int[], gradients = Int[],
             burn_in = Bool[], record = Bool[], refit = Bool[], restarted = Int[],
-        )
+        ),
+        adapt, true, nothing, nothing, nothing, similar(Θ), similar(Θ), similar(Θ), Any[],
+        :adaptation, :adaptation, 0, 0, nothing, nothing, Any[], 0, false
     )
 end
 
@@ -961,16 +1014,16 @@ capped_step_size(pstate::PooledState) =
     sampler_parameters(adapt::PooledAdaptation, pstate::PooledState, h, inverse_mass)
 
 The parameters of the sampler of `pstate` with step size `h`, inverse mass `inverse_mass` and,
-for a sampler with a trajectory length, that of `pstate`. A sampler's method dispatches on
-`PooledState{<:Sampler}`.
+for a sampler with a trajectory length, that of `pstate`: by default
+[`KineticSamplers.kernel_params`](@ref)`(pstate.alg, h, inverse_mass)`.
 """
-sampler_parameters(adapt, pstate::PooledState{<:WALNUTS}, h, inverse_mass) =
-    WalnutsTuning(h, inverse_mass)
-sampler_parameters(adapt, pstate::PooledState{<:MAMS}, h, inverse_mass) = IsokineticTuning(
+sampler_parameters(adapt, pstate::PooledState, h, inverse_mass) =
+    kernel_params(pstate.alg, h, inverse_mass)
+sampler_parameters(adapt, pstate::PooledState{<:MAMS}, h, inverse_mass) = IsokineticParams(
     h, pstate.tied ? adapt.trajectory_steps * h : pstate.trajectory_length, inverse_mass
 )
 sampler_parameters(adapt, pstate::PooledState{<:MCLMC}, h, inverse_mass) =
-    IsokineticTuning(h, pstate.trajectory_length, inverse_mass)
+    IsokineticParams(h, pstate.trajectory_length, inverse_mass)
 
 refit_steps(adapt::PooledAdaptation, i) = adapt.refits[i] * adapt.num_warmup
 
@@ -1266,12 +1319,12 @@ end
     block_time(adapt::PooledAdaptation, alg, h, n)
 
 The time the dynamics advance in `n` steps of `alg` at step size `h`, which spaces the records
-of `adapt`; `Inf` for [`WALNUTS`](@ref), whose steps advance by varying times, so that every
-block completes a record's spacing.
+of `adapt`; by default `Inf`, as for [`WALNUTS`](@ref), whose steps advance by varying times,
+so that every block completes a record's spacing.
 """
 block_time(adapt, ::MCLMC, h, n) = n * h
 block_time(adapt, ::MAMS, h, n) = n * adapt.trajectory_steps * h
-block_time(adapt, ::WALNUTS, h, n) = oftype(h, Inf)
+block_time(adapt, alg, h, n) = oftype(h, Inf)
 
 # The columns of the inverse mass whose eigenvalue is not 1, whose projections (see
 # `window_projections`) the window keeps.
@@ -1387,7 +1440,7 @@ end
 The parameters of the runs of a window: step size `h`, trajectory length `L` and inverse mass
 `inverse_mass`.
 """
-window_parameters(::AbstractIsokinetic, h, L, inverse_mass) = IsokineticTuning(h, L, inverse_mass)
+window_parameters(::AbstractIsokinetic, h, L, inverse_mass) = IsokineticParams(h, L, inverse_mass)
 
 """
     window_factor(adapt::PooledAdaptation, alg)
@@ -1503,14 +1556,8 @@ default_final_length(adapt, alg) = 0
 
 Whether the warmup of `alg` sets the trajectory length from an autocorrelation window.
 """
-has_window(adapt::PooledAdaptation, ::WALNUTS) = false
+has_window(adapt::PooledAdaptation, alg) = false
 has_window(adapt::PooledAdaptation, ::AbstractIsokinetic) = adapt.window > 0
-
-# The block history of `pstate` with its curvature caps and refit windows.
-warmup_history(pstate::PooledState) = merge(
-    pstate.history,
-    (; pstate.curvature, caps = copy(pstate.caps), refit_windows = Tuple(pstate.refit_windows))
-)
 
 # A host matrix of the size and element type of the device or host matrix `x`.
 host_matrix(x) = Array{eltype(x)}(undef, size(x))
@@ -1563,27 +1610,6 @@ algorithm. The Reactant extension saves a `Reactant.ReactantRNG` as one.
 struct SavedDeviceRNG
     seed::Vector{UInt64}
     algorithm::String
-end
-
-"""
-    same_settings(a, b)
-
-Whether `a` and `b` have the same type and equal values, comparing structs field by field and
-numbers, arrays, strings, symbols and types by `isequal`.
-"""
-function same_settings(a, b)
-    typeof(a) === typeof(b) || return false
-    a isa Union{Number, AbstractArray, AbstractString, Symbol, Type, Nothing} &&
-        return isequal(a, b)
-    fieldcount(typeof(a)) == 0 && return a === b
-    return all(i -> same_settings(getfield(a, i), getfield(b, i)), 1:fieldcount(typeof(a)))
-end
-
-# The names of the fields in which `a` and `b`, of the same type, differ.
-function differing_fields(a, b)
-    typeof(a) === typeof(b) || return "the types $(typeof(a)) and $(typeof(b))"
-    differing(name) = !same_settings(getfield(a, name), getfield(b, name))
-    return join(filter(differing, fieldnames(typeof(a))), ", ")
 end
 
 """

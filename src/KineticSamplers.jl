@@ -21,7 +21,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public DiagonalMassAdaptation, LowRankMassAdaptation, HistoryMassAdaptation,
     HostMassAdaptation, HostMassStore, StiffDirections
 @compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton
-@compat public WalnutsTuning, IsokineticTuning, LowRankInverseMass, KineticKernel
+@compat public WalnutsParams, IsokineticParams, LowRankInverseMass, KineticKernel
 @compat public WalnutsState, IsokineticState
 @compat public init, init_trace, advance!, run, parameters, warmup, refit!, replay_failure
 @compat public check_energy, energy_statistics, BiasCheck, measure_bias, tune_step_size, RecordMoments,
@@ -29,8 +29,9 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public metropolis_adjusted, stepping_style, OnePieceStep, LoopedStep,
     start_step, may_advance, advancing, advance_step, finish_step, info_vectors,
     draws_per_step, draw_momentum, draw_direction, draw_uniform
-@compat public KineticSampler, KineticState, step, step!, step_single!, step_warmup, warmup_done, getparams,
-    getstats, setparams!!, setparameters!!, warmup_history, initialize, to_host, to_backend
+@compat public step!, step_single!, init_adaptation, step_warmup!, warmup!, warmup_done,
+    warmup_check, block_target, kernel_params, getparams, getstats, setparams!!, warmup_history, to_host,
+    to_backend
 @compat public saved_generator, restore_generator!, restored_generator, SavedDeviceRNG
 @compat public Target, backend_rngs, batch_chains, has_hessian_vector_product,
     logdensity_and_hessian_vector_product
