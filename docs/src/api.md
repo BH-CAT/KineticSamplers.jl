@@ -49,8 +49,6 @@ saved_generator
 restore_generator!
 restored_generator
 SavedDeviceRNG
-RecordPositions
-NoPositions
 ```
 
 ## Running
@@ -58,8 +56,7 @@ NoPositions
 ```@docs
 KineticKernel
 init
-init_trace
-advance!
+run!
 run
 kernel_step
 parameters
@@ -108,6 +105,22 @@ IsokineticParams
 LowRankInverseMass
 ```
 
+## Recording
+
+```@docs
+RecordPositions
+RecordStats
+RecordMoments
+storage
+Device
+Host
+init_buffer
+record!
+start_buffer!
+steps_buffer
+record_step!
+```
+
 ## Diagnostics
 
 ```@docs
@@ -116,7 +129,6 @@ energy_statistics
 BiasCheck
 measure_bias
 tune_step_size
-RecordMoments
 ```
 
 ### The phase of the curvature cap

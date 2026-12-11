@@ -137,7 +137,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         # The generalized eigenvalues of the covariance and the inverse mass.
         ratios = eigvals(Symmetric(Σ), Symmetric(dense_inverse_mass(params.inverse_mass)))
         @test all(x -> 0.5 < x < 2, ratios)
-        chains, trace = KineticSamplers.run(r, ℓ, alg, params, chains, 2000)
+        chains, trace = run_chains(r, ℓ, alg, params, chains, 2000)
         if alg isa MCLMC
             ξ = mean(abs2, trace.energy_error) / d
             @test 1 / 3 < ξ / 2.6e-4 < 3
@@ -162,7 +162,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         while pstate.steps < adapt.num_warmup
             params = KineticSamplers.current_parameters(adapt, pstate)
             from = Array(chains.θ)
-            chains, trace = KineticSamplers.run(r, ℓ, alg, params, chains, 10)
+            chains, trace = run_chains(r, ℓ, alg, params, chains, 10)
             restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
             @test isnothing(restart) == !last(pstate.history.refit)
             if last(pstate.history.refit)
@@ -185,7 +185,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
             for _ in 1:60
                 params = KineticSamplers.current_parameters(adapt, pstate)
                 from = Array(chains.θ)
-                chains, trace = KineticSamplers.run(r, ℓ, alg, params, chains, n)
+                chains, trace = run_chains(r, ℓ, alg, params, chains, n)
                 KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
             end
             final = KineticSamplers.adapted_step_size(pstate.step_size)
@@ -334,7 +334,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         chains = KineticSamplers.init_state(r, ℓ, alg, Θ)
         pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
         chains, trace =
-            KineticSamplers.run(
+            run_chains(
             r, ℓ, alg, KineticSamplers.current_parameters(adapt, pstate),
             chains, 10
         )
@@ -386,7 +386,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         # Over blocks of 4 steps, a chain is stuck once it has not moved for 12.
         pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
         chains, trace =
-            KineticSamplers.run(
+            run_chains(
             r, ℓ, alg, KineticSamplers.current_parameters(adapt, pstate),
             chains, 4
         )
@@ -688,7 +688,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
 
     # AR(1) rows with coefficients `φ` (one per row) in each of `chains` chains started from
     # stationarity, plus `offsets` (rows × chains), as full traces (rows × n × chains) or as the
-    # sums and square sums of consecutive blocks of `n` steps, which `RecordMoments` records.
+    # sums and square sums of consecutive blocks of `n` steps, which `MonitoredMoments` records.
     function ar1_traces(rng, φ, n, chains)
         x = zeros(length(φ), n, chains)
         x[:, 1, :] = randn(rng, length(φ), chains)
@@ -903,16 +903,15 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         @test_logs KineticSamplers.warn_window_limited(rows_rule, MCLMC(), full, 10_000)
     end
 
-    @testset "RecordMoments sums the monitored coordinates about a center" begin
+    @testset "MonitoredMoments sums the monitored coordinates about a center" begin
         params = KineticSamplers.IsokineticParams(0.3, 2.0, ones(d))
         chains = KineticSamplers.init_state(rngs(), ℓ, MCLMC(), Θ)
         center = collect(1.0:d)
-        _, plain = KineticSamplers.run(rngs(), ℓ, MCLMC(), params, chains, 20)
-        _, moments = KineticSamplers.run_recorded(
-            rngs(), ℓ, MCLMC(), params, chains, 20, KineticSamplers.RecordMoments(center)
-        )
+        _, plain = run_chains(rngs(), ℓ, MCLMC(), params, chains, 20)
+        recorder = KineticSamplers.MonitoredMoments(center, params.inverse_mass, KineticSamplers.Device())
+        _, moments = run_chains(rngs(), ℓ, MCLMC(), params, chains, 20; record = (; recorder))
         Y = plain.positions .- center
-        @test moments.moment_sums ≈ dropdims(sum(Y; dims = 2); dims = 2)
+        @test moments.sums ≈ dropdims(sum(Y; dims = 2); dims = 2)
         @test moments.square_sums ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
     end
 
@@ -1002,23 +1001,14 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         # A window run records the rows and projections of the positions of a plain run.
         rows, n = [2, 5, 7], 5
         start = KineticSamplers.init_state(rngs(), ℓ, MCLMC(), Θ)
-        plain_chains, plain = KineticSamplers.run(rngs(), ℓ, MCLMC(), params, start, n)
-        window_chains, window = KineticSamplers.run_recorded(
-            rngs(), ℓ, MCLMC(), params, start, n, KineticSamplers.RecordWindow(rows)
-        )
+        plain_chains, plain = run_chains(rngs(), ℓ, MCLMC(), params, start, n)
+        recorder = KineticSamplers.WindowCoordinates(rows, params.inverse_mass, KineticSamplers.Device())
+        window_chains, window = run_chains(rngs(), ℓ, MCLMC(), params, start, n; record = (; recorder))
         @test window_chains.θ == plain_chains.θ
         @test window.coordinates == plain.positions[rows, :, :]
         (; stds, vecs) = params.inverse_mass
         @test window.projections ≈
             reshape(vecs' * (reshape(plain.positions, d, :) ./ stds), :, n, K)
-        @test window.logp == plain.logp && window.energy_error == plain.energy_error
-        _, bare =
-            KineticSamplers.run_recorded(
-            rngs(), ℓ, MCLMC(), params, start, n,
-            KineticSamplers.NoPositions()
-        )
-        @test keys(bare) == filter(!=(:positions), keys(plain))
-        @test bare.logp == plain.logp
     end
 
     @testset "Hessian-vector products" begin
@@ -1294,10 +1284,8 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         expected = KineticSamplers.init_state(r_expected, ℓ, MCLMC(), Θ)
         @test chains.u == expected.u
         params = KineticSamplers.IsokineticParams(0.3, 2.0, ones(d))
-        recorder = KineticSamplers.RecordPositions()
-        trace = KineticSamplers.init_trace(target, MCLMC(), params, chains, 5, recorder)
-        KineticSamplers.advance!(r, chains, trace, target, MCLMC(), params, 5, recorder)
-        _, expected_trace = KineticSamplers.run(r_expected, ℓ, MCLMC(), params, expected, 5)
+        trace = KineticSamplers.run!(r, target, KineticSamplers.KineticKernel(MCLMC(), params), chains, 5)
+        _, expected_trace = run_chains(r_expected, ℓ, MCLMC(), params, expected, 5)
         @test trace.positions == expected_trace.positions
         # A log density and its target on the host give the same warmup.
         adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
@@ -1319,7 +1307,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
             chains, params, history = pooled_warmup(
                 r, stiff, adapt, MCLMC(), start
             )
-            _, trace = KineticSamplers.run(r, stiff, MCLMC(), params, chains, 20_000)
+            _, trace = run_chains(r, stiff, MCLMC(), params, chains, 20_000)
             projected = directions' * reshape(trace.positions, dim, :)
             params, history, mean(var(projected; dims = 2)) * 400
         end

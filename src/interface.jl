@@ -36,7 +36,7 @@ function init_adaptation(
     mass = to_backend(backend, adapter.inverse_mass)
     params = to_backend(backend, current_parameters(adaptation, adapter, mass))
     adapter.kernel = KineticKernel(kernel.alg, params)
-    adapter.trace = init_trace(target, alg, params, state, block_length(adaptation, alg), NoPositions())
+    adapter.trace = init_buffer(BLOCK_STATS, state, info_prototype(alg, state.θ), block_length(adaptation, alg))
     compile_programs(rngs, target, adapter, state)
     return adapter
 end
@@ -53,14 +53,17 @@ function compile_programs(rngs, target, adapter::PooledState, state)
     (; adaptation, alg) = adapter
     params = adapter.kernel.params
     n = block_length(adaptation, alg)
-    compile_advance(rngs, state, adapter.trace, target, alg, params, n, NoPositions())
+    compile_block(rngs, state, target, KineticKernel(alg, params), block_record(), block_buffers(adapter), n)
     compile_restart(rngs, target, alg, state, adapter.ends)
     if has_window(adaptation, alg)
         rows = window_rows(adaptation, alg, target, adapter.inverse_mass, state, n)
         window = window_parameters(alg, current_step_size(adapter), adapter.trajectory_length, params.inverse_mass)
         window = to_backend(backend, window)
-        trace = init_trace(target, alg, window, state, n, rows.recorder)
-        compile_advance(rngs, state, trace, target, alg, window, n, rows.recorder)
+        trace = window_trace!(adapter, rows, window.inverse_mass, state, n)
+        compile_block(
+            rngs, state, target, KineticKernel(alg, window), block_record(trace.recorder),
+            block_buffers(adapter, trace.buffer), n
+        )
     end
     d, K = size(adapter.ends)
     S = position_eltype(adapter.store)
@@ -75,9 +78,9 @@ function compile_programs(rngs, target, adapter::PooledState, state)
 end
 
 # The Reactant extension adds the methods: each compiles the program that the matching run
-# (`advance!`, `restart_chains!`, `curvature_coefficients`, `negative_hessian_products`) runs
+# (`run_block!`, `restart_chains!`, `curvature_coefficients`, `negative_hessian_products`) runs
 # for these arguments.
-function compile_advance end
+function compile_block end
 function compile_restart end
 function compile_curvature end
 function compile_hessian_products end
@@ -141,7 +144,7 @@ end
 function adaptation_block!(adapter::PooledState, rngs, target, state, n)
     (; adaptation, alg) = adapter
     copyto!(adapter.from, state.θ)
-    advance!(rngs, state, adapter.trace, target, alg, adapter.kernel.params, n, NoPositions())
+    run_block!(rngs, state, target, KineticKernel(alg, adapter.kernel.params), block_record(), block_buffers(adapter), 0, n)
     restart = observe_block!(
         adapter, adaptation, adapter.from, state, adapter.trace;
         stiff = stiff_with_products(adaptation.mass.stiff, target), target,
@@ -159,19 +162,42 @@ end
 function window_block!(adapter::PooledState, rngs, target, state, n)
     (; alg, rows, window) = adapter
     params = adapter.kernel.params
-    trace = reusable_trace(adapter.window_trace, rows, params.inverse_mass)
-    isnothing(trace) && (trace = init_trace(target, alg, params, state, n, rows.recorder))
-    advance!(rngs, state, trace, target, alg, params, n, rows.recorder)
-    adapter.window_trace = trace
+    window_trace = window_trace!(adapter, rows, params.inverse_mass, state, n)
+    run_block!(
+        rngs, state, target, KineticKernel(alg, params), block_record(window_trace.recorder),
+        block_buffers(adapter, window_trace.buffer), 0, n
+    )
+    trace = merge(adapter.trace, window_trace.buffer)
     observe_window!(rows, trace)
     push!(window.energies, host_energy(trace))
     window.steps += n
     return adapter
 end
 
+# The recorders of a warmup block: the log densities and info of its steps, and those of a
+# window's rows.
+const BLOCK_STATS = RecordStats(1, Host())
+block_record() = (; stats = BLOCK_STATS)
+block_record(window) = (; stats = BLOCK_STATS, window)
+block_buffers(adapter) = (; stats = adapter.trace)
+block_buffers(adapter, window) = (; stats = adapter.trace, window)
+
+# The recorder of the window rows `rows` under `inverse_mass` with its buffer for blocks of `n`
+# steps of `state`: the adapter's last, when its settings have the same shapes.
+function window_trace!(adapter::PooledState, rows, inverse_mass, state, n)
+    recorder = window_recorder(rows, inverse_mass)
+    previous = adapter.window_trace
+    reusable = !isnothing(previous) && typeof(previous.recorder) == typeof(recorder) &&
+        map(size, settings_arrays(previous.recorder)) == map(size, settings_arrays(recorder))
+    buffer = reusable ? previous.buffer :
+        init_buffer(recorder, state, info_prototype(adapter.alg, state.θ), n)
+    adapter.window_trace = (; recorder, buffer)
+    return adapter.window_trace
+end
+
 function final_block!(adapter::PooledState, rngs, target, state, d, n)
     (; adaptation, alg) = adapter
-    advance!(rngs, state, adapter.trace, target, alg, adapter.kernel.params, n, NoPositions())
+    run_block!(rngs, state, target, KineticKernel(alg, adapter.kernel.params), block_record(), block_buffers(adapter), 0, n)
     adapter.step_size, _ = update_block(adapter.step_size, adaptation, alg, adapter.trace, d)
     adapter.step_size = capped_adapter(adapter.step_size, step_size_cap(adapter))
     push!(adapter.energies, host_energy(adapter.trace))
@@ -323,15 +349,13 @@ function getstats(adapter::PooledState)
     params = adapter.kernel.params
     step_size = host_leaf(params.step_size)
     trajectory_length = host_trajectory_length(params)
-    trace = adapter.block == 0 ? nothing : last_trace(adapter)
+    trace = adapter.block == 0 ? nothing : adapter.trace
     statistic = block_statistic(adjustment(alg), alg, trace, size(adapter.ends, 1), step_size)
     return (;
         adapter.phase, adapter.block, steps = adapter.phase_steps, step_size, trajectory_length,
         statistic...,
     )
 end
-
-last_trace(adapter::PooledState) = adapter.phase === :window ? adapter.window_trace : adapter.trace
 
 host_trajectory_length(params) = nothing
 host_trajectory_length(params::IsokineticParams) = host_leaf(params.trajectory_length)
@@ -386,7 +410,7 @@ to_backend(target::Target, adapter::PooledState) =
 function on_backend(move, adapter::PooledState)
     moved = (;
         kernel = kernel_on(move, adapter.kernel), trace = move(adapter.trace),
-        window_trace = move(adapter.window_trace), rows = rows_on(move, adapter.rows),
+        window_trace = nothing, rows = rows_on(move, adapter.rows),
     )
     values = map(fieldnames(PooledState)) do name
         haskey(moved, name) ? moved[name] : getfield(adapter, name)

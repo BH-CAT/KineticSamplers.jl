@@ -42,51 +42,66 @@ end
         for k in 1:K
             @test KineticSamplers.unstack_chain(chains, k).θ == Θ[:, k]
         end
-        new_chains, trace =
-            KineticSamplers.run([Xoshiro(10 + k) for k in 1:K], ℓ, alg, params, chains, n)
-        @test size(trace.positions) == (d, n, K) && size(trace.logp) == (n, K)
+        kernel = KineticKernel(alg, params)
+        new_chains = copy(chains)
+        trace = KineticSamplers.run!([Xoshiro(10 + k) for k in 1:K], ℓ, kernel, new_chains, n)
+        @test size(trace.positions) == (d, n, K) && size(trace.stats.logp) == (n, K)
         for k in 1:K
-            state, expected =
-                KineticSamplers.run(
-                Xoshiro(10 + k), ℓ, alg, params,
-                KineticSamplers.unstack_chain(chains, k), n
-            )
+            state = KineticSamplers.init(Xoshiro(k), ℓ, kernel, Θ[:, k])
+            expected = KineticSamplers.run!(Xoshiro(10 + k), ℓ, kernel, state, n)
+            @test size(expected.positions) == (d, n) && size(expected.stats.logp) == (n,)
             @test trace.positions[:, :, k] == expected.positions
-            @test trace.logp[:, k] == expected.logp
-            for name in keys(expected)
-                @test selectdim(getfield(trace, name), ndims(getfield(trace, name)), k) ==
-                    getfield(expected, name)
+            for name in keys(expected.stats)
+                x = getfield(trace.stats, name)
+                @test selectdim(x, ndims(x), k) == getfield(expected.stats, name)
             end
             @test KineticSamplers.unstack_chain(new_chains, k).θ == state.θ
         end
-        @test_throws DimensionMismatch KineticSamplers.run(
-            [Xoshiro(1)], ℓ, alg, params, chains, n
-        )
+        @test_throws DimensionMismatch KineticSamplers.run!([Xoshiro(1)], ℓ, kernel, copy(chains), n)
         @test_throws "1 generators for 3 chains" KineticSamplers.init_state(
             [Xoshiro(1)], ℓ, alg, Θ
         )
         @test_throws "need a vector of generators, one per chain" KineticSamplers.step!(
-            Xoshiro(1), chains, ℓ, KineticKernel(alg, params)
+            Xoshiro(1), chains, ℓ, kernel
         )
-        @test_throws "need a vector of generators, one per chain" KineticSamplers.run(
-            Xoshiro(1), ℓ, alg, params, chains, n
+        @test_throws "need a vector of generators, one per chain" KineticSamplers.run!(
+            Xoshiro(1), ℓ, kernel, copy(chains), n
         )
     end
 
-    @testset "advance! writes the run into its chains and trace: $name" for (name, alg, params) in samplers
+    @testset "run! is a loop of step!: $name" for (name, alg, params) in samplers
         rngs() = [Xoshiro(10 + k) for k in 1:K]
-        recorder = KineticSamplers.RecordPositions()
-        expected_chains, expected =
-            KineticSamplers.run(rngs(), ℓ, alg, params, KineticSamplers.init_state(rngs(), ℓ, alg, Θ), n)
-        for target in (ℓ, KineticSamplers.Target(ℓ))
-            chains = KineticSamplers.init_state(rngs(), target, alg, Θ)
-            trace = KineticSamplers.init_trace(target, alg, params, chains, n, recorder)
-            θ, positions = chains.θ, trace.positions
-            @test KineticSamplers.advance!(rngs(), chains, trace, target, alg, params, n, recorder) === nothing
-            @test chains.θ === θ && trace.positions === positions
-            @test chains.θ == expected_chains.θ
-            @test KineticSamplers.leaves(trace) == KineticSamplers.leaves(expected)
+        kernel = KineticKernel(alg, params)
+        stepped = KineticSamplers.init_state(rngs(), ℓ, alg, Θ)
+        r = rngs()
+        positions, infos = [], []
+        for _ in 1:n
+            push!(infos, KineticSamplers.step!(r, stepped, ℓ, kernel))
+            push!(positions, copy(stepped.θ))
         end
+        for target in (ℓ, KineticSamplers.Target(ℓ)), block in (n, 5)
+            chains = KineticSamplers.init_state(rngs(), target, alg, Θ)
+            θ = chains.θ
+            recorded = KineticSamplers.run!(rngs(), target, kernel, chains, n; block)
+            @test chains.θ === θ && chains.θ == stepped.θ
+            @test recorded.positions == stack(positions; dims = 2)
+            for name in keys(first(infos))
+                @test recorded.stats[name] == stack(getfield.(infos, name); dims = ndims(recorded.stats[name]) - 1)
+            end
+        end
+    end
+
+    @testset "a step on the host infers its types: $name" for (name, alg, params) in [
+            samplers; [("MAMS with shared steps", MAMS(; shared_steps = true), IsokineticParams(0.4, 1.5, ones(d)))]
+        ]
+        kernel = KineticKernel(alg, params)
+        chains = KineticSamplers.init([Xoshiro(k) for k in 1:K], ℓ, kernel, Θ)
+        chain = KineticSamplers.init(Xoshiro(1), ℓ, kernel, Θ[:, 1])
+        @inferred KineticSamplers.scalar_leaves(chain)
+        @inferred KineticSamplers.stack_chains([KineticSamplers.unstack_chain(chains, k) for k in 1:K])
+        @inferred KineticSamplers.step!([Xoshiro(k) for k in 1:K], chains, ℓ, kernel)
+        @inferred KineticSamplers.step!(Xoshiro(1), chain, ℓ, kernel)
+        @inferred KineticSamplers.run!(Xoshiro(1), ℓ, kernel, chain, 4)
     end
 
     @testset "the sampler follows the log density" begin
@@ -94,7 +109,7 @@ end
         state = KineticSamplers.init(Xoshiro(1), ℓ, alg, Θ[:, 1])
         @test_throws MethodError KineticSamplers.init(alg, ℓ, Θ[:, 1])
         @test_throws MethodError KineticSamplers.kernel_step(Xoshiro(1), alg, ℓ, params, state)
-        @test_throws MethodError KineticSamplers.run(Xoshiro(1), alg, ℓ, params, state, n)
+        @test_throws MethodError KineticSamplers.run!(Xoshiro(1), alg, ℓ, KineticKernel(alg, params), state, n)
         @test_throws MethodError KineticSamplers.init_state(alg, ℓ, Θ; rngs = Xoshiro.(1:K))
     end
 
@@ -102,8 +117,7 @@ end
         alg = MAMS(; thin = 2)
         params = IsokineticParams(0.4, 1.5, ones(d))
         chains = KineticSamplers.init_state([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
-        new_chains, trace =
-            KineticSamplers.run([Xoshiro(10 + k) for k in 1:K], ℓ, alg, params, chains, n)
+        new_chains, trace = run_chains([Xoshiro(10 + k) for k in 1:K], ℓ, alg, params, chains, n)
         @test all(allequal, eachrow(trace.num_steps))
         @test !allequal(trace.num_steps[:, 1])
         rngs = [Xoshiro(10 + k) for k in 1:K]

@@ -234,19 +234,21 @@ with_substeps(params::IsokineticParams, n) =
 function coupled_moments(rngs, target, alg, params, chains, n, check, steps)
     coarse_rngs = map(copy, rngs)
     coarse = copy(chains)
-    coarse_params, fine_params = with_substeps(params, n), with_substeps(params, 2n)
-    recorder = RecordMoments()
-    coarse_trace = init_trace(target, alg, coarse_params, coarse, check.batch, recorder)
-    fine_trace = init_trace(target, alg, fine_params, chains, check.batch, recorder)
+    (; backend) = target
+    coarse_kernel, fine_kernel =
+        map(m -> KineticKernel(alg, to_backend(backend, with_substeps(params, m))), (n, 2n))
+    record = settings_on(backend, (; moments = MonitoredMoments(nothing, params.inverse_mass, Host())))
+    coarse_trace = init_buffers(record, coarse, alg, check.batch)
+    fine_trace = init_buffers(record, chains, alg, check.batch)
     blocks = steps ÷ check.batch
     sums = map(_ -> Array{Float64, 3}[], 1:4)
     for _ in 1:blocks
-        advance!(coarse_rngs, coarse, coarse_trace, target, alg, coarse_params, check.batch, recorder)
-        advance!(rngs, chains, fine_trace, target, alg, fine_params, check.batch, recorder)
+        run_block!(coarse_rngs, coarse, target, coarse_kernel, record, coarse_trace, 0, check.batch)
+        run_block!(rngs, chains, target, fine_kernel, record, fine_trace, 0, check.batch)
         for (s, x) in zip(
                 sums, (
-                    coarse_trace.moment_sums, coarse_trace.square_sums,
-                    fine_trace.moment_sums, fine_trace.square_sums,
+                    coarse_trace.moments.sums, coarse_trace.moments.square_sums,
+                    fine_trace.moments.sums, fine_trace.moments.square_sums,
                 )
             )
             push!(s, reshape(Array{Float64}(x) ./ check.batch, size(x)..., 1))

@@ -181,8 +181,8 @@ sampler_trace(alg, θ, n) =
 
 A named tuple with one column per field of the `info` of a step of `alg`, for the steps
 `indices`: `similar(θ, T, indices)` for a number of type `T`, `similar(θ, (axes(θ, 1), indices))`
-for a vector with the axes of `θ`. [`KineticSamplers.run`](@ref) records each step's `info` in
-these columns.
+for a vector with the axes of `θ`. [`KineticSamplers.RecordStats`](@ref) and the warmup's traces
+record each step's `info` in such columns.
 """
 function info_vectors end
 
@@ -208,7 +208,7 @@ function record_steps!(trace, advance, state, i, stop)
     @trace track_numbers = false while i < stop
         i += 1
         state, info = advance(state)
-        record!(trace, i, chain_state(state), info)
+        trace_step!(trace, i, chain_state(state), info)
     end
     return state, i
 end
@@ -216,7 +216,7 @@ end
 # The chain's state in a state that holds it, such as an adaptation state.
 chain_state(state) = state
 
-function record!(trace, i, state, info)
+function trace_step!(trace, i, state, info)
     trace.positions[:, i] = state.θ
     record_value!(trace.logp, i, state.logp)
     for name in keys(info)

@@ -246,7 +246,7 @@ function run_isokinetic(
     n = clamp(round(Int, ISOKINETIC_GRADS / grads_per_draw), 1000, 50_000)
     @info "chain $chain: step size $(params.step_size), trajectory length $(params.trajectory_length), $n draws"
     sampling_time = @elapsed begin
-        _, trace = KineticSamplers.run(rng, ℓ, alg, params, state, n)
+        trace = sample_chain(rng, ℓ, alg, params, state, n)
     end
     failed(t) = haskey(t, :leaf_failed) ? count(t.leaf_failed) :
         alg isa KineticSamplers.MAMS ? count(!, t.accepted) : count(t.diverged)
@@ -299,7 +299,7 @@ function run_walnuts(
     warmup_calls = ℓ.num_grads
     params = KineticSamplers.parameters(adapt, astate)
     sampling_time = @elapsed begin
-        _, trace = KineticSamplers.run(rng, ℓ, alg, params, astate.state, N_DRAWS)
+        trace = sample_chain(rng, ℓ, alg, params, astate.state, N_DRAWS)
     end
     return (;
         positions = trace.positions, warmup_time, sampling_time, warmup_grads,
@@ -387,7 +387,8 @@ function run_pooled(problem, inits; alg, num_warmup, curvature_cap = nothing)
     end
     @info "pooled $(nameof(typeof(alg))): step size $(params.step_size), $(count(history.refit)) refits, $n draws"
     sampling_time = @elapsed begin
-        _, trace = KineticSamplers.run(rngs, ℓ, alg, params, chains, n)
+        recorded = KineticSamplers.run!(rngs, ℓ, KineticSamplers.KineticKernel(alg, params), chains, n)
+        trace = (; recorded.positions, recorded.stats...)
     end
     sampling_calls = ℓ.num_grads - warmup_calls
     haskey(trace, :step_halvings) && @info @sprintf(
@@ -615,6 +616,19 @@ function run_posterior(pdb, name)
 end
 
 """
+    sample_chain(rng, ℓ, alg, params, state, n)
+
+The positions and stats of `n` transitions of `alg` with `params` from the warmed-up `state`
+of one chain, whose log density is a number, in one named tuple.
+"""
+function sample_chain(rng, ℓ, alg, params, state, n)
+    leaves = map(x -> x isa Number ? fill(x) : copy(x), KineticSamplers.leaves(state))
+    chain = KineticSamplers.rebuild_from(state, leaves)
+    recorded = KineticSamplers.run!(rng, ℓ, KineticSamplers.KineticKernel(alg, params), chain, n)
+    return (; recorded.positions, recorded.stats...)
+end
+
+"""
 Short runs of both samplers on the first posterior, so that the timed runs exclude Julia's
 compilation.
 """
@@ -626,9 +640,7 @@ function precompile_samplers(pdb, name)
     astate, _ = KineticSamplers.run(
         Xoshiro(0), ℓ, adapt, alg, KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0), 4
     )
-    KineticSamplers.run(
-        Xoshiro(0), ℓ, alg, KineticSamplers.parameters(adapt, astate), astate.state, 2
-    )
+    sample_chain(Xoshiro(0), ℓ, alg, KineticSamplers.parameters(adapt, astate), astate.state, 2)
     metric = DiagEuclideanMetric(length(θ0))
     integrator = Leapfrog(find_good_stepsize(Xoshiro(0), Hamiltonian(metric, ℓ), θ0))
     kernel = HMCKernel(Trajectory{MultinomialTS}(integrator, GeneralisedNoUTurn(; max_depth = 10)))

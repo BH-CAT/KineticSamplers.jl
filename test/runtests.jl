@@ -44,6 +44,27 @@ function pooled_warmup(rngs, ℓ, adapt, alg, Θ; each_block = nothing, check = 
     return state, KineticSamplers.to_host(kernel.params), KineticSamplers.warmup_history(adapter)
 end
 
+"""
+    run_chains(rngs, ℓ, alg, params, chains, n; record = (; positions, stats), block = n)
+
+`KineticSamplers.run!` of a copy of `chains`, returning `(chains′, trace)` with the fields of
+the recorded results merged into one named tuple.
+"""
+function run_chains(
+        rngs, ℓ, alg, params, chains, n;
+        record = (; positions = KineticSamplers.RecordPositions(), stats = KineticSamplers.RecordStats()),
+        block = n
+    )
+    chains = copy(chains)
+    recorded = KineticSamplers.run!(rngs, ℓ, KineticSamplers.KineticKernel(alg, params), chains, n; record, block)
+    return chains, merged(recorded)
+end
+
+# The fields of the results of `KineticSamplers.run!`, merged into one named tuple.
+merged(recorded) = merge(
+    map((name, x) -> x isa NamedTuple ? x : NamedTuple{(name,)}((x,)), keys(recorded), values(recorded))...
+)
+
 # Whether two chain states and two adapters hold equal values.
 same_state(a, b) = map(Array, KineticSamplers.leaves(a)) == map(Array, KineticSamplers.leaves(b))
 same_adapter(a, b) =
@@ -59,6 +80,7 @@ same_adapter(a, b) =
     include("test_kernel.jl")
     include("test_isokinetic.jl")
     include("test_chains.jl")
+    include("test_recorders.jl")
     include("test_interface.jl")
     include("test_involution.jl")
     include("test_adaptation.jl")

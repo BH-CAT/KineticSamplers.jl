@@ -23,7 +23,7 @@ must be constructible from its fields in order (the default constructor). The st
 
 ## Stepping: `step_single!`
 
-[`KineticSamplers.step!`](@ref), [`KineticSamplers.run`](@ref) and the warmup blocks of a
+[`KineticSamplers.step!`](@ref), [`KineticSamplers.run!`](@ref) and the warmup blocks of a
 [`PooledAdaptation`](@ref) all step an algorithm one chain at a time. An algorithm defines
 [`KineticSamplers.init`](@ref), [`info_vectors`](@ref), and either a method of
 `step_single!(rng, state, ℓ, kernel::KineticKernel{<:MyAlg})` or, with
@@ -115,3 +115,34 @@ default_trajectory
 autocorrelation_trajectory_length
 check_window_thinning
 ```
+
+## Recorders
+
+A recorder says what [`KineticSamplers.run!`](@ref) keeps of each step. It is a value with a
+method of [`KineticSamplers.init_buffer`](@ref), which allocates its buffer on the backend of
+the state, and of [`KineticSamplers.record!`](@ref), which writes step `i` into it; under
+Reactant `record!` runs inside the compiled block and follows the same rules as a log density
+that Reactant traces. A recorder whose buffer has a steps dimension may set
+[`KineticSamplers.storage`](@ref) to [`KineticSamplers.Host`](@ref)`()`, and then defines
+[`KineticSamplers.start_buffer!`](@ref) if a block must not start from the last one's values.
+[`KineticSamplers.steps_buffer`](@ref) and [`KineticSamplers.record_step!`](@ref) handle the
+layout of one chain and of `K` chains alike. The running maximum of the log density:
+
+```julia
+struct MaxLogp end
+
+KineticSamplers.init_buffer(::MaxLogp, state, info, capacity) =
+    fill!(similar(state.logp), -Inf)
+
+function KineticSamplers.record!(::MaxLogp, buffer, i, state, info)
+    buffer .= max.(buffer, state.logp)
+    return nothing
+end
+
+KineticSamplers.run!(rngs, ℓ, kernel, state, 1000; record = (; maximum = MaxLogp()))
+```
+
+A recorder is correct when a run in several blocks records what one block records, when a
+second run with the same recorder records the same into new memory, and when `record!` returns
+`nothing`; the package's `test/test_recorders.jl` checks these with `test_recorder`, which a
+recorder's tests can copy.

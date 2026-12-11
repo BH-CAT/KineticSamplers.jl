@@ -128,175 +128,6 @@ end
 
 shared_uniforms(source, ::Type{T}, n) where {T} = T[draw_uniform(source, T) for _ in 1:n]
 
-"""
-    KineticSamplers.run(rngs, ℓ, alg::AbstractKineticAlgorithm, params, state, n)
-
-`n` transitions of the `K` chains of `state` (one generator per chain in `rngs`) in one loop,
-which is one compiled program under Reactant. Returns `(state′, trace)`, where each field of
-`trace` is that of a single chain's [`KineticSamplers.run`](@ref) with a trailing chain
-dimension: `trace.positions` is `d × n × K` and `trace.logp` is `n × K`.
-"""
-run(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, state, n::Integer) =
-    run_recorded(rngs, ℓ, alg, params, state, n, RecordPositions())
-
-"""
-    run_recorded(rngs, ℓ, alg, params, state, n, recorder)
-
-The [`KineticSamplers.run`](@ref) of the chains of `state`, with a trace whose positions are
-recorded as `recorder` says: `RecordPositions`, `NoPositions`, `RecordWindow` or
-`RecordMoments`.
-"""
-function run_recorded(rngs::AbstractVector, ℓ, alg::AbstractKineticAlgorithm, params, state, n, recorder)
-    check_generators(rngs, state)
-    trace = start_recording!(chains_trace(recorder, alg, state.θ, n, params), recorder)
-    kernel = KineticKernel(alg, params)
-    # A traced loop writes its final values into the objects it starts from.
-    state = copy(state)
-    i = traced(0)
-    @trace track_numbers = false while i < n
-        i += 1
-        info = step!(rngs, state, ℓ, kernel)
-        record_chains!(trace, i, state, info, recorder, params)
-    end
-    return state, trace
-end
-
-"""
-    RecordPositions()
-
-Records the chains' positions in the trace of a run as `positions`, `d × n × K`.
-"""
-struct RecordPositions end
-
-"""
-    NoPositions()
-
-Records no positions in the trace of a run.
-"""
-struct NoPositions end
-
-"""
-    RecordWindow(rows)
-
-Records in the trace of a run, in place of the positions, the coordinates `rows` of the
-positions as `coordinates`, `length(rows) × n × K`, and their projections on the directions of
-the low-rank inverse mass of the parameters as `projections`, `r × n × K` (see
-`window_projections`).
-"""
-struct RecordWindow{R}
-    rows::R
-end
-
-"""
-    RecordMoments(center = nothing)
-
-Records in the trace of a run, in place of the positions, the sums over its steps of the
-chains' monitored coordinates (see `monitored_coordinates`) minus `center`, a vector of length
-`J` or `nothing` for none, as `moment_sums` and of their squares as `square_sums`, `J × K`. A
-center near the chains keeps the square sums from losing precision to large means.
-"""
-struct RecordMoments{C}
-    center::C
-end
-RecordMoments() = RecordMoments(nothing)
-
-"""
-    monitored_coordinates(inverse_mass, Θ)
-
-The columns of `Θ` scaled by the standard deviations of `inverse_mass`, followed for a
-[`LowRankInverseMass`](@ref) by their coordinates along its directions (see
-`window_projections`).
-"""
-monitored_coordinates(inverse_mass::AbstractVector, Θ) = Θ ./ sqrt.(inverse_mass)
-monitored_coordinates(inverse_mass::LowRankInverseMass, Θ) =
-    vcat(Θ ./ inverse_mass.stds, window_projections(inverse_mass, Θ))
-
-monitored_count(inverse_mass::AbstractVector) = length(inverse_mass)
-monitored_count(inverse_mass::LowRankInverseMass) =
-    length(inverse_mass.stds) + size(inverse_mass.vecs, 2)
-
-"""
-    chains_trace(recorder, alg, Θ, n, params)
-
-The uninitialized trace of `n` steps of chains at the positions `Θ` (`d × K`), with the
-positions recorded as `recorder` says.
-"""
-function chains_trace(recorder, alg, Θ, n, params)
-    template = recorded_trace(recorder, alg, Θ[:, begin], n, params)
-    return rebuild_from(
-        template, map(x -> similar(x, (axes(x)..., axes(Θ, 2))), leaves(template))
-    )
-end
-
-recorded_trace(::RecordPositions, alg, θ, n, params) = sampler_trace(alg, θ, n)
-recorded_trace(::NoPositions, alg, θ, n, params) = step_trace(alg, θ, n)
-
-function recorded_trace(::RecordMoments, alg, θ, n, params)
-    monitored = Base.OneTo(monitored_count(params.inverse_mass))
-    return (;
-        moment_sums = similar(θ, monitored), square_sums = similar(θ, monitored),
-        step_trace(alg, θ, n)...,
-    )
-end
-
-# The trace of a run before its first step: the sums of `RecordMoments` start at zero.
-start_recording!(trace, recorder) = trace
-function start_recording!(trace, ::RecordMoments)
-    fill!(trace.moment_sums, 0)
-    fill!(trace.square_sums, 0)
-    return trace
-end
-
-function recorded_trace(recorder::RecordWindow, alg, θ, n, params)
-    indices = Base.OneTo(n)
-    directions = axes(params.inverse_mass.vecs, 2)
-    return (;
-        coordinates = similar(θ, (axes(recorder.rows, 1), indices)),
-        projections = similar(θ, (directions, indices)), step_trace(alg, θ, n)...,
-    )
-end
-
-"""
-    window_projections(inverse_mass::LowRankInverseMass, Θ)
-
-The coordinates of the columns of `Θ`, scaled by `inverse_mass.stds`, along the orthonormal
-columns of `inverse_mass.vecs`.
-"""
-window_projections(inverse_mass::LowRankInverseMass, Θ) =
-    inverse_mass.vecs' * (Θ ./ inverse_mass.stds)
-
-function record_chains!(trace, i, state, info, recorder, params)
-    record_positions!(trace, i, state.θ, recorder, params)
-    record_step!(trace.logp, i, state.logp)
-    for name in keys(info)
-        record_step!(getfield(trace, name), i, getfield(info, name))
-    end
-    return trace
-end
-
-record_positions!(trace, i, Θ, ::RecordPositions, params) = record_step!(trace.positions, i, Θ)
-record_positions!(trace, i, Θ, ::NoPositions, params) = nothing
-
-function record_positions!(trace, i, Θ, recorder::RecordWindow, params)
-    record_step!(trace.coordinates, i, Θ[recorder.rows, :])
-    record_step!(trace.projections, i, window_projections(params.inverse_mass, Θ))
-    return nothing
-end
-
-function record_positions!(trace, i, Θ, recorder::RecordMoments, params)
-    Y = centered(monitored_coordinates(params.inverse_mass, Θ), recorder.center)
-    trace.moment_sums .+= Y
-    trace.square_sums .+= Y .^ 2
-    return nothing
-end
-
-centered(Y, ::Nothing) = Y
-centered(Y, center) = Y .- center
-
-# Write the chains' values `x` at step `i` of `steps`, whose last two dimensions are the
-# steps and the chains.
-record_step!(steps, i, x) = steps[ntuple(_ -> Colon(), ndims(steps) - 2)..., i, :] = x
-
 # A value's array and number leaves, in order, and its skeleton: the same structure with
 # each leaf replaced by `Leaf()`. Chains stack and batch values leaf by leaf.
 struct Leaf end
@@ -307,18 +138,43 @@ leaves(x::Union{AbstractArray, Number}) = (x,)
 leaves(x) = leaves_of(fields(x))
 leaves_of(t::Tuple) = isempty(t) ? () : (leaves(first(t))..., leaves_of(Base.tail(t))...)
 
+# The skeleton of a struct: its type's constructor `W`, a type parameter so that inference
+# knows it, and the skeletons of its fields.
+struct Rebuilt{W, F}
+    fields::F
+end
+Rebuilt{W}(fields::F) where {W, F} = Rebuilt{W, F}(fields)
+
 skeleton(x::Union{AbstractArray, Number}) = Leaf()
 skeleton(x::Tuple) = map(skeleton, x)
 skeleton(x::NamedTuple{K}) where {K} = NamedTuple{K}(map(skeleton, values(x)))
-skeleton(x) = (typeof(x).name.wrapper, map(skeleton, fields(x)))
+skeleton(x) = Rebuilt{constructor(typeof(x))}(map(skeleton, fields(x)))
 
-rebuild(::Leaf, leaves) = popfirst!(leaves)
-rebuild(t::Tuple{UnionAll, Tuple}, leaves) = t[1](map(f -> rebuild(f, leaves), t[2])...)
-rebuild(t::Tuple, leaves) = map(f -> rebuild(f, leaves), t)
-rebuild(t::NamedTuple{K}, leaves) where {K} = NamedTuple{K}(map(f -> rebuild(f, leaves), values(t)))
+constructor(::Type{T}) where {T} = Base.typename(T).wrapper
+
+# The value of `skeleton` with its leaves taken in order from the tuple `leaves`, and the
+# leaves left over. Any other value in `skeleton` is kept as it is.
+rebuild(::Leaf, leaves) = (first(leaves), Base.tail(leaves))
+rebuild(t::Tuple, leaves) = rebuild_each(t, leaves)
+function rebuild(t::NamedTuple{K}, leaves) where {K}
+    values, rest = rebuild_each(Tuple(t), leaves)
+    return NamedTuple{K}(values), rest
+end
+function rebuild(t::Rebuilt{W}, leaves) where {W}
+    values, rest = rebuild_each(t.fields, leaves)
+    return W(values...), rest
+end
+rebuild(x, leaves) = (x, leaves)
+
+rebuild_each(::Tuple{}, leaves) = ((), leaves)
+function rebuild_each(t::Tuple, leaves)
+    value, rest = rebuild(first(t), leaves)
+    values, rest = rebuild_each(Base.tail(t), rest)
+    return (value, values...), rest
+end
 
 # Rebuild the structure `template` from `new_leaves`, in the order of `leaves(template)`.
-rebuild_from(template, new_leaves) = rebuild(skeleton(template), Iterators.Stateful(new_leaves))
+rebuild_from(template, new_leaves) = first(rebuild(skeleton(template), Tuple(new_leaves)))
 
 # `x` with host copies of its array leaves and its number leaves as host numbers.
 to_host(x) = isempty(leaves(x)) ? x : rebuild_from(x, map(host_leaf, leaves(x)))
@@ -326,8 +182,13 @@ host_leaf(x::AbstractArray) = Array(x)
 host_leaf(x::Number) = x
 
 # The values of `xs`, one per chain, stacked leaf by leaf along a new trailing dimension.
-stack_chains(xs) =
-    rebuild_from(first(xs), map(stack, zip(map(leaves, xs)...)))
+function stack_chains(xs)
+    chains = map(leaves, xs)
+    n = length(first(chains))
+    return rebuild_from(first(xs), map(i -> stack_leaf(chains, i), ntuple(Val, Val(n))))
+end
+
+stack_leaf(chains, ::Val{i}) where {i} = stack(map(c -> c[i], chains))
 
 # Chain `k` of a stacked value: a number from a vector leaf, a slice of the others.
 unstack_chain(x, k) = rebuild_from(

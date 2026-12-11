@@ -830,8 +830,9 @@ followed after it, and the number of stuck chains restarted after it.
 
 It also holds the adaptation, whether the warmup ends with
 [`KineticSamplers.warmup_check`](@ref), the kernel of the next block (the kernel's algorithm
-and its parameters on the target's backend; `nothing` before `init_adaptation`), the traces of the
-last adaptation or final block and of the last window block, host buffers for the chains' positions at the start and end of a
+and its parameters on the target's backend; `nothing` before `init_adaptation`), the log
+densities and info of the steps of the last block, the recorder of the window rows with its
+buffer (`nothing` until a window block or a compile needs it), host buffers for the chains' positions at the start and end of a
 block and for their gradients, the energy errors of the blocks of the last phase, the stage of
 the schedule (`:adaptation`, `:window` or `:final`), the phase of the last block, the blocks
 taken and the steps per chain of the phase (see [`KineticSamplers.getstats`](@ref)), the window
@@ -1618,9 +1619,9 @@ end
 The rows a window observes in blocks of `n` steps of `chains` with the inverse mass
 `inverse_mass`, from which `window_times` gives their autocorrelation times. With
 `window_coordinates(adapt, alg) = m`, a `TracedRows` of the full traces of `m` evenly spaced
-coordinates and of the projections (see [`RecordWindow`](@ref)); with `:all`, the `BatchMeans`
+coordinates and of the projections (see `WindowCoordinates`); with `:all`, the `BatchMeans`
 of every scaled coordinate and projection (see `monitored_coordinates`), recorded about their
-mean over the chains at the start (see [`RecordMoments`](@ref)). Both keep the full trace of
+mean over the chains at the start (see `MonitoredMoments`). Both keep the full trace of
 the log density.
 """
 function window_rows(adapt::PooledAdaptation, alg, target, inverse_mass, chains, n)
@@ -1631,23 +1632,24 @@ function window_rows(adapt::PooledAdaptation, alg, target, inverse_mass, chains,
     if m === :all
         Y = monitored_coordinates(inverse_mass, Θ)
         center = convert(Vector{eltype(Θ)}, vec(sum(Y; dims = 2)) ./ size(Y, 2))
-        recorder = RecordMoments(to_backend(target.backend, center))
-        return BatchRows(recorder, BatchMeans(n), d, columns, Matrix{eltype(Θ)}[])
+        return BatchRows(to_backend(target.backend, center), BatchMeans(n), d, columns, Matrix{eltype(Θ)}[])
     end
     coordinates = unique(round.(Int, range(1, d; length = min(m, d))))
-    recorder = RecordWindow(to_backend(target.backend, coordinates))
-    return TracedRows(recorder, columns, Array{eltype(Θ), 3}[], Array{eltype(Θ), 3}[], Matrix{eltype(Θ)}[])
+    return TracedRows(
+        to_backend(target.backend, coordinates), columns, Array{eltype(Θ), 3}[],
+        Array{eltype(Θ), 3}[], Matrix{eltype(Θ)}[]
+    )
 end
 
 """
-    TracedRows(recorder, columns, positions, projected, logps)
+    TracedRows(rows, columns, positions, projected, logps)
 
-The rows of a window kept as full traces, one array per block: the coordinates and
-projections of the [`RecordWindow`](@ref) `recorder`, of which those along the inverse-mass
-columns `columns` are kept, and the log density.
+The rows of a window kept as full traces, one array per block: the coordinates `rows` and
+the projections (see `WindowCoordinates`), of which those along the inverse-mass columns
+`columns` are kept, and the log density.
 """
 struct TracedRows{R, C, A, M}
-    recorder::R
+    rows::R
     columns::C
     positions::Vector{A}
     projected::Vector{A}
@@ -1655,26 +1657,32 @@ struct TracedRows{R, C, A, M}
 end
 
 """
-    BatchRows(recorder, batches, d, columns, logps)
+    BatchRows(center, batches, d, columns, logps)
 
 The rows of a window kept as the `BatchMeans` `batches` of the `d` scaled coordinates
-and the projections that the [`RecordMoments`](@ref) `recorder` records, of which those along
+and the projections, recorded about `center` (see `MonitoredMoments`), of which those along
 the inverse-mass columns `columns` are kept, and the full trace of the log density.
 """
 struct BatchRows{R, C, M}
-    recorder::R
+    center::R
     batches::BatchMeans
     d::Int
     columns::C
     logps::Vector{M}
 end
 
-# The window rows `rows` with their recorder moved by `move` (see `host_progress`).
+# The window rows `rows` with their recorder's settings moved by `move`.
 rows_on(move, ::Nothing) = nothing
 rows_on(move, rows::TracedRows) =
-    TracedRows(move(rows.recorder), rows.columns, rows.positions, rows.projected, rows.logps)
+    TracedRows(move(rows.rows), rows.columns, rows.positions, rows.projected, rows.logps)
 rows_on(move, rows::BatchRows) =
-    BatchRows(move(rows.recorder), rows.batches, rows.d, rows.columns, rows.logps)
+    BatchRows(move(rows.center), rows.batches, rows.d, rows.columns, rows.logps)
+
+# The recorder of the window rows `rows` of blocks run with `inverse_mass`.
+window_recorder(rows::TracedRows, inverse_mass) =
+    WindowCoordinates(rows.rows, inverse_mass, Host())
+window_recorder(rows::BatchRows, inverse_mass) =
+    MonitoredMoments(rows.center, inverse_mass, Host())
 
 function observe_window!(rows::TracedRows, trace)
     push!(rows.positions, Array(trace.coordinates))
@@ -1684,7 +1692,7 @@ function observe_window!(rows::TracedRows, trace)
 end
 
 function observe_window!(rows::BatchRows, trace)
-    add_block!(rows.batches, Array{Float64}(trace.moment_sums), Array{Float64}(trace.square_sums))
+    add_block!(rows.batches, Array{Float64}(trace.sums), Array{Float64}(trace.square_sums))
     push!(rows.logps, Array(trace.logp))
     return rows
 end
@@ -1697,16 +1705,6 @@ window_times(rows::BatchRows) =
 
 # The steps per chain the window rows `rows` have observed.
 window_steps(rows) = sum(l -> size(l, 1), rows.logps; init = 0)
-
-# The window trace `trace` to reuse for the window rows `rows` with the inverse mass `mass`: a
-# trace holds one projection per column of the inverse mass it was recorded with, so one
-# recorded with a different number of columns, or by another recorder, is not reused.
-reusable_trace(trace, rows, mass) =
-    !isnothing(trace) && recorded_columns(trace, rows) == size(mass.vecs, 2) ? trace : nothing
-recorded_columns(trace, ::TracedRows) =
-    haskey(trace, :projections) ? size(trace.projections, 1) : -1
-recorded_columns(trace, rows::BatchRows) =
-    haskey(trace, :moment_sums) ? size(trace.moment_sums, 1) - rows.d : -1
 
 host_energy(trace) = (;
     energy_error = Array(trace.energy_error),

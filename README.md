@@ -61,14 +61,19 @@ alg = WALNUTS()                                # max_error = 0.5, max_depth = 10
 adapt = WalnutsAdaptation(1000)                 # target_accept = 0.8, ...
 rng = Xoshiro(1)
 
-state, params, _ = KineticSamplers.warmup(rng, ℓ, adapt, alg, ones(3))
-state, trace = KineticSamplers.run(rng, ℓ, alg, params, state, 1000)
+warmed, params, _ = KineticSamplers.warmup(rng, ℓ, adapt, alg, ones(3))
+kernel = KineticSamplers.KineticKernel(alg, params)
+state = KineticSamplers.init(rng, ℓ, kernel, warmed.θ)
+trace = KineticSamplers.run!(rng, ℓ, kernel, state, 1000)
 ```
 
-`trace.positions` has one column per draw and `trace.logp` the log density at each; the other
-fields of `trace` hold the depth, trajectory size, number of macro steps and gradients, mean
-acceptance statistic and leaf failure of each transition. `KineticSamplers.step!` takes a single
-transition in place.
+`trace.positions` has one column per draw; `trace.stats` holds the log density at each
+(`logp`) and the depth, trajectory size, number of macro steps and gradients, mean acceptance
+statistic and leaf failure of each transition. `KineticSamplers.step!` takes a single
+transition in place. What `run!` records is set by `record`, a named tuple of recorders, by
+default `(; positions = RecordPositions(), stats = RecordStats())`; `RecordPositions(; thin = 10)`
+keeps every tenth position, `RecordMoments()` sums the positions and their squares, and a
+recorder may keep its buffer on the host, block by block (`storage = KineticSamplers.Host()`).
 
 ### Several chains
 
@@ -109,11 +114,10 @@ compiles its own programs, and `KineticSamplers.step!` runs inside a function yo
 yourself, writing into the memory of `state`.
 
 The arrays of `state` have a trailing chain dimension: `KineticSamplers.getparams(state)` is
-`d × K`, and each field of `info` holds the chains' values. `KineticSamplers.run(rngs, ℓ, alg,
-params, state, n)` runs `n` transitions and returns a trace whose `positions` are `d × n × K`.
-`KineticSamplers.advance!(rngs, state, trace, target, alg, params, n, recorder)` runs the
-same block in place, writing into `state` and a trace from `KineticSamplers.init_trace`; with
-a Reactant `KineticSamplers.Target` it runs a program compiled once and kept in the target. On ordinary
+`d × K`, and each field of `info` holds the chains' values. `KineticSamplers.run!(rngs, ℓ,
+kernel, state, n; block)` runs `n` transitions in place, in blocks of `block`, and returns what
+its recorders recorded, the positions as `d × n × K`; with a Reactant `KineticSamplers.Target`
+each block is a program compiled once and kept in the target. On ordinary
 arrays the chains take turns; under Reactant, with a vector of `ReactantRNG`s, each step of all
 chains is one batched program, so log densities and products with the inverse mass are evaluated
 for all chains at once. A WALNUTS or MAMS step's own loops run once per chain within that
@@ -158,8 +162,9 @@ opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
 mass = KineticSamplers.DiagonalMassAdaptation(; skip_unmoved = false))`.
 
 Under Reactant, pass a `Reactant.ReactantRNG`, convert the parameters and states with
-`Reactant.to_rarray(x; track_numbers=Number)`, and compile `KineticSamplers.run` with
-`@compile`. The target's `logdensity_and_gradient` must be traceable, for example with the
+`Reactant.to_rarray(x; track_numbers=Number)`, and compile `KineticSamplers.run!` with
+`@compile`, or pass a `KineticSamplers.Target` with `backend = AutoReactant()`, with which
+`run!` compiles its blocks itself. The target's `logdensity_and_gradient` must be traceable, for example with the
 gradient from `Enzyme.gradient(Reverse, Const(logp), θ)`; `test/test_reactant.jl` has complete
 examples. A compiled adaptation `KineticSamplers.run` reuses the buffers of the adaptation state
 passed to it, so only the state it returns can be used afterward.

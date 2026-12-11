@@ -7,7 +7,7 @@ using KineticSamplers: MCLMC, IsokineticParams, LowRankInverseMass
     rngs() = [Xoshiro(k) for k in 1:K]
     start = randn(Xoshiro(3), dim, K) .* target.scales
 
-    @testset "RecordMoments sums the monitored coordinates: $name" for (name, inverse_mass) in [
+    @testset "MonitoredMoments sums the monitored coordinates: $name" for (name, inverse_mass) in [
             ("diagonal", fill(2.0, dim)),
             (
                 "low rank", LowRankInverseMass(
@@ -17,32 +17,27 @@ using KineticSamplers: MCLMC, IsokineticParams, LowRankInverseMass
         ]
         params = IsokineticParams(0.5, 10.0, inverse_mass)
         chains = KineticSamplers.init_state(rngs(), target, MCLMC(), start)
-        _, plain = KineticSamplers.run(rngs(), target, MCLMC(), params, chains, 50)
-        _, moments = KineticSamplers.run_recorded(
-            rngs(), target, MCLMC(), params, chains, 50, KineticSamplers.RecordMoments()
-        )
+        _, plain = run_chains(rngs(), target, MCLMC(), params, chains, 50)
+        recorder = KineticSamplers.MonitoredMoments(nothing, inverse_mass, KineticSamplers.Device())
+        _, moments = run_chains(rngs(), target, MCLMC(), params, chains, 50; record = (; recorder))
         Y = stack(
             k -> KineticSamplers.monitored_coordinates(inverse_mass, plain.positions[:, :, k]), 1:K
         )
-        @test size(moments.moment_sums) == (KineticSamplers.monitored_count(inverse_mass), K)
-        @test moments.moment_sums ≈ dropdims(sum(Y; dims = 2); dims = 2)
+        @test size(moments.sums) == (KineticSamplers.monitored_count(inverse_mass), K)
+        @test moments.sums ≈ dropdims(sum(Y; dims = 2); dims = 2)
         @test moments.square_sums ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
-        @test moments.energy_error == plain.energy_error
-        @test !haskey(moments, :positions)
     end
 
     kernel(params) = KineticSamplers.KineticKernel(MCLMC(), params)
     started(r, params) = KineticSamplers.init(r, target, kernel(params), start)
     function warmed(r, params)
         state = started(r, params)
-        recorder = KineticSamplers.NoPositions()
-        trace = KineticSamplers.init_trace(target, MCLMC(), params, state, 1000, recorder)
-        KineticSamplers.advance!(r, state, trace, target, MCLMC(), params, 1000, recorder)
+        KineticSamplers.run!(r, target, kernel(params), state, 1000; record = (;))
         return state
     end
 
     stiff_variance(params, chains, r) = begin
-        _, trace = KineticSamplers.run(r, target, MCLMC(), params, chains, 20_000)
+        _, trace = run_chains(r, target, MCLMC(), params, chains, 20_000)
         mean(var(trace.positions[1:2, :, :]; dims = 2)) / 0.05^2
     end
 

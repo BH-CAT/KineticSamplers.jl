@@ -46,9 +46,8 @@ function KineticSamplers.batch_chains(f, K, shared, stacked...)
     # several leaves is one output, as `Ops.batch` returns it only once.
     result = Ref{Any}()
     outputs = Reactant.Ops.batch(inputs, [K]) do args...
-        values = Iterators.Stateful(map(per_chain, args))
-        own_shared = KineticSamplers.rebuild(shared_template, values)
-        value = f(own_shared, KineticSamplers.rebuild(template, values)...)
+        own_shared, rest = KineticSamplers.rebuild(shared_template, map(per_chain, args))
+        value = f(own_shared, first(KineticSamplers.rebuild(template, rest))...)
         value_leaves = KineticSamplers.leaves(value)
         firsts = map(x -> findfirst(y -> y === x, value_leaves), value_leaves)
         kept = unique(firsts)
@@ -62,7 +61,7 @@ function KineticSamplers.batch_chains(f, K, shared, stacked...)
         i -> any(j -> positions[j] == positions[i], 1:(i - 1)) ? copy(batched[i]) : batched[i],
         length(batched)
     )
-    return KineticSamplers.rebuild(value_skeleton, Iterators.Stateful(distinct))
+    return first(KineticSamplers.rebuild(value_skeleton, distinct))
 end
 
 # Each chain's random values for one step are drawn outside the batched program, from the
@@ -319,7 +318,7 @@ KineticSamplers.host_leaf(x::Reactant.ConcreteRNumber) = Reactant.to_number(x)
 const ReactantTarget = KineticSamplers.Target{<:Any, <:AutoReactant}
 
 function KineticSamplers.init_state(rngs, target::ReactantTarget, alg, Θ)
-    rngs = device_generators(target.backend, rngs)
+    rngs = KineticSamplers.chain_generators(target.backend, rngs)
     args = (rngs, device(Θ))
     key = (:start, alg, map(signature, args)...)
     program = compiled!(target, key) do
@@ -330,8 +329,6 @@ function KineticSamplers.init_state(rngs, target::ReactantTarget, alg, Θ)
     return program(args...)
 end
 
-device_generators(backend, rngs::AbstractVector) = KineticSamplers.backend_rngs(backend, rngs)
-device_generators(backend, rng) = only(KineticSamplers.backend_rngs(backend, [rng]))
 
 KineticSamplers.step_density(::ReactantTarget) = throw(
     ArgumentError(
@@ -379,46 +376,45 @@ function restart_program(target, alg, args)
     end
 end
 
-function KineticSamplers.advance!(
-        rngs, state, trace, target::ReactantTarget, alg, params, n, recorder
+function KineticSamplers.run_block!(
+        rngs, state, target::ReactantTarget, kernel, record, buffers, offset, block
     )
-    all(on_device, KineticSamplers.leaves((state, trace))) || throw(
+    all(on_device, KineticSamplers.leaves((state, buffers))) || throw(
         ArgumentError(
-            "with a Reactant target, advance! writes into a state and a trace on the device: " *
-                "make them with KineticSamplers.init and KineticSamplers.init_trace"
+            "with a Reactant target, the chains and the recorders' buffers must be on the " *
+                "device: make the chains with KineticSamplers.init"
         )
     )
-    args = advance_args(KineticSamplers.backend_rngs(target.backend, rngs), state, trace, params, recorder)
-    advance_program(target, alg, n, args)(args...)
+    args = block_args(rngs, state, kernel, record, buffers, offset)
+    block_program(target, kernel.alg, block, record, args)(args...)
     return nothing
 end
 
-KineticSamplers.compile_advance(rngs, state, trace, target::ReactantTarget, alg, params, n, recorder) =
-    advance_program(
-        target, alg, n, advance_args(compile_rngs(target.backend, rngs), state, trace, params, recorder)
+KineticSamplers.compile_block(rngs, state, target::ReactantTarget, kernel, record, buffers, block) =
+    block_program(
+        target, kernel.alg, block, record,
+        block_args(compile_rngs(target.backend, rngs), state, kernel, record, buffers, 0)
     )
 
-advance_args(rngs, state, trace, params, recorder) =
-    (rngs, state, trace, device(params), device(recorder))
+block_args(rngs, state, kernel, record, buffers, offset) = (
+    rngs, state, device(kernel.params), device(KineticSamplers.settings_arrays(record)),
+    buffers, Reactant.ConcreteRNumber(offset),
+)
 
-function advance_program(target, alg, n, args)
-    key = (:advance, alg, n, map(signature, args)...)
+function block_program(target, alg, block, record, args)
+    settings = KineticSamplers.settings_skeleton(record)
+    key = (:block, alg, block, settings, map(signature, args)...)
     return compiled!(target, key) do
         ℓ = target.ℓ
-        function advance!(rngs, state, trace, params, recorder)
-            KineticSamplers.advance!(rngs, state, trace, ℓ, alg, params, n, recorder)
+        function run_block!(rngs, state, params, arrays, buffers, offset)
+            KineticSamplers.block_steps!(
+                rngs, state, ℓ, KineticSamplers.KineticKernel(alg, params),
+                KineticSamplers.with_settings(settings, arrays), buffers, offset, block
+            )
             return nothing
         end
-        @compile advance!(args...)
+        @compile run_block!(args...)
     end
-end
-
-function KineticSamplers.init_trace(
-        target::ReactantTarget, alg, params, state, n, recorder
-    )
-    params, recorder = device(params), device(recorder)
-    Θ = Array{Reactant.unwrapped_eltype(state.θ)}(undef, size(state.θ))
-    return device(KineticSamplers.chains_trace(recorder, alg, Θ, n, params))
 end
 
 KineticSamplers.to_backend(::AutoReactant, x) = device(x)

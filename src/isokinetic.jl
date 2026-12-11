@@ -93,13 +93,13 @@ velocity between steps: [`FullRefresh`](@ref) draws `n` at random and leaves the
 
 `integrator` is a [`KineticSamplers.IsokineticIntegrator`](@ref): [`McLachlan`](@ref) (two
 gradients per step) or [`Leapfrog`](@ref) (one gradient per step). Sample with
-[`KineticSamplers.init`](@ref), [`KineticSamplers.step!`](@ref) and [`KineticSamplers.run`](@ref).
+[`KineticSamplers.init`](@ref), [`KineticSamplers.step!`](@ref) and [`KineticSamplers.run!`](@ref).
 
 Each step's `info` has fields `num_steps`, `num_grads`, `energy_error` (`ΔE` of the
 proposal), `accept_prob` and `accepted`. A proposal with a non-finite `ΔE` is rejected.
 
 With `thin = K`, each [`KineticSamplers.step!`](@ref) is a block of `K` transitions, so
-[`KineticSamplers.run`](@ref) keeps every `K`-th state and an [`IsokineticAdaptation`](@ref)
+[`KineticSamplers.run!`](@ref) records every `K`-th state and an [`IsokineticAdaptation`](@ref)
 updates once per block. `num_steps` and `num_grads` are then summed over the transitions,
 `energy_error` and `accept_prob` averaged, and `accepted` is whether any proposal was accepted.
 
@@ -479,12 +479,12 @@ function start_transition(rng, alg::MAMS, params, state, take, j)
     return IsokineticState(copy(state.θ), u0, copy(state.logp), copy(state.grad)), n
 end
 
-function transition_steps(::FullRefresh, rng, params, T, take, j)
+function transition_steps(::FullRefresh, rng, params, ::Type{T}, take, j) where {T}
     scale = num_steps_scale(params.trajectory_length / params.step_size)
     return max(unsafe_trunc(Int, ceil(step_count_uniform(rng, T, take, j) * scale)), 1)
 end
 
-transition_steps(::LangevinRefresh, rng, params, T, take, j) =
+transition_steps(::LangevinRefresh, rng, params, ::Type{T}, take, j) where {T} =
     max(unsafe_trunc(Int, round(params.trajectory_length / params.step_size)), 1)
 
 random_step_count(::FullRefresh) = true

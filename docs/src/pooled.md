@@ -443,7 +443,7 @@ With `window_coordinates = :all`, a window keeps no full traces of the coordinat
 projections, and every scaled coordinate and every projection along the inverse mass's
 directions whose eigenvalue is not 1 is a row. Each block records the sums of every row and
 chain over its steps and the sums of their squares, about the rows' mean over the chains at the
-start of the window (see [`RecordMoments`](@ref)). The warmup keeps the batch means of the rows
+start of the window. The warmup keeps the batch means of the rows
 on the host at batch sizes of 1, 2, 4, … blocks (the blocking method of Flyvbjerg and Petersen
 1989), so the memory grows with the logarithm of the window's blocks, not with its steps. At a
 batch size of ``b`` steps with ``N`` batches over all chains,

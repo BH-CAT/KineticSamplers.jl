@@ -221,19 +221,15 @@ function KineticSamplers.restart_chains!(
     return KineticSamplers.restart_chains!(rngs, f.target, alg, state, Θ)
 end
 
-KineticSamplers.init_trace(
-    target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg, params, state, n, recorder
-) = KineticSamplers.init_trace(target.ℓ.target, alg, params, state, n, recorder)
-
-function KineticSamplers.advance!(
-        rngs, state, trace, target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg,
-        params, n, recorder
+function KineticSamplers.run_block!(
+        rngs, state, target::KineticSamplers.Target{<:FreezingTarget, Nothing}, kernel, record,
+        buffers, offset, n
     )
     f = target.ℓ
     f.blocks[] += 1
     before = copy(state)
-    KineticSamplers.advance!(rngs, state, trace, f.target, alg, params, n, recorder)
-    f.blocks[] <= f.frozen && freeze_second_chain!(rngs, f.target, alg, state, before)
+    KineticSamplers.run_block!(rngs, state, f.target, kernel, record, buffers, offset, n)
+    f.blocks[] <= f.frozen && freeze_second_chain!(rngs, f.target, kernel.alg, state, before)
     return nothing
 end
 

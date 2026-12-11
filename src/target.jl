@@ -11,8 +11,8 @@ with gradients (`capabilities`, `dimension` and `logdensity_and_gradient`) and, 
 
 The warmup functions ([`KineticSamplers.init_adaptation`](@ref),
 [`KineticSamplers.step_warmup!`](@ref), [`KineticSamplers.warmup!`](@ref)),
-[`KineticSamplers.init`](@ref), [`KineticSamplers.setparams!!`](@ref),
-[`KineticSamplers.advance!`](@ref) and [`KineticSamplers.init_trace`](@ref) take a target in
+[`KineticSamplers.init`](@ref), [`KineticSamplers.setparams!!`](@ref) and
+[`KineticSamplers.run!`](@ref) take a target in
 place of `ℓ`; given `ℓ` itself, they run it as `Target(ℓ)`. With Reactant they run outside
 `Reactant.@compile` and compile each program the first time they need it and keep it in the
 target, keyed on the algorithm, the block length and the types and shapes of the arrays, so
@@ -20,13 +20,13 @@ later calls with values of the same shapes reuse it. Host arrays and numbers pas
 (starting positions, parameters) move to the device on each call; those already on the device
 are used as they are, so parameters moved once with
 `Reactant.to_rarray(params; track_numbers = Number)` before repeated runs are not copied again.
-Chains and traces stay on the device, and the programs write into their memory. A generator is
+Chains and recorders' buffers stay on the device (see [`KineticSamplers.storage`](@ref)), and
+the programs write into their memory. A generator is
 either a `Reactant.ReactantRNG` whose seed is on the device, which advances there, or a host
 `Random.AbstractRNG`, from which each call draws two `UInt64`s to seed a `ReactantRNG` for its
 chain (see [`KineticSamplers.backend_rngs`](@ref)). Equal host generators thus give equal
-draws. Inside a function the caller compiles, [`KineticSamplers.step!`](@ref),
-[`KineticSamplers.setparams!!`](@ref) and [`KineticSamplers.advance!`](@ref) take `ℓ` itself
-and trace with the rest of the function.
+draws. Inside a function the caller compiles, [`KineticSamplers.step!`](@ref) and
+[`KineticSamplers.setparams!!`](@ref) take `ℓ` itself and trace with the rest of the function.
 """
 struct Target{L, B}
     ℓ::L
@@ -96,9 +96,9 @@ as_target(ℓ) = Target(ℓ)
 
 log_density_state(target::Target, θ) = throw(
     ArgumentError(
-        "only the warmup functions, KineticSamplers.init, " *
-            "KineticSamplers.advance! and KineticSamplers.init_trace take a " *
-            "KineticSamplers.Target; pass the log density `target.ℓ` here"
+        "only the warmup functions, KineticSamplers.init, KineticSamplers.setparams!! and " *
+            "KineticSamplers.run! take a KineticSamplers.Target; pass the log density " *
+            "`target.ℓ` here"
     )
 )
 
@@ -177,37 +177,3 @@ restart_chains!(rngs, target::Target{<:Any, Nothing}, alg, state, Θ) =
 # extension throws for its target.
 step_density(ℓ) = ℓ
 step_density(target::Target{<:Any, Nothing}) = target.ℓ
-
-"""
-    KineticSamplers.advance!(rngs, state, trace, target, alg, params, n, recorder)
-
-Runs `n` transitions of the `K` chains of `state` with `alg` and `params`, one generator per
-chain in `rngs`, and writes the new chains into the memory of `state` and what `recorder` records
-(`RecordPositions()`, `NoPositions()`, `RecordWindow(rows)` or `RecordMoments(center)`) into
-the memory of `trace`, made by [`KineticSamplers.init_trace`](@ref) for the same arguments.
-Returns `nothing`.
-
-`target` is a [`KineticSamplers.Target`](@ref) or a log density. With a Reactant target the
-block is a program compiled on its first call and kept in the target, `state` and `trace` must
-be on the device, and host generators seed device generators afresh at each call (see
-[`KineticSamplers.backend_rngs`](@ref)). With a log density it runs as plain Julia, and traces
-inside a function the caller compiles with `Reactant.@compile`.
-"""
-function advance!(rngs, state, trace, ℓ, alg, params, n, recorder)
-    next, next_trace = run_recorded(rngs, ℓ, alg, params, state, n, recorder)
-    foreach(copyto!, leaves(state), leaves(next))
-    foreach(copyto!, leaves(trace), leaves(next_trace))
-    return nothing
-end
-
-advance!(rngs, state, trace, target::Target{<:Any, Nothing}, alg, params, n, recorder) =
-    advance!(rngs, state, trace, target.ℓ, alg, params, n, recorder)
-
-"""
-    KineticSamplers.init_trace(target, alg, params, state, n, recorder)
-
-An uninitialized trace for [`KineticSamplers.advance!`](@ref) of the chains of `state` with these
-arguments, on the backend of `target` (a [`KineticSamplers.Target`](@ref) or a log density).
-"""
-init_trace(ℓ, alg, params, state, n, recorder) =
-    chains_trace(recorder, alg, state.θ, n, params)
