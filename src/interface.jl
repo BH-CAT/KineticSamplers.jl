@@ -312,15 +312,10 @@ end
 # storage: nothing for `Device()`, copies for `Host()`, and batch means for `Batched()`.
 phase_blocks(::Device, buffer, n) = nothing
 phase_blocks(::Host, buffer, n) = typeof(to_host(buffer))[]
-phase_blocks(::Batched, buffer, n) = BatchedBlocks(BatchMeans(n), typeof(to_host(buffer.logp))[])
+phase_blocks(::Batched, buffer, n) = batched_blocks(buffer, n)
 
 keep_host!(::Nothing, buffer) = nothing
 keep_host!(kept::AbstractVector, buffer) = push!(kept, to_host(buffer))
-function keep_host!(kept::BatchedBlocks, buffer)
-    add_block!(kept.batches, Array{Float64}(buffer.sums), Array{Float64}(buffer.square_sums))
-    push!(kept.logps, Array(buffer.logp))
-    return kept
-end
 
 # Keeps on the host the blocks of the buffers of the user's recorders for `phase`.
 function keep_block!(adapter::PooledState, phase)
@@ -552,8 +547,7 @@ end
 
 phase_result(recorder, buffer, ::Nothing, dims, host, n) =
     rebuild_from(buffer, map(copy, leaves(buffer)))
-phase_result(recorder, buffer, blocks::BatchedBlocks, dims, host, n) =
-    WindowBatches(blocks.batches, reduce(vcat, blocks.logps))
+phase_result(recorder, buffer, blocks::BatchedBlocks, dims, host, n) = WindowBatches(blocks)
 function phase_result(recorder, buffer, blocks, dims, host, n)
     result = init_buffer(map_settings(host_leaf, recorder), host.state, host.info, length(blocks) * n)
     foreach((b, x) -> copy_block!(result, x, dims, b), eachindex(blocks), blocks)

@@ -227,8 +227,8 @@ start_buffer!(recorder::Union{RecordMoments, MonitoredMoments}, buffer) =
 Records, as `MonitoredMoments`, the sums over a block's steps of the chains' monitored
 coordinates under `inverse_mass` minus `center` as `sums` and of their squares as
 `square_sums`, `J × K`, and the chains' log densities as `logp`, `n × K`. Its storage is
-`Batched()`: the warmup adds each block's sums to a `BatchMeans` on the host and keeps the log
-densities, and its result is a `WindowBatches`.
+`Batched()`: the warmup and [`KineticSamplers.run!`](@ref) add each block's sums to a
+`BatchMeans` on the host and keep the log densities, and its result is a `WindowBatches`.
 """
 struct BatchedMoments{C, M}
     center::C
@@ -239,7 +239,7 @@ end
     Batched()
 
 The storage of a [`BatchedMoments`](@ref) recorder: one block per buffer, started afresh each
-block, whose sums the warmup adds to batch means on the host.
+block, whose sums the warmup and [`KineticSamplers.run!`](@ref) add to batch means on the host.
 """
 struct Batched end
 
@@ -284,6 +284,17 @@ the log densities `logp` of its steps, steps × chains.
 struct WindowBatches{M}
     batches::BatchMeans
     logp::M
+end
+
+WindowBatches(blocks::BatchedBlocks) = WindowBatches(blocks.batches, reduce(vcat, blocks.logps))
+
+# Host blocks of `n` steps of the `BatchedMoments` buffer `buffer`.
+batched_blocks(buffer, n) = BatchedBlocks(BatchMeans(n), typeof(to_host(buffer.logp))[])
+
+function keep_host!(kept::BatchedBlocks, buffer)
+    add_block!(kept.batches, Array{Float64}(buffer.sums), Array{Float64}(buffer.square_sums))
+    push!(kept.logps, Array(buffer.logp))
+    return kept
 end
 
 """
@@ -387,7 +398,9 @@ The steps run in blocks of `block`, which must divide `n`. `ℓ` is a log densit
 [`KineticSamplers.Target`](@ref); with a Reactant target each block is one program, compiled
 on its first call and kept in the target, `state` is on the device, and a recorder's buffer
 stays on the device or is copied to the host after each block, as its
-[`KineticSamplers.storage`](@ref) says.
+[`KineticSamplers.storage`](@ref) says. The recorders of a fit rule (see
+[`KineticSamplers.recorders`](@ref)) record here as in the warmup when `block` is the warmup's
+block length.
 """
 function run!(
         rngs, ℓ, kernel::KineticKernel, state, n::Integer;
@@ -403,14 +416,18 @@ function run!(
     info = info_prototype(kernel.alg, state.θ)
     blocks = n ÷ block
     buffers = map(r -> init_buffer(r, state, info, block_capacity(storage(r), n, block)), record)
-    host = map(r -> host_buffer(storage(r), r, state, info, n), record)
+    host = map((r, b) -> host_buffer(storage(r), r, b, state, info, n, block), record, buffers)
     dims = map((b, h) -> steps_dimensions(b, h, blocks), buffers, host)
     for b in 1:blocks
         run_block!(rngs, state, target, kernel, record, buffers, (b - 1) * block, block)
         foreach((x, h, k) -> copy_block!(h, x, k, b), buffers, host, dims)
     end
-    return map((b, h) -> isnothing(h) ? b : h, buffers, host)
+    return map(run_result, buffers, host)
 end
+
+run_result(buffer, ::Nothing) = buffer
+run_result(buffer, host) = host
+run_result(buffer, host::BatchedBlocks) = WindowBatches(host)
 
 chain_generators(backend, rngs::AbstractVector) = backend_rngs(backend, rngs)
 chain_generators(backend, rng) = only(backend_rngs(backend, [rng]))
@@ -432,11 +449,15 @@ block_step(storage, offset, i) = i
 start_block!(::Device, recorder, buffer) = nothing
 start_block!(storage, recorder, buffer) = start_buffer!(recorder, buffer)
 
-host_buffer(storage, recorder, state, info, n) = nothing
-host_buffer(::Host, recorder, state, info, n) =
+# Where `run!` keeps on the host the blocks of a recorder's buffer `buffer` for `n` steps run in
+# blocks of `block`: nothing for `Device()`, a buffer of all the steps for `Host()` and batch means
+# for `Batched()`.
+host_buffer(storage, recorder, buffer, state, info, n, block) = nothing
+host_buffer(::Host, recorder, buffer, state, info, n, block) =
     init_buffer(map_settings(host_leaf, recorder), to_host(state), to_host(info), n)
+host_buffer(::Batched, recorder, buffer, state, info, n, block) = batched_blocks(buffer, block)
 
-steps_dimensions(buffer, ::Nothing, blocks) = nothing
+steps_dimensions(buffer, ::Union{Nothing, BatchedBlocks}, blocks) = nothing
 steps_dimensions(buffer, host, blocks) =
     map((b, h) -> steps_dimension(b, h, blocks), leaves(buffer), leaves(host))
 
@@ -454,6 +475,7 @@ function steps_dimension(b, h, blocks)
 end
 
 copy_block!(::Nothing, buffer, dims, b) = nothing
+copy_block!(host::BatchedBlocks, buffer, dims, b) = keep_host!(host, buffer)
 copy_block!(host, buffer, dims, b) =
     foreach((h, x, k) -> copy_leaf!(h, x, k, b), leaves(host), leaves(buffer), dims)
 

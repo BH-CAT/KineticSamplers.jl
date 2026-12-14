@@ -290,7 +290,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             (WALNUTS(), WalnutsParams(0.3, ones(6)), (;)),
             (MCLMC(), KineticSamplers.IsokineticParams(0.3, sqrt(6), ones(6)), (; curvature_cap = false)),
         ]
-        n, K = 10, 4
+        n = 10
         target = DiagonalGaussian(collect(range(0.5, 2.0; length = 6)))
         generators = [Xoshiro(i) for i in 1:K]
         kernel = KineticSamplers.KineticKernel(alg, params)
@@ -325,6 +325,40 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         @test_throws "EnergyNewton adapts the step size of MCLMC only" KineticSamplers.StepSizeTuner(
             MAMS(), 0.1; rule = KineticSamplers.EnergyNewton()
         )
+    end
+
+    @testset "run! records a window as the warmup does: $(nameof(typeof(alg)))" for (alg, window) in [
+            (MCLMC(), (; refit_window = 100)), (MAMS(), (;)),
+        ]
+        n = 10
+        target = DiagonalGaussian(collect(range(0.5, 2.0; length = 6)))
+        generators = [Xoshiro(i) for i in 1:K]
+        kernel = KineticSamplers.KineticKernel(alg, KineticSamplers.IsokineticParams(0.3, sqrt(6), ones(6)))
+        state = KineticSamplers.init(generators, target, kernel, randn(Xoshiro(9), 6, K))
+        adapt = KineticSamplers.PooledAdaptation(3000; block = n, window = 200, window_iterations = 2, window...)
+        adapter = KineticSamplers.init_adaptation(generators, target, kernel, adapt, state)
+        saved = nothing
+        while !KineticSamplers.warmup_done(adapter)
+            if isnothing(saved) && !isnothing(adapter.window)
+                saved = (copy.(generators), copy(state), kernel, adapter.window.length)
+            end
+            kernel = KineticSamplers.step_warmup!(generators, adapter, state, target)
+        end
+        history = KineticSamplers.warmup_history(adapter)
+        # MCLMC's first window is a refit window of the adaptation, MAMS's the first of the window stage.
+        estimate = alg isa MCLMC ? first(history.refit_windows).estimate :
+            first(history.windows).trajectory_length
+        window_rngs, window_state, window_kernel, window_steps = saved
+        rule = KineticSamplers.trajectory_rule(adapt, alg)
+        params = KineticSamplers.to_host(window_kernel).params
+        record = KineticSamplers.recorders(rule, alg, params, Array(window_state.θ))
+        recorded = KineticSamplers.run!(
+            window_rngs, target, window_kernel, window_state, window_steps; record, block = n
+        )
+        fit = KineticSamplers.fit_trajectory_length(
+            rule, alg, (; window_steps, spacing = 1, recorded...), params
+        )
+        @test fit.trajectory_length == estimate
     end
 
     @testset "records follow every block until the first fit, then are a record length apart: $(nameof(typeof(alg)))" for (alg, block, length, steps) in [
