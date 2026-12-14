@@ -37,6 +37,33 @@ KineticSamplers.info_vectors(::MALA, θ, indices) = (;
 )
 KineticSamplers.kernel_params(::MALA, step_size, inverse_mass) = (; step_size, inverse_mass)
 
+# A mass rule fitting the diagonal of the inverse mass from a Device() moments recorder,
+# checked against a Host() positions recorder; it keeps the steps per chain each fit saw.
+struct DiagonalFromMoments
+    steps::Vector{Int}
+    agree::Vector{Bool}
+end
+
+DiagonalFromMoments() = DiagonalFromMoments(Int[], Bool[])
+
+KineticSamplers.recorders(::DiagonalFromMoments, alg) = (;
+    moments = KineticSamplers.RecordMoments(),
+    positions = KineticSamplers.RecordPositions(; storage = KineticSamplers.Host()),
+)
+
+function KineticSamplers.fit_inverse_mass(rule::DiagonalFromMoments, target, recorded, previous)
+    (; moments, positions) = recorded
+    sums, square_sums = Array(moments.sums), Array(moments.square_sums)
+    push!(rule.steps, size(positions, 2))
+    push!(rule.agree, sums ≈ dropdims(sum(positions; dims = 2); dims = 2))
+    n = length(positions) ÷ size(positions, 1)
+    n < 2 && return nothing
+    mean = vec(sum(sums; dims = 2)) ./ n
+    return vec(sum(square_sums; dims = 2)) ./ n .- mean .^ 2
+end
+
+struct NoMassFit end
+
 @testset "warmup interface" begin
     d, K = 4, 3
     A = randn(Xoshiro(2), d, d)
@@ -161,6 +188,30 @@ KineticSamplers.kernel_params(::MALA, step_size, inverse_mass) = (; step_size, i
         end
         @test KineticSamplers.recorded(saved_adapter) == at_save
         @test isempty(KineticSamplers.recorded(start(alg, adapt)[3]))
+    end
+
+    @testset "a mass rule of the user's" begin
+        variances = [0.01, 1.0, 4.0, 100.0]
+        diagonal = CorrelatedGaussian(zeros(d), Diagonal(variances))
+        rule = DiagonalFromMoments()
+        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, mass = rule)
+        kernel = KineticKernel(MCLMC(), start_params(MCLMC(), d))
+        rngs = Xoshiro.(1:K)
+        state = KineticSamplers.init(rngs, diagonal, kernel, Θ)
+        adapter = KineticSamplers.init_adaptation(rngs, diagonal, kernel, adapt, state)
+        kernel = KineticSamplers.warmup!(rngs, adapter, state, diagonal)
+        history = KineticSamplers.warmup_history(adapter)
+        refits = findall(history.refit)
+        @test !isempty(refits)
+        @test all(rule.agree)
+        @test length(rule.steps) == length(refits)
+        since = [findfirst(!, history.burn_in) - 1; refits[begin:(end - 1)]]
+        @test rule.steps == (refits .- since) .* adapt.block
+        @test kernel.params.inverse_mass isa Vector{Float64}
+        @test all(0.5 .< kernel.params.inverse_mass ./ variances .< 2)
+        @test_throws "mass must be a rule with a method of KineticSamplers.fit_inverse_mass" KineticSamplers.PooledAdaptation(
+            100; mass = NoMassFit()
+        )
     end
 
     @testset "a Device() warmup recorder with a steps dimension throws" begin

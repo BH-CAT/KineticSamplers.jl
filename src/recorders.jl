@@ -225,8 +225,8 @@ start_buffer!(recorder::Union{RecordMoments, MonitoredMoments}, buffer) =
     WindowCoordinates(rows, inverse_mass, storage)
 
 Records the coordinates `rows` of the positions as `coordinates`, `length(rows) × n × K`, and
-their projections on the directions of the low-rank `inverse_mass` as `projections`,
-`r × n × K` (see `window_projections`).
+their projections on the directions of `inverse_mass` as `projections`, `r × n × K` (see
+`window_projections`; `r = 0` for a diagonal `inverse_mass`).
 """
 struct WindowCoordinates{R, M, S}
     rows::R
@@ -238,7 +238,7 @@ function init_buffer(recorder::WindowCoordinates, state, info, capacity)
     steps, chains = Base.OneTo(capacity), axes(state.θ, 2)
     return (;
         coordinates = similar(state.θ, (axes(recorder.rows, 1), steps, chains)),
-        projections = similar(state.θ, (axes(recorder.inverse_mass.vecs, 2), steps, chains)),
+        projections = similar(state.θ, (projection_axis(recorder.inverse_mass), steps, chains)),
     )
 end
 
@@ -271,13 +271,18 @@ monitored_count(inverse_mass::LowRankInverseMass) =
     length(inverse_mass.stds) + size(inverse_mass.vecs, 2)
 
 """
-    window_projections(inverse_mass::LowRankInverseMass, Θ)
+    window_projections(inverse_mass, Θ)
 
 The coordinates of the columns of `Θ`, scaled by `inverse_mass.stds`, along the orthonormal
-columns of `inverse_mass.vecs`.
+columns of `inverse_mass.vecs` for a [`LowRankInverseMass`](@ref), and none for a diagonal
+`inverse_mass` (a vector).
 """
 window_projections(inverse_mass::LowRankInverseMass, Θ) =
     inverse_mass.vecs' * (Θ ./ inverse_mass.stds)
+window_projections(inverse_mass::AbstractVector, Θ) = similar(Θ, (Base.OneTo(0), axes(Θ, 2)))
+
+projection_axis(inverse_mass::LowRankInverseMass) = axes(inverse_mass.vecs, 2)
+projection_axis(inverse_mass::AbstractVector) = Base.OneTo(0)
 
 # A recorder's settings split into its arrays, which compiled blocks take as arguments, and
 # a skeleton of the rest, which they hold as constants.

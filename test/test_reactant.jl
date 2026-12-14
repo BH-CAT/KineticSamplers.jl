@@ -1320,6 +1320,31 @@ end
             map(r -> map(Array ∘ first ∘ KineticSamplers.leaves, r), recorded)
     end
 
+    @testset "a mass rule of the user's in a compiled warmup" begin
+        d, K, n = 6, 2, 20
+        scales = collect(range(0.5, 2.0; length = d))
+        ℓ = EnzymeTarget(gaussian_logp(scales), d)
+        alg = KineticSamplers.MCLMC()
+        rule = DiagonalFromMoments()
+        adapt = KineticSamplers.PooledAdaptation(4000; block = n, mass = rule)
+        rngs = [Xoshiro(k) for k in 1:K]
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
+        state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(1), d, K))
+        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state)
+        compiled = Set(keys(target.programs))
+        kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
+        @test Set(keys(target.programs)) == compiled
+        history = KineticSamplers.warmup_history(adapter)
+        refits = findall(history.refit)
+        @test !isempty(refits)
+        @test all(rule.agree)
+        since = [findfirst(!, history.burn_in) - 1; refits[begin:(end - 1)]]
+        @test rule.steps == (refits .- since) .* n
+        @test all(0.5 .< Array(kernel.params.inverse_mass) ./ scales .^ 2 .< 2)
+        @test !holds_device(KineticSamplers.to_host(adapter))
+    end
+
     @testset "pooled warmup with a compiled target and batch means over every coordinate" begin
         d, K, n = 6, 2, 20
         scales = collect(range(0.5, 2.0; length = d))

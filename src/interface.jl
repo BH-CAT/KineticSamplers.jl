@@ -41,7 +41,7 @@ function init_adaptation(
         trajectory_length = start_trajectory_length(start)
     )
     adapter.check = check
-    mass = to_backend(backend, adapter.inverse_mass)
+    mass = to_backend(backend, fitted_mass(adapter.fit))
     params = to_backend(backend, current_parameters(adaptation, adapter, mass))
     adapter.kernel = KineticKernel(kernel.alg, params)
     info = info_prototype(alg, state.θ)
@@ -49,6 +49,11 @@ function init_adaptation(
     adapter.trace = init_buffer(BLOCK_STATS, state, info, n)
     adapter.record = settings_on(backend, record)
     adapter.record_host = warmup_record_host(adapter.record, state, info, n)
+    mass_record = settings_on(backend, recorders(adaptation.mass, alg))
+    adapter.mass_record = fresh_mass_record(
+        (; record = mass_record, host = warmup_record_host(mass_record, state, info, n)),
+        state, alg, n
+    )
     compile_programs(rngs, target, adapter, state)
     return adapter
 end
@@ -98,7 +103,7 @@ function compile_programs(rngs, target, adapter::PooledState, state)
     )
     compile_restart(rngs, target, alg, state, adapter.ends)
     if has_window(adaptation, alg)
-        rows = window_rows(adaptation, alg, target, adapter.inverse_mass, state, n)
+        rows = window_rows(adaptation, alg, target, fitted_mass(adapter.fit), state, n)
         window = window_parameters(alg, current_step_size(adapter), adapter.trajectory_length, params.inverse_mass)
         window = to_backend(backend, window)
         trace = window_trace!(adapter, rows, window.inverse_mass, state, n)
@@ -113,7 +118,7 @@ function compile_programs(rngs, target, adapter::PooledState, state)
         target, params.inverse_mass, zeros(S, d, K), zeros(float(S), d, K),
         adaptation.curvature_iterations
     )
-    stiff = adaptation.mass.stiff
+    stiff = rule_stiff(adaptation.mass)
     stiff isa StiffDirections{Nothing} &&
         compile_hessian_products(target, zeros(S, d), zeros(S, d, stiff.block))
     return nothing
@@ -150,7 +155,7 @@ function step_warmup!(rngs, adapter::PooledState, state, ℓ)
     d = size(state.θ, 1)
     if !isnothing(adapter.window)
         isnothing(adapter.rows) && (
-            adapter.rows = window_rows(adaptation, alg, target, adapter.inverse_mass, state, n)
+            adapter.rows = window_rows(adaptation, alg, target, fitted_mass(adapter.fit), state, n)
         )
         window_block!(adapter, rngs, target, state, n)
         phase, steps = :window, adapter.window.steps
@@ -162,7 +167,7 @@ function step_warmup!(rngs, adapter::PooledState, state, ℓ)
         phase, steps = :final, adapter.final_steps
     end
     mass = phase === :adaptation && last(adapter.history.refit) ?
-        to_backend(backend, adapter.inverse_mass) : adapter.kernel.params.inverse_mass
+        to_backend(backend, fitted_mass(adapter.fit)) : adapter.kernel.params.inverse_mass
     params = next_parameters!(adapter, target, d, phase, mass)
     adapter.kernel = KineticKernel(adapter.kernel.alg, to_backend(backend, params))
     adapter.phase, adapter.block, adapter.phase_steps = phase, adapter.block + 1, steps
@@ -192,11 +197,16 @@ function adaptation_block!(adapter::PooledState, rngs, target, state, n)
         block_buffers(adapter, user), 0, n
     )
     keep_block!(adapter, :adaptation)
+    keep_mass_block!(adapter)
+    burn_in = adapter.burn_in
     restart = observe_block!(
-        adapter, adaptation, adapter.from, state, adapter.trace;
-        stiff = stiff_with_products(adaptation.mass.stiff, target), target,
-        positions = copyto!(adapter.ends, state.θ), adapter.grads
+        adapter, adaptation, adapter.from, state, adapter.trace; target,
+        positions = copyto!(adapter.ends, state.θ), adapter.grads,
+        mass_recorded = () -> mass_results(adapter)
     )
+    if last(adapter.history.refit) || burn_in && !adapter.burn_in
+        adapter.mass_record = fresh_mass_record(adapter.mass_record, state, alg, n)
+    end
     isnothing(restart) || restart_chains!(rngs, target, alg, state, restart)
     if last(adapter.history.refit)
         empty!(adapter.energies)
@@ -224,13 +234,36 @@ function window_block!(adapter::PooledState, rngs, target, state, n)
     return adapter
 end
 
-# The recorders of a warmup block: the log densities and info of its steps, those of a
-# window's rows, and the user's.
+# The recorders of a warmup block: the log densities and info of its steps, those of the mass
+# rule (outside windows) or of a window's rows, and the user's.
 const BLOCK_STATS = RecordStats(1, Host())
-block_record(adapter) = (; stats = BLOCK_STATS, user = adapter.record)
+block_record(adapter) = (; stats = BLOCK_STATS, mass = adapter.mass_record.record, user = adapter.record)
 block_record(adapter, window) = (; stats = BLOCK_STATS, window, user = adapter.record)
-block_buffers(adapter, user) = (; stats = adapter.trace, user)
+block_buffers(adapter, user) = (; stats = adapter.trace, mass = adapter.mass_record.buffers, user)
 block_buffers(adapter, user, window) = (; stats = adapter.trace, window, user)
+
+# `mass_record` with fresh buffers for blocks of `n` steps of `state` and no blocks kept.
+function fresh_mass_record(mass_record, state, alg, n)
+    buffers = init_buffers(mass_record.record, state, alg, n)
+    blocks = map((r, b) -> phase_blocks(storage(r), b), mass_record.record, buffers)
+    return (; mass_record..., buffers, blocks)
+end
+
+function keep_mass_block!(adapter::PooledState)
+    (; buffers, blocks) = adapter.mass_record
+    foreach((b, kept) -> isnothing(kept) || push!(kept, to_host(b)), buffers, blocks)
+    return adapter
+end
+
+# The results of the mass rule's recorders since their buffers were made: a `Device()`
+# buffer as it is, and the kept blocks of a `Host()` one.
+function mass_results(adapter::PooledState)
+    (; record, host, buffers, blocks) = adapter.mass_record
+    n = block_length(adapter.adaptation, adapter.alg)
+    return map(record, buffers, blocks, host.dims) do r, buffer, kept, dims
+        isnothing(kept) ? buffer : phase_result(r, buffer, kept, dims, host, n)
+    end
+end
 
 user_buffers(adapter::PooledState, state, n) =
     init_buffers(adapter.record, state, adapter.alg, n)
@@ -374,6 +407,7 @@ function end_adaptation!(adapter::PooledState, target)
         end
     end
     release_records!(adapter.store)
+    foreach(kept -> isnothing(kept) || empty!(kept), adapter.mass_record.blocks)
     return adapter
 end
 
@@ -520,6 +554,10 @@ function on_backend(move, adapter::PooledState)
         window_trace = nothing, rows = rows_on(move, adapter.rows),
         record = map_settings(move, adapter.record),
         recordings = map(r -> (; buffers = move(r.buffers), r.blocks), adapter.recordings),
+        mass_record = (;
+            adapter.mass_record..., record = map_settings(move, adapter.mass_record.record),
+            buffers = move(adapter.mass_record.buffers),
+        ),
     )
     values = map(fieldnames(PooledState)) do name
         haskey(moved, name) ? moved[name] : getfield(adapter, name)

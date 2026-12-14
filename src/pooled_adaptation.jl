@@ -78,6 +78,13 @@ refit, so that the first fit, which uses the newer half of the records, has its 
 not end after a block in which every chain is stuck, and such a block does not count toward the
 mean log densities. The step-size rule then restarts from the current step size.
 
+`mass` is the rule that fits the inverse mass at each refit: [`HistoryMassAdaptation`](@ref)
+(by default with `max_rank = 100` and `max_wide = 80`), or any rule with a method of
+[`KineticSamplers.fit_inverse_mass`](@ref), which reads the records and the results of the
+rule's own recorders (see [`KineticSamplers.recorders`](@ref)); a fit of `nothing` counts as a
+store with too few draws. The records are kept with the settings of a
+`HistoryMassAdaptation` `mass`, or of the default one for another rule.
+
 The records are kept as [`HistoryMassAdaptation`](@ref) `mass` (by default with
 `max_rank = 100` and `max_wide = 80`) keeps its draws, with each record counted as one draw
 for the window and the stride and as `K` draws for `min_draws`, `max_fit_draws` and `capacity`,
@@ -197,9 +204,10 @@ function PooledAdaptation(
         throw(ArgumentError("block must be at least 1 or nothing, got $block"))
     all(f -> 0 < f < 1, refits) && issorted(refits) ||
         throw(ArgumentError("refits must be increasing fractions in (0, 1), got $refits"))
-    mass = something(mass, HistoryMassAdaptation(; max_rank = 100, max_wide = 80))
-    mass isa HistoryMassAdaptation ||
-        throw(ArgumentError("mass must be a HistoryMassAdaptation, got $mass"))
+    mass = something(mass, DEFAULT_MASS)
+    hasmethod(fit_inverse_mass, Tuple{typeof(mass), Any, Any, Any}) || throw(
+        ArgumentError("mass must be a rule with a method of KineticSamplers.fit_inverse_mass, got $mass")
+    )
     mass = scheduled_mass(mass, num_warmup)
     isnothing(step_size_rule) || step_size_rule isa EnergyNewton || check_step_size_rule(step_size_rule)
     isnothing(target_accept) || 0 < target_accept < 1 || throw(
@@ -649,6 +657,91 @@ function median_of(x)
     return isodd(n) ? s[(n + 1) ÷ 2] : (s[n ÷ 2] + s[n ÷ 2 + 1]) / 2
 end
 
+const DEFAULT_MASS = HistoryMassAdaptation(; max_rank = 100, max_wide = 80)
+
+"""
+    KineticSamplers.init_inverse_mass(rule, inverse_mass, θ)
+
+The fit a [`PooledAdaptation`](@ref) with `mass = rule` starts from, for chains whose
+positions are like the vector `θ`, given the starting `inverse_mass` (a vector holding the
+diagonal, or the inverse mass the kernel was built with). Every later fit of `rule` must have
+the same type and array sizes, so that the warmup's programs compile once. A fit is the
+inverse mass itself, or a value that holds it with whatever else the next fit needs. By default
+it is `inverse_mass`.
+"""
+init_inverse_mass(rule, inverse_mass, θ) = inverse_mass
+
+"""
+    KineticSamplers.fit_inverse_mass(rule, target, recorded, previous)
+
+The fit of the mass rule `rule` of a [`PooledAdaptation`](@ref) at a refit, from `previous`,
+the fit before (see [`KineticSamplers.init_inverse_mass`](@ref)), or `nothing` to keep
+`previous`, as when it has too few draws. `target` is the
+[`KineticSamplers.Target`](@ref) of the warmup. `recorded` is a named tuple holding:
+
+- `records`: the chains' positions and gradients at the end of the blocks the schedule
+  records (see [`PooledAdaptation`](@ref)), a `PooledMassStore` whose `i`-th record is read
+  with `held_positions(records, i)` and `held_grads(records, i)` (`d × K` each, oldest first,
+  `length(records.records)` of them);
+- `steps`: the steps per chain of the warmup so far;
+- the results of the rule's own recorders (see [`KineticSamplers.recorders`](@ref)), under
+  their names, from the adaptation blocks since the end of the burn-in or the last fit.
+
+A rule defines this method. The warmup takes the inverse mass of a fit from
+`KineticSamplers.fitted_mass(fit)`, which is `fit` by default; a rule whose fit holds more than
+the inverse mass adds a method.
+"""
+function fit_inverse_mass end
+
+"""
+    KineticSamplers.recorders(rule, alg)
+
+The recorders (see [`KineticSamplers.run!`](@ref)) of the rule `rule` of a
+[`PooledAdaptation`](@ref) whose warmup runs `alg`, as a named tuple; by default none. They
+record every step of the adaptation blocks after the burn-in and start afresh after each fit.
+A recorder with [`KineticSamplers.Device`](@ref)`()` storage accumulates on the chains'
+backend and its buffer is passed as it is, so it must not have a steps dimension; one with
+[`KineticSamplers.Host`](@ref)`()` storage has its blocks appended on the host.
+"""
+recorders(rule, alg) = (;)
+
+fitted_mass(fit) = fit
+
+# The fit of a `HistoryMassAdaptation`: the inverse mass and the summary of its stiff
+# directions, which the next fit starts from.
+struct HistoryFit{L, S}
+    inverse_mass::L
+    stiff::S
+end
+
+fitted_mass(fit::HistoryFit) = fit.inverse_mass
+
+function init_inverse_mass(rule::HistoryMassAdaptation, inverse_mass, θ)
+    low_rank = initial_low_rank(rule, inverse_mass, θ)
+    return HistoryFit(low_rank, initial_stiff_summary(rule.stiff, low_rank))
+end
+
+function fit_inverse_mass(rule::HistoryMassAdaptation, target, recorded, previous)
+    fit = fit_pooled(
+        recorded.records, rule, previous.inverse_mass, recorded.steps, previous.stiff;
+        stiff = stiff_with_products(rule.stiff, target)
+    )
+    return isnothing(fit) ? nothing : HistoryFit(fit...)
+end
+
+# The settings of the schedule's records: those of a `HistoryMassAdaptation` rule, and the
+# default rule's for any other.
+record_settings(rule) = DEFAULT_MASS
+record_settings(rule::HistoryMassAdaptation) = rule
+
+# The stiff directions whose Hessian-vector products a warmup with `rule` compiles.
+rule_stiff(rule) = nothing
+rule_stiff(rule::HistoryMassAdaptation) = rule.stiff
+
+no_fit_reason(rule, held_draws) = "the mass rule $rule returned no fit"
+no_fit_reason(rule::HistoryMassAdaptation, held_draws) =
+    "the records held $held_draws draws, fewer than mass.min_draws = $(rule.min_draws)"
+
 """
     PooledMassStore{T, M}
 
@@ -685,7 +778,7 @@ record_columns(slot, K) = ((slot - 1) * K + 1):(slot * K)
 
 # The columns of the stored records `held` (indices into `store.records`), in their order.
 held_columns(store::PooledMassStore, held) =
-    reduce(vcat, (record_columns(store.slots[i], store.chains) for i in held); init = Int[])
+    Int[c for i in held for c in record_columns(store.slots[i], store.chains)]
 
 """
     held_positions(store::PooledMassStore, i)
@@ -812,7 +905,8 @@ end
 
 The state of a [`PooledAdaptation`](@ref), which [`KineticSamplers.init_adaptation`](@ref)
 returns as the adapter of a warmup and [`KineticSamplers.step_warmup!`](@ref) updates: the
-algorithm the warmup blocks run, the step-size adapter, the inverse mass and its stiff summary,
+algorithm the warmup blocks run, the step-size adapter, the fit of the mass rule (see
+[`KineticSamplers.init_inverse_mass`](@ref)),
 the store of records, the steps over which each chain's position has not changed (counted in whole blocks), the trajectory length (for MCLMC, and for MAMS once it no
 longer follows the step size), whether the MAMS trajectory length follows the step size, the
 steps per chain so far (see [`PooledAdaptation`](@ref)), the gradients per chain so far, which
@@ -840,14 +934,14 @@ rows (`nothing` until the first block of a window computes them from the chains'
 the window in progress, the windows completed, the steps per chain of the final stage,
 whether the warmup is done, the user's recorders (see [`KineticSamplers.recorded`](@ref)),
 their recordings per phase run (the buffers of the last block and the host copies of the
-phase's blocks), and host arrays of the shapes of the chains' state and of a step's info, with
-the steps dimensions, that their host results are built from. It holds no chains.
+phase's blocks), host arrays of the shapes of the chains' state and of a step's info, with
+the steps dimensions, that their host results are built from, and the same for the mass rule's
+recorders (see [`KineticSamplers.recorders`](@ref)) since the last fit. It holds no chains.
 """
-mutable struct PooledState{G, A, L, S, M, T, P, H}
+mutable struct PooledState{G, A, F, M, T, P, H}
     alg::G
     step_size::A
-    inverse_mass::L
-    stiff::S
+    fit::F
     store::M
     unmoved::Vector{Int}
     trajectory_length::T
@@ -896,6 +990,7 @@ mutable struct PooledState{G, A, L, S, M, T, P, H}
     record::Any
     recordings::Any
     record_host::Any
+    mass_record::Any
 end
 
 """
@@ -915,9 +1010,10 @@ function init(
     check_targets(adapt, alg)
     block_target(adapt, alg)
     d, K = size(Θ)
-    K <= adapt.mass.max_fit_draws || throw(
+    records = record_settings(adapt.mass)
+    K <= records.max_fit_draws || throw(
         ArgumentError(
-            "the fits hold at most mass.max_fit_draws = $(adapt.mass.max_fit_draws) draws, " *
+            "the fits hold at most mass.max_fit_draws = $(records.max_fit_draws) draws, " *
                 "fewer than one per chain for $K chains"
         )
     )
@@ -936,12 +1032,11 @@ function init(
     )
     h = float(isnothing(step_size) ? default_step_size(alg, d) : step_size)
     θ = Θ[:, begin]
-    low_rank = initial_low_rank(adapt.mass, something(inverse_mass, ones(eltype(θ), d)), θ)
+    fit = init_inverse_mass(adapt.mass, something(inverse_mass, ones(eltype(θ), d)), θ)
     T = typeof(h)
     return PooledState(
-        alg, block_adapter(rule, h), low_rank,
-        initial_stiff_summary(adapt.mass.stiff, low_rank),
-        PooledMassStore(Θ, store_eltype(adapt.mass, eltype(Θ))), zeros(Int, K),
+        alg, block_adapter(rule, h), fit,
+        PooledMassStore(Θ, store_eltype(records, eltype(Θ))), zeros(Int, K),
         T(something(trajectory_length, sqrt(T(d)))), true, 0, 0,
         T(something(adapt.record_length, sqrt(T(d)))), zero(T),
         first_record_steps(adapt, K), 0, firstindex(adapt.refits), nothing, true, T[], nothing,
@@ -952,7 +1047,8 @@ function init(
             burn_in = Bool[], record = Bool[], refit = Bool[], restarted = Int[],
         ),
         adapt, true, nothing, nothing, nothing, similar(Θ), similar(Θ), similar(Θ), Any[],
-        :adaptation, :adaptation, 0, 0, nothing, nothing, Any[], 0, false, (;), (;), nothing
+        :adaptation, :adaptation, 0, 0, nothing, nothing, Any[], 0, false, (;), (;), nothing,
+        (; record = (;), host = (; dims = (;)), buffers = (;), blocks = (;))
     )
 end
 
@@ -977,7 +1073,7 @@ function first_record_steps(adapt::PooledAdaptation, K)
     isnothing(adapt.record_steps) || return adapt.record_steps
     isempty(adapt.refits) && return 0
     span = refit_steps(adapt, firstindex(adapt.refits)) - burn_in_limit(adapt)
-    return max(1, floor(Int, span / (2 * cld(adapt.mass.min_draws, K))))
+    return max(1, floor(Int, span / (2 * cld(record_settings(adapt.mass).min_draws, K))))
 end
 
 """
@@ -991,14 +1087,14 @@ refit_window_length(adapt::PooledAdaptation, alg) =
 
 """
     current_parameters(adapt::PooledAdaptation, pstate::PooledState,
-                       inverse_mass=pstate.inverse_mass)
+                       inverse_mass=fitted_mass(pstate.fit))
 
 The parameters the next block runs with: the current step size, the inverse mass (the inverse
 mass of `pstate`, or `inverse_mass` holding its values, such as a copy on the device) and, for
 MAMS and MCLMC, the trajectory length.
 """
 current_parameters(
-    adapt::PooledAdaptation, pstate::PooledState, inverse_mass = pstate.inverse_mass
+    adapt::PooledAdaptation, pstate::PooledState, inverse_mass = fitted_mass(pstate.fit)
 ) = sampler_parameters(adapt, pstate, current_step_size(pstate), inverse_mass)
 
 current_step_size(pstate::PooledState) =
@@ -1012,7 +1108,7 @@ The parameters reached: the adapted step size (the averaged iterate for
 curvature cap, the inverse mass and, for MAMS and MCLMC, the current trajectory length.
 """
 parameters(adapt::PooledAdaptation, pstate::PooledState) =
-    sampler_parameters(adapt, pstate, capped_step_size(pstate), pstate.inverse_mass)
+    sampler_parameters(adapt, pstate, capped_step_size(pstate), fitted_mass(pstate.fit))
 
 capped_step_size(pstate::PooledState) =
     min(adapted_step_size(pstate.step_size), step_size_cap(pstate))
@@ -1107,13 +1203,14 @@ trace_chains(trace, columns) = map(
 
 """
     observe_block!(pstate::PooledState, adapt::PooledAdaptation, from, chains, trace;
-                   stiff=adapt.mass.stiff, target=nothing, positions=Array(chains.θ),
-                   grads=nothing)
+                   target=nothing, positions=Array(chains.θ), grads=nothing,
+                   mass_recorded=() -> (;))
 
 Updates `pstate` with a block's `trace` and the `chains` it ended at, from the chains'
-positions `from` (on the host) at its start (see [`PooledAdaptation`](@ref)), refitting with
-the `stiff` directions. Once the inverse mass is final, it computes the curvature cap for the
-[`KineticSamplers.Target`](@ref) `target`, if given (see `cap_step_size!`). `positions` holds
+positions `from` (on the host) at its start (see [`PooledAdaptation`](@ref)), refitting by
+[`KineticSamplers.fit_inverse_mass`](@ref) with `target` and the results `mass_recorded()` of
+the mass rule's recorders. Once the inverse mass is final, it computes the curvature cap for
+the [`KineticSamplers.Target`](@ref) `target`, if given (see `cap_step_size!`). `positions` holds
 the chains' positions on the host, and the gradients of a stored record are copied into the
 host matrix `grads` if given, and into a new one otherwise. Returns the positions (on the
 host) at which the chains must restart with fresh velocities, after a refit or when a chain is
@@ -1121,8 +1218,8 @@ stuck, and `nothing` otherwise.
 """
 function observe_block!(
         pstate::PooledState, adapt::PooledAdaptation, from, chains, trace;
-        stiff = adapt.mass.stiff, target = nothing, positions = Array(chains.θ),
-        grads = nothing
+        target = nothing, positions = Array(chains.θ), grads = nothing,
+        mass_recorded = () -> (;)
     )
     Θ = positions
     d, K = size(Θ)
@@ -1152,18 +1249,17 @@ function observe_block!(
     record = !burn_in && !restarting && storing_records(pstate, adapt) && spaced
     if record
         G = isnothing(grads) ? Array(chains.grad) : copyto!(grads, chains.grad)
-        observe!(pstate.store, adapt.mass, Θ, G)
+        observe!(pstate.store, record_settings(adapt.mass), Θ, G)
         pstate.since_record = zero(pstate.since_record)
         pstate.steps_since_record = 0
     end
     refit = false
     if refit_due(pstate, adapt) && refit_spaced(pstate, adapt, alg)
-        fit = fit_pooled(
-            pstate.store, adapt.mass, pstate.inverse_mass, pstate.steps, pstate.stiff; stiff
-        )
+        recorded = (; records = pstate.store, pstate.steps, mass_recorded()...)
+        fit = fit_inverse_mass(adapt.mass, target, recorded, pstate.fit)
         last_refit = lastindex(adapt.refits)
         if !isnothing(fit)
-            pstate.inverse_mass, pstate.stiff = fit
+            pstate.fit = fit
             pstate.step_size = block_adapter(
                 step_size_rule(adapt, alg), step_size(pstate.step_size)
             )
@@ -1177,9 +1273,8 @@ function observe_block!(
             held_draws = length(pstate.store.records) * K
             @warn "no refit of the inverse mass ran: when the last refit, at " *
                 "$(adapt.refits[last_refit]) of the warmup, was due ($(pstate.steps) " *
-                "steps per chain), the records held $held_draws draws, fewer than " *
-                "mass.min_draws = $(adapt.mass.min_draws), so the inverse mass is the " *
-                "initial one"
+                "steps per chain), $(no_fit_reason(adapt.mass, held_draws)), so the " *
+                "inverse mass is the initial one"
         end
     end
     capping = !isnothing(target) && curvature_capped(adapt, alg)
@@ -1290,7 +1385,7 @@ function cap_step_size!(pstate::PooledState, adapt::PooledAdaptation, target)
     d = size(X, 1)
     K = length(pstate.unmoved)
     λ, products = largest_curvatures(
-        target, pstate.inverse_mass, X; iterations = adapt.curvature_iterations, width = K
+        target, fitted_mass(pstate.fit), X; iterations = adapt.curvature_iterations, width = K
     )
     phase = mode_phase(adapt, pstate.alg)
     curvature = quantile_of(λ, adapt.curvature_quantile)
@@ -1336,6 +1431,7 @@ block_time(adapt, alg, h, n) = oftype(h, Inf)
 # The columns of the inverse mass whose eigenvalue is not 1, whose projections (see
 # `window_projections`) the window keeps.
 projected_columns(inverse_mass::LowRankInverseMass) = findall(!isone, Array(inverse_mass.vals))
+projected_columns(inverse_mass::AbstractVector) = Int[]
 
 """
     multichain_times(x)

@@ -100,6 +100,44 @@ default_mode_phase
 default_final_length
 ```
 
+### Mass rules
+
+The `mass` of a [`PooledAdaptation`](@ref) is a rule that fits the inverse mass at each refit:
+[`HistoryMassAdaptation`](@ref) by default, or any value with a method of
+[`fit_inverse_mass`](@ref). The rule reads the chains' positions and gradients that the schedule
+records at the ends of blocks and the results of its own recorders (see [`recorders`](@ref)),
+which record every step of the adaptation blocks since the end of the burn-in or the last fit.
+[`init_inverse_mass`](@ref) gives the fit the warmup starts from; every fit has its type and
+array sizes, so that the warmup's programs compile once. A rule that fits a diagonal inverse
+mass from the positions of the steps, pooled over the chains (`d × steps × K`, kept on the
+host):
+
+```julia
+using Statistics: var
+
+struct DiagonalMass end
+
+KineticSamplers.recorders(::DiagonalMass, alg) =
+    (; positions = RecordPositions(; storage = Host()))
+
+function KineticSamplers.fit_inverse_mass(::DiagonalMass, target, recorded, previous)
+    X = reshape(recorded.positions, size(recorded.positions, 1), :)
+    size(X, 2) < 2 && return nothing
+    return vec(var(X; dims = 2))
+end
+
+PooledAdaptation(5000; mass = DiagonalMass())
+```
+
+A recorder with `Device()` storage, such as `RecordMoments()`, keeps running sums on the
+chains' backend instead of every step.
+
+```@docs
+init_inverse_mass
+fit_inverse_mass
+recorders
+```
+
 ### `IsokineticAdaptation`
 
 [`IsokineticAdaptation`](@ref) adapts subtypes of [`AbstractIsokinetic`](@ref), whose

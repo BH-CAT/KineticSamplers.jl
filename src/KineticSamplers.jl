@@ -19,6 +19,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public WalnutsAdaptation, IsokineticAdaptation, PooledAdaptation
 @compat public TrajectoryRule, FixedTrajectory, AutocorrelationTrajectory
 @compat public DiagonalMassAdaptation, LowRankMassAdaptation, HistoryMassAdaptation,
+    init_inverse_mass, fit_inverse_mass, recorders,
     HostMassAdaptation, HostMassStore, StiffDirections
 @compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton
 @compat public WalnutsParams, IsokineticParams, LowRankInverseMass, KineticKernel

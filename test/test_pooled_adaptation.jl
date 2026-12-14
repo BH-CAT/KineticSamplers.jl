@@ -156,7 +156,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         @test history.windows == ()
 
         pstate = KineticSamplers.init(adapt, alg, Θ)
-        columns = size(pstate.inverse_mass.vecs)
+        columns = size(KineticSamplers.fitted_mass(pstate.fit).vecs)
         r = rngs()
         chains = KineticSamplers.init_state(r, ℓ, alg, Θ)
         while pstate.steps < adapt.num_warmup
@@ -167,7 +167,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
             @test isnothing(restart) == !last(pstate.history.refit)
             if last(pstate.history.refit)
                 @test restart == chains.θ
-                @test size(pstate.inverse_mass.vecs) == columns
+                @test size(KineticSamplers.fitted_mass(pstate.fit).vecs) == columns
                 @test length(pstate.step_size.log_step_sizes) == 1
             end
         end
