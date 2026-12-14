@@ -220,10 +220,12 @@ record_failures(::WALNUTS{T, R}) where {T, R} = R
 
 """
     WalnutsParams(step_size, inverse_mass; min_micro_steps=1)
+    WalnutsParams(params::WalnutsParams; step_size, inverse_mass, min_micro_steps)
 
 The tuned parameters of a WALNUTS transition: the macro step size, the inverse mass (a vector
 holding its diagonal, or a [`LowRankInverseMass`](@ref)), and the number of micro steps in the
-first attempt of each macro step.
+first attempt of each macro step. The second form copies `params` with the fields given
+replaced.
 """
 struct WalnutsParams{T, V, I}
     step_size::T
@@ -243,6 +245,11 @@ WalnutsParams(step_size, inverse_mass, min_micro_steps) = WalnutsParams{
 }(step_size, inverse_mass, min_micro_steps)
 WalnutsParams(step_size, inverse_mass; min_micro_steps = 1) =
     WalnutsParams(step_size, inverse_mass, min_micro_steps)
+
+WalnutsParams(
+    params::WalnutsParams; step_size = params.step_size, inverse_mass = params.inverse_mass,
+    min_micro_steps = params.min_micro_steps,
+) = WalnutsParams(step_size, inverse_mass, min_micro_steps)
 
 kernel_params(::WALNUTS, step_size, inverse_mass) = WalnutsParams(step_size, inverse_mass)
 

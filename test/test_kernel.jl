@@ -377,3 +377,18 @@ scripted_draws(seed, d, num_transitions, cfg) =
         )
     end
 end
+
+@testset "parameters copied with fields replaced" begin
+    params = WalnutsParams(0.5, ones(3); min_micro_steps = 2)
+    inverse_mass = LowRankInverseMass(ones(3), zeros(3, 0), zeros(0))
+    changed = WalnutsParams(params; step_size = 0.25, inverse_mass)
+    @test changed.step_size == 0.25
+    @test changed.inverse_mass === inverse_mass
+    @test changed.min_micro_steps == 2
+    @test params.inverse_mass == ones(3)
+    @test_throws MethodError WalnutsParams(params; trajectory_length = 1.0)
+    isokinetic = KineticSamplers.IsokineticParams(0.1, 2.0, ones(3), 4)
+    longer = KineticSamplers.IsokineticParams(isokinetic; trajectory_length = 3.0)
+    @test longer.trajectory_length == 3.0
+    @test longer.substeps == 4
+end

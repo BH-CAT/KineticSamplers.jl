@@ -93,6 +93,9 @@ StiffDirections
 ### Step size
 
 ```@docs
+StepSizeTuner
+tune!
+adapted_step_size
 DualAveraging
 walnutpie_step_size_rule
 EnergyNewton

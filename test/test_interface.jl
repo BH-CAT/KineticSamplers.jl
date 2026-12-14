@@ -418,7 +418,7 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         @test isnothing(stats.trajectory_length)
         @test abs(stats.acceptance - 0.57) < 0.2
         @test count(KineticSamplers.warmup_history(adapter).refit) > 0
-        @test_throws "no step-size target for MALA: set target_accept" KineticSamplers.init_adaptation(
+        @test_throws "no default step-size target for MALA: set target_accept" KineticSamplers.init_adaptation(
             rngs, ℓ, kernel, KineticSamplers.PooledAdaptation(2000), state
         )
     end

@@ -75,8 +75,8 @@ default_step_size
 
 [`PooledAdaptation`](@ref) adapts any algorithm that defines [`kernel_params`](@ref), whose result
 has the fields `step_size` and `inverse_mass` that the warmup starts from. A method of
-[`block_target`](@ref) gives the step-size rule a default target; without one, the adaptation
-must set `target_accept` or `desired_energy_var`. [`block_time`](@ref), [`has_window`](@ref),
+[`step_size_target`](@ref) gives the step-size rule a default target; without one, the
+adaptation must set `target_accept` or `target_energy_var`. [`block_time`](@ref), [`has_window`](@ref),
 [`sampler_parameters`](@ref) and [`warmup_check`](@ref) have defaults: a record every block,
 no window, the parameters from [`kernel_params`](@ref), and no check at the end of the warmup.
 With a window it also needs [`window_parameters`](@ref), and with
@@ -88,7 +88,7 @@ optional.
 
 ```@docs
 kernel_params
-block_target
+step_size_target
 block_range
 block_time
 has_window

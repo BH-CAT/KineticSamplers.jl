@@ -83,7 +83,7 @@ end
 """
     IsokineticAdaptation(num_warmup; opening=75, trajectory=nothing,
                          window_fraction=0.15, final_fraction=0.15, target_accept=0.9,
-                         desired_energy_var=5e-4, warmup_steps=2.0,
+                         target_energy_var=5e-4, warmup_steps=2.0,
                          mass=LowRankMassAdaptation(), step_size_rule=DualAveraging(),
                          restart_step_size=false)
 
@@ -93,7 +93,7 @@ size adapts by
 - for MAMS, the Optimisers.jl rule `step_size_rule` with gradient
   `target_accept - α`, where `α` is a transition's acceptance probability;
 - for MCLMC, the fit of Robnik et al. (2023) that targets an energy-error variance of
-  `desired_energy_var` per dimension.
+  `target_energy_var` per dimension.
 The inverse mass adapts by `mass` as for [`WalnutsAdaptation`](@ref), or stays fixed if `mass`
 is an inverse mass. A [`LowRankMassAdaptation`](@ref) or [`HistoryMassAdaptation`](@ref) `mass`
 is scheduled for the main phase, whose length depends on the trajectory rule.
@@ -123,21 +123,21 @@ struct IsokineticAdaptation{T, R, M, J <: Union{TrajectoryRule, Nothing}}
     window_fraction::T
     final_fraction::T
     target_accept::T
-    desired_energy_var::T
+    target_energy_var::T
     warmup_steps::T
     mass::M
     step_size_rule::R
     restart_step_size::Bool
     function IsokineticAdaptation{T, R, M, J}(
             num_warmup, opening, trajectory, window_fraction, final_fraction, target_accept,
-            desired_energy_var, warmup_steps, mass, step_size_rule, restart_step_size
+            target_energy_var, warmup_steps, mass, step_size_rule, restart_step_size
         ) where {T, R, M, J}
         check_target_accept(target_accept)
         check_step_size_rule(step_size_rule)
         check_mass(mass)
-        isfinite(desired_energy_var) && desired_energy_var > 0 || throw(
+        isfinite(target_energy_var) && target_energy_var > 0 || throw(
             ArgumentError(
-                "desired_energy_var must be finite and positive, got $desired_energy_var"
+                "target_energy_var must be finite and positive, got $target_energy_var"
             )
         )
         isfinite(warmup_steps) && warmup_steps >= 1 || throw(
@@ -154,7 +154,7 @@ struct IsokineticAdaptation{T, R, M, J <: Union{TrajectoryRule, Nothing}}
         trajectory isa AutocorrelationTrajectory && check_single_chain_rule(trajectory)
         adapt = new{T, R, M, J}(
             num_warmup, opening, trajectory, window_fraction, final_fraction, target_accept,
-            desired_energy_var, warmup_steps, mass, step_size_rule, restart_step_size
+            target_energy_var, warmup_steps, mass, step_size_rule, restart_step_size
         )
         isnothing(trajectory) || check_main_phase(adapt, trajectory)
         return adapt
@@ -163,19 +163,19 @@ end
 
 function IsokineticAdaptation(
         num_warmup::Integer; opening = 75, trajectory::Union{TrajectoryRule, Nothing} = nothing,
-        window_fraction = 0.15, final_fraction = 0.15, target_accept = 0.9, desired_energy_var = 5.0e-4, warmup_steps = 2.0,
+        window_fraction = 0.15, final_fraction = 0.15, target_accept = 0.9, target_energy_var = 5.0e-4, warmup_steps = 2.0,
         mass = LowRankMassAdaptation(), step_size_rule = DualAveraging(),
         restart_step_size = false
     )
     T = float(
         promote_type(
-            typeof(target_accept), typeof(desired_energy_var), typeof(warmup_steps),
+            typeof(target_accept), typeof(target_energy_var), typeof(warmup_steps),
             typeof(window_fraction), typeof(final_fraction)
         )
     )
     return IsokineticAdaptation{T, typeof(step_size_rule), typeof(mass), typeof(trajectory)}(
         num_warmup, opening, trajectory, window_fraction, final_fraction, target_accept,
-        desired_energy_var, warmup_steps, mass, step_size_rule, restart_step_size
+        target_energy_var, warmup_steps, mass, step_size_rule, restart_step_size
     )
 end
 
@@ -253,7 +253,7 @@ mams_trajectory_factor(::LangevinRefresh) = 0.23
     EnergyVarianceAdapter
 
 The MCLMC step-size adaptation of Robnik et al. (2023): the step size `h` that makes a
-weighted, exponentially discounted fit of `ΔE² / d ∝ h⁶` equal `desired_energy_var`, where
+weighted, exponentially discounted fit of `ΔE² / d ∝ h⁶` equal `target_energy_var`, where
 weights favour steps whose energy error is near the target. A diverged step (see
 [`MCLMC`](@ref)) enters the fit with zero energy error and caps the step size at 0.8 times
 the one it used.
@@ -263,16 +263,16 @@ struct EnergyVarianceAdapter{T}
     weight_total::T
     weighted_ratio::T
     step_size_max::T
-    desired_energy_var::T
+    target_energy_var::T
 end
 
 # The fit's discount keeps about 150 effective steps; 1.5 widens the Gaussian weights.
 const ENERGY_DECAY = 149 / 151
 const ENERGY_TRUST = 1.5
 
-energy_variance_adapter(step_size, desired_energy_var) = EnergyVarianceAdapter(
+energy_variance_adapter(step_size, target_energy_var) = EnergyVarianceAdapter(
     traced(step_size), traced(zero(step_size)), traced(zero(step_size)),
-    traced(oftype(step_size, Inf)), convert(typeof(step_size), desired_energy_var)
+    traced(oftype(step_size, Inf)), convert(typeof(step_size), target_energy_var)
 )
 
 step_size(adapter::EnergyVarianceAdapter) = adapter.step_size
@@ -280,13 +280,13 @@ adapted_step_size(adapter::EnergyVarianceAdapter) = adapter.step_size
 
 Base.copy(adapter::EnergyVarianceAdapter) = EnergyVarianceAdapter(
     copy(adapter.step_size), copy(adapter.weight_total), copy(adapter.weighted_ratio),
-    copy(adapter.step_size_max), adapter.desired_energy_var
+    copy(adapter.step_size_max), adapter.target_energy_var
 )
 
 function update_energy(adapter::EnergyVarianceAdapter, energy_error, d, diverged)
     h = adapter.step_size
     error = ifelse(diverged, zero(energy_error), energy_error)
-    ξ = error^2 / (d * adapter.desired_energy_var) + oftype(error, 1.0e-8)
+    ξ = error^2 / (d * adapter.target_energy_var) + oftype(error, 1.0e-8)
     w = exp(-(log(ξ) / (6 * ENERGY_TRUST))^2 / 2)
     weighted_ratio = ENERGY_DECAY * adapter.weighted_ratio + w * ξ / h^6
     weight_total = ENERGY_DECAY * adapter.weight_total + w
@@ -294,7 +294,7 @@ function update_energy(adapter::EnergyVarianceAdapter, energy_error, d, diverged
     fitted = (weighted_ratio / weight_total)^(-one(h) / 6)
     return EnergyVarianceAdapter(
         min(fitted, step_size_max), weight_total, weighted_ratio, step_size_max,
-        adapter.desired_energy_var
+        adapter.target_energy_var
     )
 end
 
@@ -311,7 +311,7 @@ fresh_step_size(adapt::IsokineticAdaptation, alg::AbstractKineticAlgorithm, h) =
     fresh_step_size(adapt, adjustment(alg), h)
 fresh_step_size(adapt::IsokineticAdaptation, ::Adjusted, h) = fresh_step_size(adapt, h)
 fresh_step_size(adapt::IsokineticAdaptation, ::Unadjusted, h) =
-    energy_variance_adapter(float(h), adapt.desired_energy_var)
+    energy_variance_adapter(float(h), adapt.target_energy_var)
 
 """
     IsokineticAdaptationState

@@ -21,7 +21,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public DiagonalMassAdaptation, LowRankMassAdaptation, HistoryMassAdaptation,
     init_inverse_mass, fit_inverse_mass, fit_trajectory_length, recorders,
     HostMassAdaptation, HostMassStore, StiffDirections
-@compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton
+@compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton, StepSizeTuner, tune!, adapted_step_size
 @compat public WalnutsParams, IsokineticParams, LowRankInverseMass, KineticKernel
 @compat public WalnutsState, IsokineticState
 @compat public init, run, run!, parameters, warmup, refit!, replay_failure
@@ -32,7 +32,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
     start_step, may_advance, advancing, advance_step, finish_step, info_vectors,
     draws_per_step, draw_momentum, draw_direction, draw_uniform
 @compat public step!, step_single!, init_adaptation, step_warmup!, warmup!, warmup_done,
-    warmup_check, block_target, kernel_params, getparams, getstats, setparams!!, warmup_history, recorded,
+    warmup_check, step_size_target, kernel_params, getparams, getstats, setparams!!, warmup_history, recorded,
     to_host, to_backend
 @compat public saved_generator, restore_generator!, restored_generator, SavedDeviceRNG
 @compat public Target, backend_rngs, batch_chains, has_hessian_vector_product,

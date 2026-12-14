@@ -160,7 +160,7 @@ so the velocity refreshes are unchanged. A step whose
 final energy error exceeds `divergence_threshold * √d` in magnitude, or is not finite,
 diverges: it keeps its starting position and draws a new velocity direction. The energy error
 of a step grows as `√d` at a fixed error per dimension, which is what the step-size adaptation
-targets; the default threshold is about 8 standard deviations at `desired_energy_var = 1e-3`.
+targets; the default threshold is about 8 standard deviations at `target_energy_var = 1e-3`.
 [Step halving in MCLMC](@ref) analyzes how halving changes the bias of the draws.
 
 Each step's `info` has fields `num_grads`, `energy_error` (the change in energy across the step
@@ -223,6 +223,8 @@ max_energy_error(alg::MCLMC) = alg.max_error
 
 """
     IsokineticParams(step_size, trajectory_length, inverse_mass, substeps=1)
+    IsokineticParams(params::IsokineticParams; step_size, trajectory_length, inverse_mass,
+                     substeps)
 
 The tuned parameters of [`MAMS`](@ref) and [`MCLMC`](@ref): the integrator step size, the
 trajectory length (the mean distance of a MAMS trajectory, and the velocity decorrelation
@@ -230,6 +232,7 @@ distance of MCLMC), the inverse mass (a vector holding its diagonal, or a
 [`LowRankInverseMass`](@ref)), and for MCLMC the number of integrator steps of
 `step_size / substeps` in each step of time `step_size`; MAMS takes `substeps = 1`. Distances
 are in the coordinates whitened by the inverse mass, in which the velocity has unit length.
+The second form copies `params` with the fields given replaced.
 """
 struct IsokineticParams{T, L, V, N}
     step_size::T
@@ -253,6 +256,12 @@ IsokineticParams(step_size, trajectory_length, inverse_mass, substeps = 1) =
     IsokineticParams{
     typeof(step_size), typeof(trajectory_length), typeof(inverse_mass), typeof(substeps),
 }(step_size, trajectory_length, inverse_mass, substeps)
+
+IsokineticParams(
+    params::IsokineticParams; step_size = params.step_size,
+    trajectory_length = params.trajectory_length, inverse_mass = params.inverse_mass,
+    substeps = params.substeps,
+) = IsokineticParams(step_size, trajectory_length, inverse_mass, substeps)
 
 """
     IsokineticState(θ, u, logp, grad)

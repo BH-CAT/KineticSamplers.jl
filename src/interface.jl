@@ -337,7 +337,9 @@ function final_block!(adapter::PooledState, rngs, target, state, d, n)
         block_buffers(adapter, user), 0, n
     )
     keep_block!(adapter, :final)
-    adapter.step_size, _ = update_block(adapter.step_size, adaptation, alg, adapter.trace, d)
+    adapter.step_size, _ = update_block(
+        adapter.step_size, alg, adapter.trace, d, adaptation_target(adaptation, alg)
+    )
     adapter.step_size = capped_adapter(adapter.step_size, step_size_cap(adapter))
     push!(adapter.energies, host_energy(adapter.trace))
     adapter.final_steps += n
@@ -462,12 +464,12 @@ Called by the [`KineticSamplers.step_warmup!`](@ref) that ends the warmup of `ad
 throws if the warmup reached parameters `alg` should not sample with. By default it does nothing.
 For [`MCLMC`](@ref) it runs [`check_energy`](@ref) on the blocks of the warmup's last phase
 (the windows, the final phase, or the adaptation blocks after the last refit), aiming at the
-adaptation's `desired_energy_var`.
+adaptation's `target_energy_var`.
 """
 warmup_check(alg, adapter) = nothing
 warmup_check(alg::MCLMC, adapter::PooledState) = check_energy(
     adapter.energies, size(adapter.ends, 1);
-    desired_energy_var = block_target(adapter.adaptation, alg)
+    target_energy_var = adaptation_target(adapter.adaptation, alg)
 )
 
 """

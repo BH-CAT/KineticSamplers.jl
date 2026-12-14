@@ -196,7 +196,7 @@ inverse-mass fits: about `2 d` `mass.capacity` numbers of the `store_eltype` of 
 ## The burn-in
 
 The warmup starts with a burn-in, which stores no records. During it the step-size rule can aim
-at a looser target: `burn_in_factor` times `desired_energy_var` for MCLMC, and `burn_in_accept`
+at a looser target: `burn_in_factor` times `target_energy_var` for MCLMC, and `burn_in_accept`
 (if given and lower than `target_accept`) for MAMS and WALNUTS. By default the burn-in uses
 the same target. Chains started far from the typical set have energy errors orders of magnitude
 above any of these targets, so there the step size is set by the rule's largest change per
@@ -303,7 +303,7 @@ with a divergence also shrinks the step size by at least 1.25 for the next block
 in which every step diverged, so that no chain moved, shrinks it by 4. The limit on each step's
 ``\Delta E^2/d`` keeps one large error from setting the step size of a block. The adapted step
 size is the geometric mean of the step sizes over the newer half of the blocks since the last
-refit, which removes the scatter of single blocks. The default `desired_energy_var` is
+refit, which removes the scatter of single blocks. The default `target_energy_var` is
 ``2.6 \times 10^{-4}``. Scaling a step size by ``s`` scales the energy error variance by about
 ``s^6``, so this is close to a target of ``10^{-3}`` with a safety factor of 0.8 on the step
 size, where the variance follows ``h^6``.

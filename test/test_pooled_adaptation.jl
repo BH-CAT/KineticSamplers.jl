@@ -8,8 +8,8 @@ using Random: MersenneTwister
 struct AdjustedTestSampler <: KineticSamplers.AbstractKineticAlgorithm end
 struct UnadjustedTestSampler <: KineticSamplers.AbstractKineticAlgorithm end
 KineticSamplers.metropolis_adjusted(::UnadjustedTestSampler) = false
-KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::AdjustedTestSampler) = 0.7
-KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::UnadjustedTestSampler) = 1.0e-3
+KineticSamplers.step_size_target(::AdjustedTestSampler) = 0.7
+KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
 
 # Samplers without the methods of the window or the curvature cap.
 struct WindowedTestSampler <: KineticSamplers.AbstractKineticAlgorithm end
@@ -17,8 +17,8 @@ struct CappedTestSampler <: KineticSamplers.AbstractKineticAlgorithm end
 KineticSamplers.metropolis_adjusted(::CappedTestSampler) = false
 KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::WindowedTestSampler) = true
 KineticSamplers.has_window(adapt::KineticSamplers.PooledAdaptation, ::CappedTestSampler) = false
-KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::WindowedTestSampler) = 0.8
-KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTestSampler) = 2.6e-4
+KineticSamplers.step_size_target(::WindowedTestSampler) = 0.8
+KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
 
 @testset "pooled adaptation" begin
     @testset "the store keeps or drops a record's chains together: K = $K" for K in (1, 4)
@@ -198,12 +198,11 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
 
     @testset "EnergyNewton steps, divergences and averaging" begin
         alg = MCLMC()
-        adapt = KineticSamplers.PooledAdaptation(1000; refits = ())
         target, dim = 2.6e-4, 100
         start = KineticSamplers.EnergyNewtonAdapter(KineticSamplers.EnergyNewton(), [0.0])
         block(ξ, diverged) = (; energy_error = fill(sqrt(ξ * dim), 10, 2), diverged)
         update(ξ, diverged = falses(10, 2)) =
-            KineticSamplers.update_block(start, adapt, alg, block(ξ, diverged), dim)
+            KineticSamplers.update_block(start, alg, block(ξ, diverged), dim, target)
         next, statistic = update(target * 2.0^6)
         @test next.log_step_sizes ≈ [0.0, -log(2)]
         @test statistic ≈ 6 * log(2)
@@ -221,8 +220,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         long_block = (; energy_error = fill(sqrt(target * 1.0e-6 * dim), 100, 2), diverged = rare)
         @test last(
             KineticSamplers.update_block(
-                start, adapt, alg, long_block,
-                dim
+                start, alg, long_block, dim, target
             )[1].log_step_sizes
         ) ≈
             -log(1.25)
@@ -236,7 +234,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         @test isnan(
             last(
                 KineticSamplers.update_block(
-                    start, adapt, alg, (; energy_error = fill(NaN, 10, 2), diverged = falses(10, 2)), dim
+                    start, alg, (; energy_error = fill(NaN, 10, 2), diverged = falses(10, 2)), dim, target
                 )
             )
         )
@@ -248,22 +246,22 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
             energy_error = fill(sqrt(target * dim), 10, 2), diverged, step_halvings = halvings,
         )
         @test last(
-            KineticSamplers.update_block(start, adapt, alg, halved_block(falses(10, 2)), dim)
+            KineticSamplers.update_block(start, alg, halved_block(falses(10, 2)), dim, target)
         ) ≈ log((18 + 200) / 20)
         tight = MCLMC(; max_error = 0.01)
         @test last(
-            KineticSamplers.update_block(start, adapt, tight, halved_block(falses(10, 2)), dim)
+            KineticSamplers.update_block(start, tight, halved_block(falses(10, 2)), dim, target)
         ) ≈ log((18 + 2 * 0.01^2 / target) / 20)
         first_diverged = falses(10, 2)
         first_diverged[1] = true
         @test last(
-            KineticSamplers.update_block(start, adapt, tight, halved_block(first_diverged), dim)
+            KineticSamplers.update_block(start, tight, halved_block(first_diverged), dim, target)
         ) ≈ log((18 + 100 + 0.01^2 / target) / 20)
         # A single large error counts at most `winsor` times the target.
         errors = zeros(10, 2)
         errors[1] = 1.0e3
         next, statistic = KineticSamplers.update_block(
-            start, adapt, alg, (; energy_error = errors, diverged = falses(10, 2)), dim
+            start, alg, (; energy_error = errors, diverged = falses(10, 2)), dim, target
         )
         @test statistic ≈ log(100 / 20)
         averaged =
@@ -285,6 +283,47 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         )
         @test_throws "stuck_shrink must be at least divergence_shrink" KineticSamplers.EnergyNewton(;
             stuck_shrink = 1.1
+        )
+    end
+
+    @testset "tune! follows the warmup's step sizes: $(nameof(typeof(alg)))" for (alg, params, kw) in [
+            (WALNUTS(), WalnutsParams(0.3, ones(6)), (;)),
+            (MCLMC(), KineticSamplers.IsokineticParams(0.3, sqrt(6), ones(6)), (; curvature_cap = false)),
+        ]
+        n, K = 10, 4
+        target = DiagonalGaussian(collect(range(0.5, 2.0; length = 6)))
+        generators = [Xoshiro(i) for i in 1:K]
+        kernel = KineticSamplers.KineticKernel(alg, params)
+        state = KineticSamplers.init(generators, target, kernel, randn(Xoshiro(9), 6, K))
+        adapt = KineticSamplers.PooledAdaptation(400; block = n, refits = (), window = 0, kw...)
+        adapter = KineticSamplers.init_adaptation(
+            generators, target, kernel, adapt, state;
+            record = (; stats = KineticSamplers.RecordStats(; storage = KineticSamplers.Host())),
+        )
+        while !KineticSamplers.warmup_done(adapter)
+            kernel = KineticSamplers.step_warmup!(generators, adapter, state, target)
+        end
+        history = KineticSamplers.warmup_history(adapter)
+        stats = KineticSamplers.recorded(adapter).adaptation.stats
+        # The warmup restarts its rule when the burn-in ends.
+        tuner = KineticSamplers.StepSizeTuner(alg, history.step_size[1])
+        replayed = map(eachindex(history.step_size)) do b
+            if b > 1 && history.burn_in[b - 1] && !history.burn_in[b]
+                tuner = KineticSamplers.StepSizeTuner(alg, history.step_size[b])
+            end
+            KineticSamplers.tune!(tuner, map(x -> x[(b - 1) * n .+ (1:n), :], stats), state)
+        end
+        @test replayed[begin:(end - 1)] == history.step_size[(begin + 1):end]
+        @test KineticSamplers.adapted_step_size(tuner) == kernel.params.step_size
+    end
+
+    @testset "StepSizeTuner targets" begin
+        @test KineticSamplers.StepSizeTuner(WALNUTS(), 0.1).target == 0.8
+        @test KineticSamplers.StepSizeTuner(MCLMC(), 0.1).target == 2.6e-4
+        @test KineticSamplers.StepSizeTuner(MAMS(), 0.1, 0.7).target == 0.7
+        @test KineticSamplers.StepSizeTuner(MCLMC(), 0.1, 1.0e-3).target == 1.0e-3
+        @test_throws "EnergyNewton adapts the step size of MCLMC only" KineticSamplers.StepSizeTuner(
+            MAMS(), 0.1; rule = KineticSamplers.EnergyNewton()
         )
     end
 
@@ -346,9 +385,9 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         stuck_trace.diverged[:, 2] .= true
         target = KineticSamplers.burn_in_target(adapt, alg)
         moving = (; energy_error = trace.energy_error[:, [1, 3, 4]], diverged = falses(10, 3))
-        expected, _ = KineticSamplers.update_block(pstate.step_size, adapt, alg, moving, d, target)
+        expected, _ = KineticSamplers.update_block(pstate.step_size, alg, moving, d, target)
         pooled, _ =
-            KineticSamplers.update_block(pstate.step_size, adapt, alg, stuck_trace, d, target)
+            KineticSamplers.update_block(pstate.step_size, alg, stuck_trace, d, target)
         @test last(pooled.log_step_sizes) < last(expected.log_step_sizes)
         restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, stuck_trace)
         @test restart == chains.θ[:, [1, 1, 3, 4]]
@@ -497,7 +536,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         for window in (0, 400)
             # The step size cannot move far enough to reach the target.
             stuck = KineticSamplers.PooledAdaptation(
-                4000; block = 10, window, desired_energy_var = 1.0e-9,
+                4000; block = 10, window, target_energy_var = 1.0e-9,
                 step_size_rule = KineticSamplers.EnergyNewton(; max_factor = 1.001)
             )
             @test_throws "energy error variance per dimension" pooled_warmup(
@@ -547,22 +586,22 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
     end
 
     @testset "energy statistics and the energy check" begin
-        dim, desired_energy_var = 50, 2.6e-4
-        errors = randn(Xoshiro(7), 400, 4) .* sqrt(desired_energy_var * dim)
+        dim, target_energy_var = 50, 2.6e-4
+        errors = randn(Xoshiro(7), 400, 4) .* sqrt(target_energy_var * dim)
         trace = (; energy_error = errors, diverged = falses(400, 4))
-        statistics = KineticSamplers.check_energy(trace, dim; desired_energy_var)
+        statistics = KineticSamplers.check_energy(trace, dim; target_energy_var)
         @test statistics.energy_var ≈ mean(abs2, errors) / dim
         @test statistics.mean_energy_error ≈ mean(errors)
         @test statistics.divergent == 0
         @test KineticSamplers.energy_statistics([trace, trace], dim).energy_var ≈
             statistics.energy_var
         @test_throws "energy error variance per dimension" KineticSamplers.check_energy(
-            (; trace.diverged, energy_error = 3 .* errors), dim; desired_energy_var
+            (; trace.diverged, energy_error = 3 .* errors), dim; target_energy_var
         )
         diverged = falses(400, 4)
         diverged[1:40] .= true
         @test_throws "a fraction 0.025 of the steps diverged" KineticSamplers.check_energy(
-            (; trace.energy_error, diverged), dim; desired_energy_var
+            (; trace.energy_error, diverged), dim; target_energy_var
         )
         @test KineticSamplers.energy_statistics((; energy_error = errors), dim).divergent == 0
         @test statistics.halved == 0
@@ -577,7 +616,7 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         @test KineticSamplers.host_energy(halved_trace).step_halvings == halvings
         halvings[1:40] .= 1
         @test_throws "a fraction 0.025 of the steps were halved" KineticSamplers.check_energy(
-            halved_trace, dim; desired_energy_var
+            halved_trace, dim; target_energy_var
         )
     end
 
@@ -964,14 +1003,14 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         @test_throws "target_accept sets the acceptance target of MAMS and WALNUTS" KineticSamplers.init(
             KineticSamplers.PooledAdaptation(1000; target_accept = 0.8), MCLMC(), zeros(3, 4)
         )
-        @test_throws "desired_energy_var sets the energy error target of MCLMC; MAMS aims" KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(1000; desired_energy_var = 1.0e-4), MAMS(), zeros(3, 4)
+        @test_throws "target_energy_var sets the energy error target of MCLMC; MAMS aims" KineticSamplers.init(
+            KineticSamplers.PooledAdaptation(1000; target_energy_var = 1.0e-4), MAMS(), zeros(3, 4)
         )
         @test_throws "target_accept must be in (0, 1)" KineticSamplers.PooledAdaptation(
             1000; target_accept = 1.5
         )
-        @test_throws "desired_energy_var must be positive" KineticSamplers.PooledAdaptation(
-            1000; desired_energy_var = 0.0
+        @test_throws "target_energy_var must be positive" KineticSamplers.PooledAdaptation(
+            1000; target_energy_var = 0.0
         )
         @test_throws MethodError KineticSamplers.PooledAdaptation(1000; target = 0.5)
         @test_throws MethodError KineticSamplers.check_energy(
@@ -1328,9 +1367,8 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
     end
 
     @testset "a failed WALNUTS draw counts as zero acceptance" begin
-        adapt = KineticSamplers.PooledAdaptation(300)
         trace = (; accept_stat = [0.9 0.7; 0.9 0.7], leaf_failed = [false true; false true])
-        @test KineticSamplers.block_error(adapt, KineticSamplers.WALNUTS(), trace, d) ≈ 0.8 - 0.45
+        @test KineticSamplers.block_error(KineticSamplers.WALNUTS(), trace, d, 0.8) ≈ 0.8 - 0.45
     end
 
     @testset "init names a sampler method the window or curvature cap needs" begin
@@ -1362,14 +1400,18 @@ KineticSamplers.block_target(adapt::KineticSamplers.PooledAdaptation, ::CappedTe
         @test KineticSamplers.burn_in_target(adapt, unadjusted) ≈ 5.0e-3
 
         accepts = (; accept_prob = [0.4, 0.6])
-        @test KineticSamplers.block_error(adapt, adjusted, accepts, 4) ≈ 0.2
+        @test KineticSamplers.block_error(
+            adjusted, accepts, 4, KineticSamplers.step_size_target(adjusted)
+        ) ≈ 0.2
         dim = 100
         energies = (; energy_error = fill(sqrt(1.0e-3 * dim), 10, 2), diverged = falses(10, 2))
-        @test KineticSamplers.block_error(adapt, unadjusted, energies, dim) ≈
-            KineticSamplers.block_error(adapt, MCLMC(), energies, dim, 1.0e-3)
+        @test KineticSamplers.block_error(
+            unadjusted, energies, dim, KineticSamplers.step_size_target(unadjusted)
+        ) ≈
+            KineticSamplers.block_error(MCLMC(), energies, dim, 1.0e-3)
         # No halved steps, so the sampler needs no `max_energy_error`.
         start = KineticSamplers.EnergyNewtonAdapter(KineticSamplers.EnergyNewton(), [0.0])
-        next, statistic = KineticSamplers.update_block(start, adapt, unadjusted, energies, dim)
+        next, statistic = KineticSamplers.update_block(start, unadjusted, energies, dim, 1.0e-3)
         @test next.log_step_sizes ≈ [0.0, 0.0] && abs(statistic) < 1.0e-12
 
         @test KineticSamplers.block_energy(adjusted, accepts, 4).energy_var === NaN

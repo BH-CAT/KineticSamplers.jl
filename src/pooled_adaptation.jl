@@ -3,7 +3,7 @@ const DEFAULT_REFITS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
 """
     PooledAdaptation(num_warmup; block=nothing, refits=(0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5,
                      0.6, 0.7), mass=nothing, step_size_rule=nothing, target_accept=nothing,
-                     desired_energy_var=nothing, burn_in_factor=1, burn_in_accept=nothing, trajectory_steps=10,
+                     target_energy_var=nothing, burn_in_factor=1, burn_in_accept=nothing, trajectory_steps=10,
                      record_length=nothing, record_steps=nothing, min_refit_blocks=10,
                      trajectory=nothing, window=nothing, window_iterations=1,
                      refit_window=nothing, refit_trajectory_step=1, final=nothing,
@@ -29,12 +29,12 @@ block, the adaptation:
 - updates the step size from the block's steps of the chains that are not stuck (of all
   chains if every chain is stuck) by `step_size_rule`: by default
   [`EnergyNewton`](@ref) for MCLMC, aiming at an energy error variance per dimension of
-  `desired_energy_var` (`2.6e-4` by default), and for MAMS and WALNUTS
+  `target_energy_var` (`2.6e-4` by default), and for MAMS and WALNUTS
   [`DualAveraging`](@ref) with `gamma = 0.5`, starting at the current step size, with gradient
   `target_accept - mean(α)` (the acceptance probability with `target_accept = 0.9` for MAMS,
   the acceptance statistic with `target_accept = 0.8` for WALNUTS, 0 for a draw whose orbit
   ended at a failed macro step). An Optimisers.jl rule for
-  MCLMC takes the gradient `clamp(log(mean(ΔE²) / (d desired_energy_var)), -5, 5) / 6`, plus
+  MCLMC takes the gradient `clamp(log(mean(ΔE²) / (d target_energy_var)), -5, 5) / 6`, plus
   `1/2` if a step diverged. [`KineticSamplers.init`](@ref) throws if the keyword the sampler
   does not use is set;
 - records the energy statistics of the block over all chains (see
@@ -65,7 +65,7 @@ block, the adaptation:
   mass stays the initial one.
 
 The warmup starts with a burn-in, whose draws are not stored. In it the step-size rule aims at
-`burn_in_factor` times `desired_energy_var` for MCLMC, and at `burn_in_accept` (if given and
+`burn_in_factor` times `target_energy_var` for MCLMC, and at `burn_in_accept` (if given and
 lower than `target_accept`) for MAMS and WALNUTS. By default the burn-in target is the target:
 far from the typical set the energy errors exceed any of these targets by orders of magnitude,
 so the largest step the rule takes per block, and the divergences, set the step size there, and
@@ -157,7 +157,7 @@ struct PooledAdaptation{T, H, R, J, W}
     mass::H
     step_size_rule::R
     target_accept::Union{T, Nothing}
-    desired_energy_var::Union{T, Nothing}
+    target_energy_var::Union{T, Nothing}
     burn_in_factor::T
     burn_in_accept::Union{T, Nothing}
     trajectory_steps::Union{T, Nothing}
@@ -181,7 +181,7 @@ end
 
 function PooledAdaptation(
         num_warmup::Integer; block = nothing, refits = DEFAULT_REFITS, mass = nothing,
-        step_size_rule = nothing, target_accept = nothing, desired_energy_var = nothing,
+        step_size_rule = nothing, target_accept = nothing, target_energy_var = nothing,
         burn_in_factor = 1, burn_in_accept = nothing, trajectory_steps = 10, record_length = nothing,
         record_steps = nothing, min_refit_blocks = 10, trajectory = nothing, window = nothing,
         window_iterations = 1, refit_window = nothing, refit_trajectory_step = 1, final = nothing,
@@ -203,8 +203,8 @@ function PooledAdaptation(
     isnothing(target_accept) || 0 < target_accept < 1 || throw(
         ArgumentError("target_accept must be in (0, 1) or nothing, got $target_accept")
     )
-    isnothing(desired_energy_var) || desired_energy_var > 0 || throw(
-        ArgumentError("desired_energy_var must be positive or nothing, got $desired_energy_var")
+    isnothing(target_energy_var) || target_energy_var > 0 || throw(
+        ArgumentError("target_energy_var must be positive or nothing, got $target_energy_var")
     )
     isnothing(trajectory_steps) || trajectory_steps > 0 || throw(
         ArgumentError("trajectory_steps must be positive or nothing, got $trajectory_steps")
@@ -273,7 +273,7 @@ function PooledAdaptation(
         T, typeof(mass), typeof(step_size_rule), typeof(trajectory), typeof(warmup_alg),
     }(
         num_warmup, block, collect(T, refits), mass, step_size_rule, target_accept,
-        desired_energy_var, burn_in_factor,
+        target_energy_var, burn_in_factor,
         burn_in_accept, trajectory_steps, record_length, record_steps, min_refit_blocks,
         trajectory, window, window_iterations, refit_window, refit_trajectory_step, final,
         curvature_cap,
@@ -318,26 +318,33 @@ function check_refit_spacing(adapt::PooledAdaptation, alg)
 end
 
 """
-    block_target(adapt::PooledAdaptation, alg)
+    step_size_target(alg)
 
-The target of the step-size rule of `adapt` for `alg`: an acceptance rate for an adjusted
-sampler (see [`metropolis_adjusted`](@ref)), the variance of the energy error per dimension for
-an unadjusted one. An algorithm may define a method that supplies a default; without one,
-`adapt` must set `target_accept` or `desired_energy_var`.
+The default value the step-size rule aims at for `alg`: for an adjusted sampler (see
+[`metropolis_adjusted`](@ref)) an acceptance rate, 0.8 for [`WALNUTS`](@ref) and 0.9 for
+[`MAMS`](@ref), and for an unadjusted one the variance of the energy error per dimension,
+2.6e-4 for [`MCLMC`](@ref). The `target_accept` or `target_energy_var` of a
+[`PooledAdaptation`](@ref), or the target given to a [`StepSizeTuner`](@ref), replaces it; an
+algorithm without a method must be given one.
 """
-block_target(adapt::PooledAdaptation, ::MCLMC) = something(adapt.desired_energy_var, 2.6e-4)
-block_target(adapt::PooledAdaptation, ::MAMS) = something(adapt.target_accept, 0.9)
-block_target(adapt::PooledAdaptation, ::WALNUTS) = something(adapt.target_accept, 0.8)
-function block_target(adapt::PooledAdaptation, alg)
-    name = metropolis_adjusted(alg) ? :target_accept : :desired_energy_var
-    target = getfield(adapt, name)
-    isnothing(target) && throw(
+step_size_target(::MCLMC) = 2.6e-4
+step_size_target(::MAMS) = 0.9
+step_size_target(::WALNUTS) = 0.8
+function step_size_target(alg)
+    name = metropolis_adjusted(alg) ? :target_accept : :target_energy_var
+    throw(
         ArgumentError(
-            "the PooledAdaptation has no step-size target for $(nameof(typeof(alg))): set " *
-                "$name or define KineticSamplers.block_target for it"
+            "there is no default step-size target for $(nameof(typeof(alg))): set $name or " *
+                "define KineticSamplers.step_size_target for it"
         )
     )
-    return target
+end
+
+# The step-size target of `adapt` for `alg`: its `target_accept` or `target_energy_var`, or the
+# default of `alg`.
+function adaptation_target(adapt::PooledAdaptation, alg)
+    given = metropolis_adjusted(alg) ? adapt.target_accept : adapt.target_energy_var
+    return isnothing(given) ? step_size_target(alg) : given
 end
 
 # The window and the curvature cap start partway through the warmup, so check their methods
@@ -367,7 +374,13 @@ function check_targets(adapt::PooledAdaptation, alg)
     !metropolis_adjusted(alg) && !isnothing(adapt.target_accept) && throw(
         ArgumentError(
             "target_accept sets the acceptance target of MAMS and WALNUTS; " *
-                "$(nameof(typeof(alg))) aims at desired_energy_var"
+                "$(nameof(typeof(alg))) aims at target_energy_var"
+        )
+    )
+    metropolis_adjusted(alg) && !isnothing(adapt.target_energy_var) && throw(
+        ArgumentError(
+            "target_energy_var sets the energy error target of MCLMC; $(nameof(typeof(alg))) " *
+                "aims at target_accept"
         )
     )
     !metropolis_adjusted(alg) && !isnothing(adapt.burn_in_accept) && throw(
@@ -376,21 +389,17 @@ function check_targets(adapt::PooledAdaptation, alg)
                 "$(nameof(typeof(alg))) uses burn_in_factor"
         )
     )
-    metropolis_adjusted(alg) && !isnothing(adapt.desired_energy_var) && throw(
-        ArgumentError(
-            "desired_energy_var sets the energy error target of MCLMC; $(nameof(typeof(alg))) " *
-                "aims at target_accept"
-        )
-    )
     return nothing
 end
 
-# The target of the step-size rule during the burn-in: looser than `block_target`.
+# The step-size target during the burn-in: looser than `adaptation_target`.
 burn_in_target(adapt::PooledAdaptation, alg) = burn_in_target(adapt, alg, adjustment(alg))
 burn_in_target(adapt::PooledAdaptation, alg, ::Unadjusted) =
-    adapt.burn_in_factor * block_target(adapt, alg)
-burn_in_target(adapt::PooledAdaptation, alg, ::Adjusted) =
-    min(something(adapt.burn_in_accept, block_target(adapt, alg)), block_target(adapt, alg))
+    adapt.burn_in_factor * adaptation_target(adapt, alg)
+function burn_in_target(adapt::PooledAdaptation, alg, ::Adjusted)
+    target = adaptation_target(adapt, alg)
+    return min(something(adapt.burn_in_accept, target), target)
+end
 
 step_size_rule(adapt::PooledAdaptation, alg) = something(adapt.step_size_rule, default_rule(alg))
 default_rule(alg) = default_rule(adjustment(alg))
@@ -482,25 +491,69 @@ block_adapter(rule::EnergyNewton, h) = EnergyNewtonAdapter(rule, [log(float(h))]
 block_adapter(rule, h) = StepSizeAdapter(h, rule)
 
 """
-    update_block(adapter, adapt::PooledAdaptation, alg, trace, d,
-                 target=block_target(adapt, alg))
+    StepSizeTuner(alg, step_size, step_size_target=step_size_target(alg); rule)
 
-The step-size adapter after a block's `trace` of the chains on `d` coordinates at `target`, and
-the block's statistic for the history: the gradient of the log step size for an Optimisers.jl
-rule, and `log(ξ / target)` for [`EnergyNewton`](@ref).
+Adapts the step size of `alg` from one block of steps at a time, starting at `step_size`, by
+`rule`: [`DualAveraging`](@ref) (the default for an adjusted sampler, with `gamma = 0.5` and
+`shift = 0`), another Optimisers.jl rule, or [`EnergyNewton`](@ref) (the default for MCLMC).
+`step_size_target` is what the rule aims at: an acceptance rate for an adjusted sampler (see
+[`metropolis_adjusted`](@ref)) and the variance of the energy error per dimension for an
+unadjusted one; by default [`step_size_target`](@ref)`(alg)`. The block statistic is that of
+[`PooledAdaptation`](@ref). [`tune!`](@ref) updates the tuner after a block, and
+[`adapted_step_size`](@ref) gives the step size to sample with; to restart the rule, build a
+new tuner.
 """
-function update_block(
-        adapter::StepSizeAdapter, adapt::PooledAdaptation, alg, trace, d,
-        target = block_target(adapt, alg)
+mutable struct StepSizeTuner{G, A, T}
+    const alg::G
+    adapter::A
+    const target::T
+    StepSizeTuner{G, A, T}(alg, adapter, target) where {G, A, T} = new{G, A, T}(alg, adapter, target)
+end
+
+function StepSizeTuner(
+        alg, step_size, step_size_target = step_size_target(alg); rule = default_rule(alg)
     )
-    error = block_error(adapt, alg, trace, d, target)
+    rule isa EnergyNewton && metropolis_adjusted(alg) &&
+        throw(ArgumentError("EnergyNewton adapts the step size of MCLMC only, got $alg"))
+    adapter = block_adapter(rule, step_size)
+    T = typeof(step_size_target)
+    return StepSizeTuner{typeof(alg), typeof(adapter), T}(alg, adapter, step_size_target)
+end
+
+"""
+    tune!(tuner::StepSizeTuner, stats, state)
+
+Updates `tuner` with the statistics `stats` of a block of steps that ended at `state`, as
+[`RecordStats`](@ref) records them (one or `K` chains), and returns the step size of the next
+block.
+"""
+function tune!(tuner::StepSizeTuner, stats, state)
+    tuner.adapter, _ = update_block(tuner.adapter, tuner.alg, stats, size(state.θ, 1), tuner.target)
+    return step_size(tuner.adapter)
+end
+
+"""
+    adapted_step_size(tuner::StepSizeTuner)
+
+The step size to sample with once the tuning ends: for [`DualAveraging`](@ref) its averaged
+iterate, for [`EnergyNewton`](@ref) the geometric mean of the newer half of its step sizes, and
+the current step size for other rules.
+"""
+adapted_step_size(tuner::StepSizeTuner) = adapted_step_size(tuner.adapter)
+
+"""
+    update_block(adapter, alg, trace, d, target)
+
+The step-size adapter after a block's `trace` of the chains of `alg` on `d` coordinates at
+`target`, and the block's statistic for the history: the gradient of the log step size for an
+Optimisers.jl rule, and `log(ξ / target)` for [`EnergyNewton`](@ref).
+"""
+function update_block(adapter::StepSizeAdapter, alg, trace, d, target)
+    error = block_error(alg, trace, d, target)
     return descend(adapter, error), error
 end
 
-function update_block(
-        adapter::EnergyNewtonAdapter, adapt::PooledAdaptation, alg, trace, d,
-        target = block_target(adapt, alg)
-    )
+function update_block(adapter::EnergyNewtonAdapter, alg, trace, d, target)
     rule = adapter.rule
     errors, diverged = Array(trace.energy_error), Array(trace.diverged)
     halved = halved_steps(trace) .& .!diverged
@@ -526,13 +579,13 @@ function update_block(
 end
 
 """
-    block_error(adapt::PooledAdaptation, alg, trace, d, target=block_target(adapt, alg))
+    block_error(alg, trace, d, target)
 
-The gradient of the log step size from a block's `trace` of the chains on `d` coordinates at
-`target` (see [`PooledAdaptation`](@ref)): positive when the step size should shrink.
+The gradient of the log step size from a block's `trace` of the chains of `alg` on `d`
+coordinates at `target` (see [`PooledAdaptation`](@ref)): positive when the step size should
+shrink.
 """
-block_error(adapt::PooledAdaptation, alg, trace, d, target = block_target(adapt, alg)) =
-    block_error(adjustment(alg), trace, d, target)
+block_error(alg, trace, d, target) = block_error(adjustment(alg), trace, d, target)
 
 function block_error(::Unadjusted, trace, d, target)
     errors = filter(isfinite, Array(trace.energy_error))
@@ -543,9 +596,7 @@ end
 
 block_error(::Adjusted, trace, d, target) = target - mean_of(Array(trace.accept_prob))
 
-function block_error(
-        adapt::PooledAdaptation, alg::WALNUTS, trace, d, target = block_target(adapt, alg)
-    )
+function block_error(::WALNUTS, trace, d, target)
     α = Array(trace.accept_stat)
     return target - mean_of(ifelse.(Array(trace.leaf_failed), zero(α), α))
 end
@@ -598,13 +649,13 @@ function pooled_energy(errors, diverged, halved, d)
 end
 
 """
-    check_energy(trace, d; desired_energy_var=2.6e-4, factor=4, max_divergent=0.01,
+    check_energy(trace, d; target_energy_var=2.6e-4, factor=4, max_divergent=0.01,
                  max_halved=0.01)
 
 The [`energy_statistics`](@ref) of `trace` (or a vector of traces), after checking them:
 throws if more than a fraction `max_divergent` of the steps diverged, if more than a fraction
 `max_halved` were halved, or if the energy error variance per dimension exceeds `factor` times
-`desired_energy_var`. Between blocks of sampling, it stops a run whose step size has become too
+`target_energy_var`. Between blocks of sampling, it stops a run whose step size has become too
 large for where the chains are, instead of letting it continue with biased draws;
 the warmup of [`MCLMC`](@ref) applies it at its end (see [`KineticSamplers.warmup_check`](@ref)).
 
@@ -615,7 +666,7 @@ step had an energy error above `max_error √d` at the full step size, far above
 halving that is more than occasional says the step size is too large.
 """
 function check_energy(
-        trace, d; desired_energy_var = 2.6e-4, factor = 4, max_divergent = 0.01,
+        trace, d; target_energy_var = 2.6e-4, factor = 4, max_divergent = 0.01,
         max_halved = 0.01
     )
     statistics = energy_statistics(trace, d)
@@ -627,9 +678,9 @@ function check_energy(
         "a fraction $halved of the steps were halved, above max_halved = $max_halved: the " *
             "step size is too large where the chains are"
     )
-    energy_var <= factor * desired_energy_var || error(
+    energy_var <= factor * target_energy_var || error(
         "the energy error variance per dimension is $energy_var, above factor × " *
-            "desired_energy_var = $(factor * desired_energy_var): the step size is too large " *
+            "target_energy_var = $(factor * target_energy_var): the step size is too large " *
             "where the chains are"
     )
     return statistics
@@ -1006,7 +1057,7 @@ function init(
         step_size = nothing, inverse_mass = nothing, trajectory_length = nothing
     )
     check_targets(adapt, alg)
-    block_target(adapt, alg)
+    adaptation_target(adapt, alg)
     d, K = size(Θ)
     records = record_settings(adapt.mass)
     K <= records.max_fit_draws || throw(
@@ -1259,9 +1310,9 @@ function observe_block!(
     alg = pstate.alg
     h = current_step_size(pstate)
     burn_in = pstate.burn_in
-    goal = burn_in ? burn_in_target(adapt, alg) : block_target(adapt, alg)
+    goal = burn_in ? burn_in_target(adapt, alg) : adaptation_target(adapt, alg)
     step_trace = restarting ? trace_chains(trace, moving) : trace
-    pstate.step_size, error = update_block(pstate.step_size, adapt, alg, step_trace, d, goal)
+    pstate.step_size, error = update_block(pstate.step_size, alg, step_trace, d, goal)
     pstate.step_size = capped_adapter(pstate.step_size, step_size_cap(pstate))
     energy = block_energy(alg, trace, d)
     logp = mean_of(Array(trace.logp))
