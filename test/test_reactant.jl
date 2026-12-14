@@ -814,6 +814,45 @@ end
         test_recorder(MaxLogp(), seeds(), target, kernel, start(), n; block = 4)
     end
 
+    @testset "init_buffers records a compiled loop of step! with a move" begin
+        d, K, n = 5, 3, 12
+        ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
+        alg = KineticSamplers.MCLMC()
+        kernel = KineticSamplers.KineticKernel(alg, KineticSamplers.IsokineticParams(0.5, 2.0, ones(d)))
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        Θ, Θ′ = randn(Xoshiro(1), d, K), randn(Xoshiro(2), d, K)
+        seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
+        start() = KineticSamplers.init([Xoshiro(k) for k in 1:K], target, kernel, Θ)
+        record = (;
+            positions = KineticSamplers.RecordPositions(; thin = 2),
+            stats = KineticSamplers.RecordStats(; storage = KineticSamplers.Host()),
+        )
+        function iteration!(rngs, state, Θ′, kernel, buffers, offset)
+            @trace track_numbers = false for i in 1:n
+                info = KineticSamplers.step!(rngs, state, ℓ, kernel)
+                KineticSamplers.record!(record, buffers, offset + i, state, info)
+            end
+            KineticSamplers.setparams!!(ℓ, state, Θ′)
+            return nothing
+        end
+        state = start()
+        buffers = KineticSamplers.init_buffers(record, state, alg, 2n)
+        @test buffers.stats.logp isa Reactant.ConcreteRArray
+        args = (seeds(), state, Reactant.to_rarray(Θ′), KineticSamplers.KineticKernel(alg, traced(kernel.params)))
+        program = @compile iteration!(args..., buffers, ConcreteRNumber(0))
+        program(args..., buffers, ConcreteRNumber(0))
+        @test Array(KineticSamplers.getparams(state)) == Θ′
+        program(args..., buffers, ConcreteRNumber(n))
+
+        reference, rngs = start(), seeds()
+        first = KineticSamplers.run!(rngs, target, kernel, reference, n; record)
+        KineticSamplers.setparams!!(target, reference, Θ′)
+        second = KineticSamplers.run!(rngs, target, kernel, reference, n; record)
+        @test Array(buffers.positions) ≈ cat(Array(first.positions), Array(second.positions); dims = 2)
+        @test Array(buffers.stats.logp) ≈ vcat(first.stats.logp, second.stats.logp)
+        @test Array(state.θ) == Θ′
+    end
+
     @testset "a target compiles the programs it runs once" begin
         d, K, n = 6, 2, 20
         scales = collect(range(0.5, 2.0; length = d))
@@ -1236,6 +1275,49 @@ end
             KineticSamplers.warmup!(rngs, adapter, state, target)
             @test Set(keys(target.programs)) == compiled
         end
+    end
+
+    @testset "recorders in a compiled warmup" begin
+        d, K, n = 6, 2, 20
+        ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
+        alg = KineticSamplers.MCLMC()
+        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
+        adapt = KineticSamplers.PooledAdaptation(
+            4000; block = n, mass, window = 200, window_iterations = 2, refit_window = 60
+        )
+        Θ = randn(Xoshiro(1), d, K)
+        record = (;
+            positions = KineticSamplers.RecordPositions(; storage = KineticSamplers.Host()),
+            moments = KineticSamplers.RecordMoments(), maximum = MaxLogp(),
+        )
+        function warm(record)
+            rngs = [Xoshiro(k) for k in 1:K]
+            target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+            kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
+            state = KineticSamplers.init(rngs, target, kernel, Θ)
+            adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state; record)
+            compiled = Set(keys(target.programs))
+            KineticSamplers.warmup!(rngs, adapter, state, target)
+            @test Set(keys(target.programs)) == compiled
+            return state, adapter
+        end
+        state, adapter = warm((;))
+        recorded_state, recorded_adapter = warm(record)
+        @test same_state(recorded_state, state)
+        @test same_adapter(recorded_adapter, adapter)
+        recorded = KineticSamplers.recorded(recorded_adapter)
+        @test keys(recorded) == (:adaptation, :window)
+        for r in recorded
+            @test r.positions isa Array
+            P = r.positions
+            @test Array(r.moments.sums) ≈ dropdims(sum(P; dims = 2); dims = 2)
+            @test all(isfinite, Array(r.maximum))
+        end
+        @test recorded.window.positions[:, end, :] ≈ Array(recorded_state.θ)
+        host = KineticSamplers.to_host(recorded_adapter)
+        @test !holds_device(host)
+        @test map(r -> map(Array ∘ first ∘ KineticSamplers.leaves, r), KineticSamplers.recorded(host)) ==
+            map(r -> map(Array ∘ first ∘ KineticSamplers.leaves, r), recorded)
     end
 
     @testset "pooled warmup with a compiled target and batch means over every coordinate" begin

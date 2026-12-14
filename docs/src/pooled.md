@@ -90,6 +90,31 @@ program(rngs, state, Θ′, kernel)
 The steps and the move write into the memory of `state`, which the program does not return, so
 each call reuses its buffers.
 
+To record the steps of such a program, make the recorders' buffers with
+[`KineticSamplers.init_buffers`](@ref) before compiling, pass them to the program, and call
+[`KineticSamplers.record!`](@ref) after each step:
+
+```julia
+record = (; positions = KineticSamplers.RecordPositions(), stats = KineticSamplers.RecordStats())
+buffers = KineticSamplers.init_buffers(record, state, kernel.alg, 10 * 100)
+function iteration!(rngs, state, Θ′, kernel, buffers, offset)
+    @trace track_numbers = false for i in 1:100
+        info = KineticSamplers.step!(rngs, state, ℓ, kernel)
+        KineticSamplers.record!(record, buffers, offset + i, state, info)
+    end
+    KineticSamplers.setparams!!(ℓ, state, Θ′)
+    return nothing
+end
+program = Reactant.@compile iteration!(rngs, state, Θ′, kernel, buffers, Reactant.ConcreteRNumber(0))
+for j in 1:10
+    program(rngs, state, Θ′, kernel, buffers, Reactant.ConcreteRNumber(100 * (j - 1)))
+end
+```
+
+The buffers stay on the device and hold all the steps, whatever the recorders' storage. With
+`track_numbers = false` the recorders' number settings, such as `thin`, are constants of the
+program, and the offset, a traced number, lets one program record every call's steps.
+
 `rngs` holds one generator per chain: a `ReactantRNG` with its seed on the device, which
 advances in place, or a host generator such as `Random.Xoshiro`, from which each block draws
 two numbers to seed a `ReactantRNG` (see [`KineticSamplers.backend_rngs`](@ref)). Equal host
@@ -117,13 +142,33 @@ end
 The next block starts from the moved positions, and so do the rows of a window it starts. The
 adapter holds no positions, so it needs no update after a move.
 
+## Recording the warmup
+
+Recorders passed to `init_adaptation` as `record` (see [`KineticSamplers.run!`](@ref)) record
+every step of the warmup blocks, per phase, and [`KineticSamplers.recorded`](@ref) reads them.
+A buffer holds one block: recorders with `Host()` storage are copied to the host after each
+block, and `Device()` ones accumulate over the phase, so they must not record per step:
+
+```julia
+record = (;
+    positions = KineticSamplers.RecordPositions(; storage = KineticSamplers.Host()),
+    moments = KineticSamplers.RecordMoments(),
+)
+adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state; record)
+KineticSamplers.warmup!(rngs, adapter, state, target)
+KineticSamplers.recorded(adapter).adaptation.positions    # d × steps × K
+```
+
+The recorders change no draw of the warmup, and checkpoints carry what they recorded.
+
 ## Checkpoints
 
 A checkpoint is the state and the adapter from [`KineticSamplers.to_host`](@ref), serialized
 together with the generators from [`KineticSamplers.saved_generator`](@ref).
 [`KineticSamplers.to_backend`](@ref) moves the saved state and adapter back to a target's
-backend. A warmup resumed from a checkpoint gives the same chains, kernel parameters and history as one
-that was not interrupted:
+backend, in fresh memory, so one checkpoint can be resumed more than once. A warmup resumed
+from a checkpoint gives the same chains, kernel parameters and history as one that was not
+interrupted:
 
 ```julia
 using Serialization: serialize, deserialize

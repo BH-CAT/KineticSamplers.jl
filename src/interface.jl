@@ -1,6 +1,6 @@
 """
     KineticSamplers.init_adaptation(rngs, target, kernel::KineticKernel, adaptation::PooledAdaptation,
-                                    state; check = true)
+                                    state; check = true, record = (;))
 
 The adapter of the warmup of `adaptation` for the `K` chains of `state`, one per generator in
 `rngs`, starting from the step size and inverse mass of `kernel.params` and, for
@@ -10,6 +10,13 @@ The adapter of the warmup of `adaptation` for the `K` chains of `state`, one per
 [`KineticSamplers.warmup!`](@ref) with the same `state`. With `check`, the block that ends the
 warmup calls [`KineticSamplers.warmup_check`](@ref).
 
+`record` is a named tuple of recorders (see [`KineticSamplers.run!`](@ref)) that record every
+step of the warmup blocks, read with [`KineticSamplers.recorded`](@ref). Their buffers hold
+one block: a recorder with [`KineticSamplers.Host`](@ref)`()` storage starts each block afresh
+and its blocks are appended on the host; one with [`KineticSamplers.Device`](@ref)`()` storage
+accumulates over each phase of the warmup on the chains' backend, so its buffer must not have a
+steps dimension (a sum or a maximum; it throws otherwise).
+
 `target` is a [`KineticSamplers.Target`](@ref) or a log density, run as `Target(ℓ)`, and
 `state` lives on its backend (see [`KineticSamplers.init`](@ref)). With a Reactant target it
 also compiles the programs the warmup runs (the blocks of each phase, the restart of stuck
@@ -17,7 +24,8 @@ chains, and the curvature and Hessian-vector products), so that no block waits o
 compile.
 """
 function init_adaptation(
-        rngs, ℓ, kernel::KineticKernel, adaptation::PooledAdaptation, state; check = true
+        rngs, ℓ, kernel::KineticKernel, adaptation::PooledAdaptation, state; check = true,
+        record = (;)
     )
     target = as_target(ℓ)
     (; backend) = target
@@ -36,9 +44,39 @@ function init_adaptation(
     mass = to_backend(backend, adapter.inverse_mass)
     params = to_backend(backend, current_parameters(adaptation, adapter, mass))
     adapter.kernel = KineticKernel(kernel.alg, params)
-    adapter.trace = init_buffer(BLOCK_STATS, state, info_prototype(alg, state.θ), block_length(adaptation, alg))
+    info = info_prototype(alg, state.θ)
+    n = block_length(adaptation, alg)
+    adapter.trace = init_buffer(BLOCK_STATS, state, info, n)
+    adapter.record = settings_on(backend, record)
+    adapter.record_host = warmup_record_host(adapter.record, state, info, n)
     compile_programs(rngs, target, adapter, state)
     return adapter
+end
+
+# Host arrays of the shapes of `state` and `info`, whose values are unspecified, that the host
+# results of the warmup recorders `record` for blocks of `n` steps are built from, with the
+# steps dimensions of their buffers.
+function warmup_record_host(record, state, info, n)
+    isempty(record) && return (; dims = (;))
+    state = rebuild_from(state, map(host_matrix, leaves(state)))
+    info = to_host(info)
+    dims = map(keys(record), values(record)) do name, recorder
+        host = map_settings(host_leaf, recorder)
+        one, two = (init_buffer(host, state, info, m) for m in (n, 2n))
+        warmup_steps_dimensions(storage(recorder), name, one, two)
+    end
+    return (; state, info, dims = NamedTuple{keys(record)}(dims))
+end
+
+warmup_steps_dimensions(::Host, name, one, two) = steps_dimensions(one, two, 2)
+function warmup_steps_dimensions(::Device, name, one, two)
+    map(size, leaves(one)) == map(size, leaves(two)) || throw(
+        ArgumentError(
+            "the warmup recorder $name has Device() storage, which accumulates over each " *
+                "phase, but its buffer has a steps dimension: pass storage = Host()"
+        )
+    )
+    return nothing
 end
 
 start_trajectory_length(params) = nothing
@@ -53,7 +91,11 @@ function compile_programs(rngs, target, adapter::PooledState, state)
     (; adaptation, alg) = adapter
     params = adapter.kernel.params
     n = block_length(adaptation, alg)
-    compile_block(rngs, state, target, KineticKernel(alg, params), block_record(), block_buffers(adapter), n)
+    user = user_buffers(adapter, state, n)
+    compile_block(
+        rngs, state, target, KineticKernel(alg, params), block_record(adapter),
+        block_buffers(adapter, user), n
+    )
     compile_restart(rngs, target, alg, state, adapter.ends)
     if has_window(adaptation, alg)
         rows = window_rows(adaptation, alg, target, adapter.inverse_mass, state, n)
@@ -61,8 +103,8 @@ function compile_programs(rngs, target, adapter::PooledState, state)
         window = to_backend(backend, window)
         trace = window_trace!(adapter, rows, window.inverse_mass, state, n)
         compile_block(
-            rngs, state, target, KineticKernel(alg, window), block_record(trace.recorder),
-            block_buffers(adapter, trace.buffer), n
+            rngs, state, target, KineticKernel(alg, window), block_record(adapter, trace.recorder),
+            block_buffers(adapter, user, trace.buffer), n
         )
     end
     d, K = size(adapter.ends)
@@ -144,7 +186,12 @@ end
 function adaptation_block!(adapter::PooledState, rngs, target, state, n)
     (; adaptation, alg) = adapter
     copyto!(adapter.from, state.θ)
-    run_block!(rngs, state, target, KineticKernel(alg, adapter.kernel.params), block_record(), block_buffers(adapter), 0, n)
+    user = phase_buffers!(adapter, :adaptation, state, n)
+    run_block!(
+        rngs, state, target, KineticKernel(alg, adapter.kernel.params), block_record(adapter),
+        block_buffers(adapter, user), 0, n
+    )
+    keep_block!(adapter, :adaptation)
     restart = observe_block!(
         adapter, adaptation, adapter.from, state, adapter.trace;
         stiff = stiff_with_products(adaptation.mass.stiff, target), target,
@@ -163,10 +210,13 @@ function window_block!(adapter::PooledState, rngs, target, state, n)
     (; alg, rows, window) = adapter
     params = adapter.kernel.params
     window_trace = window_trace!(adapter, rows, params.inverse_mass, state, n)
+    user = phase_buffers!(adapter, :window, state, n)
     run_block!(
-        rngs, state, target, KineticKernel(alg, params), block_record(window_trace.recorder),
-        block_buffers(adapter, window_trace.buffer), 0, n
+        rngs, state, target, KineticKernel(alg, params),
+        block_record(adapter, window_trace.recorder),
+        block_buffers(adapter, user, window_trace.buffer), 0, n
     )
+    keep_block!(adapter, :window)
     trace = merge(adapter.trace, window_trace.buffer)
     observe_window!(rows, trace)
     push!(window.energies, host_energy(trace))
@@ -174,13 +224,36 @@ function window_block!(adapter::PooledState, rngs, target, state, n)
     return adapter
 end
 
-# The recorders of a warmup block: the log densities and info of its steps, and those of a
-# window's rows.
+# The recorders of a warmup block: the log densities and info of its steps, those of a
+# window's rows, and the user's.
 const BLOCK_STATS = RecordStats(1, Host())
-block_record() = (; stats = BLOCK_STATS)
-block_record(window) = (; stats = BLOCK_STATS, window)
-block_buffers(adapter) = (; stats = adapter.trace)
-block_buffers(adapter, window) = (; stats = adapter.trace, window)
+block_record(adapter) = (; stats = BLOCK_STATS, user = adapter.record)
+block_record(adapter, window) = (; stats = BLOCK_STATS, window, user = adapter.record)
+block_buffers(adapter, user) = (; stats = adapter.trace, user)
+block_buffers(adapter, user, window) = (; stats = adapter.trace, window, user)
+
+user_buffers(adapter::PooledState, state, n) =
+    init_buffers(adapter.record, state, adapter.alg, n)
+
+# The buffers of the user's recorders for the blocks of `phase`, made at its first block.
+function phase_buffers!(adapter::PooledState, phase, state, n)
+    haskey(adapter.recordings, phase) && return adapter.recordings[phase].buffers
+    buffers = user_buffers(adapter, state, n)
+    blocks = map((r, b) -> phase_blocks(storage(r), b), adapter.record, buffers)
+    adapter.recordings = merge(adapter.recordings, NamedTuple{(phase,)}(((; buffers, blocks),)))
+    return buffers
+end
+
+# The host copies of a phase's blocks of `buffer`, for a recorder with `Host()` storage.
+phase_blocks(::Device, buffer) = nothing
+phase_blocks(::Host, buffer) = typeof(to_host(buffer))[]
+
+# Appends a host copy of the buffers of the user's `Host()` recorders to the blocks of `phase`.
+function keep_block!(adapter::PooledState, phase)
+    (; buffers, blocks) = adapter.recordings[phase]
+    foreach((b, kept) -> isnothing(kept) || push!(kept, to_host(b)), buffers, blocks)
+    return adapter
+end
 
 # The recorder of the window rows `rows` under `inverse_mass` with its buffer for blocks of `n`
 # steps of `state`: the adapter's last, when its settings have the same shapes.
@@ -197,7 +270,12 @@ end
 
 function final_block!(adapter::PooledState, rngs, target, state, d, n)
     (; adaptation, alg) = adapter
-    run_block!(rngs, state, target, KineticKernel(alg, adapter.kernel.params), block_record(), block_buffers(adapter), 0, n)
+    user = phase_buffers!(adapter, :final, state, n)
+    run_block!(
+        rngs, state, target, KineticKernel(alg, adapter.kernel.params), block_record(adapter),
+        block_buffers(adapter, user), 0, n
+    )
+    keep_block!(adapter, :final)
     adapter.step_size, _ = update_block(adapter.step_size, adaptation, alg, adapter.trace, d)
     adapter.step_size = capped_adapter(adapter.step_size, step_size_cap(adapter))
     push!(adapter.energies, host_energy(adapter.trace))
@@ -385,6 +463,32 @@ warmup_history(adapter::PooledState) = merge(
 )
 
 """
+    KineticSamplers.recorded(adapter)
+
+Returns what the `record` recorders of [`KineticSamplers.init_adaptation`](@ref) have recorded
+so far, split by warmup phase, e.g. `recorded(adapter).adaptation.positions`. Each phase that
+has run (`:adaptation`, `:window`, `:final`, as in [`KineticSamplers.getstats`](@ref)) maps to
+a named tuple with the keys of `record`. The results are copies.
+"""
+function recorded(adapter::PooledState)
+    (; record, record_host) = adapter
+    n = block_length(adapter.adaptation, adapter.alg)
+    return map(adapter.recordings) do recording
+        map(record, recording.buffers, recording.blocks, record_host.dims) do r, buffer, blocks, dims
+            phase_result(r, buffer, blocks, dims, record_host, n)
+        end
+    end
+end
+
+phase_result(recorder, buffer, ::Nothing, dims, host, n) =
+    rebuild_from(buffer, map(copy, leaves(buffer)))
+function phase_result(recorder, buffer, blocks, dims, host, n)
+    result = init_buffer(map_settings(host_leaf, recorder), host.state, host.info, length(blocks) * n)
+    foreach((b, x) -> copy_block!(result, x, dims, b), eachindex(blocks), blocks)
+    return result
+end
+
+"""
     KineticSamplers.to_host(adapter)
     KineticSamplers.to_host(kernel::KineticKernel)
 
@@ -399,18 +503,23 @@ to_host(kernel::KineticKernel) = KineticKernel(kernel.alg, to_host(kernel.params
 """
     KineticSamplers.to_backend(target::Target, x)
 
-`x`, an adapter or a state from [`KineticSamplers.to_host`](@ref), on the backend of `target`.
-The result may share memory with `x`.
+`x`, an adapter or a state from [`KineticSamplers.to_host`](@ref), on the backend of `target`,
+sharing no memory with `x`, so that one checkpoint can be resumed more than once.
 """
-to_backend(target::Target, x) = to_backend(target.backend, x)
+to_backend(target::Target, x) = fresh_on(target.backend, x)
 to_backend(target::Target, adapter::PooledState) =
-    on_backend(x -> to_backend(target.backend, x), adapter)
+    on_backend(x -> to_backend(target.backend, x), to_host(adapter))
+
+fresh_on(::Nothing, x) = to_host(x)
+fresh_on(backend, x) = to_backend(backend, x)
 
 # A copy of `adapter` that shares its host values and holds its device values moved by `move`.
 function on_backend(move, adapter::PooledState)
     moved = (;
         kernel = kernel_on(move, adapter.kernel), trace = move(adapter.trace),
         window_trace = nothing, rows = rows_on(move, adapter.rows),
+        record = map_settings(move, adapter.record),
+        recordings = map(r -> (; buffers = move(r.buffers), r.blocks), adapter.recordings),
     )
     values = map(fieldnames(PooledState)) do name
         haskey(moved, name) ? moved[name] : getfield(adapter, name)

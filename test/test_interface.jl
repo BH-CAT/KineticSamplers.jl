@@ -113,6 +113,67 @@ KineticSamplers.kernel_params(::MALA, step_size, inverse_mass) = (; step_size, i
         @test KineticSamplers.getstats(adapter).block == length(phases)
     end
 
+    @testset "recorders in the warmup: $name" for (name, alg, adapt) in windowed
+        Host = KineticSamplers.Host()
+        record = (;
+            positions = KineticSamplers.RecordPositions(; storage = Host),
+            stats = KineticSamplers.RecordStats(; thin = 2, storage = Host),
+            moments = KineticSamplers.RecordMoments(),
+        )
+        state, params, history = pooled_warmup(Xoshiro.(1:K), ℓ, adapt, alg, Θ)
+        rngs = Xoshiro.(1:K)
+        kernel, recorded_state, adapter = start(alg, adapt; rngs, record)
+        steps = Dict{Symbol, Int}()
+        saved = nothing
+        while !KineticSamplers.warmup_done(adapter)
+            kernel = KineticSamplers.step_warmup!(rngs, adapter, recorded_state, ℓ)
+            stats = KineticSamplers.getstats(adapter)
+            steps[stats.phase] = get(steps, stats.phase, 0) + adapt.block
+            last_phase = KineticSamplers.recorded(adapter)[stats.phase]
+            @test last_phase.positions[:, end, :] == recorded_state.θ
+            @test last_phase.stats.logp[end, :] == recorded_state.logp
+            stats.block == 150 && (saved = (copy.(rngs), deepcopy(recorded_state), KineticSamplers.to_host(adapter)))
+        end
+        @test KineticSamplers.leaves(kernel.params) == KineticSamplers.leaves(params)
+        @test same_state(recorded_state, state)
+        @test isequal(KineticSamplers.warmup_history(adapter), history)
+        recorded = KineticSamplers.recorded(adapter)
+        @test Set(keys(recorded)) == Set(keys(steps))
+        for (phase, n) in steps
+            r = recorded[phase]
+            @test size(r.positions) == (d, n, K)
+            @test size(r.stats.logp) == (n ÷ 2, K)
+            @test dropdims(sum(r.positions; dims = 2); dims = 2) ≈ r.moments.sums
+            @test dropdims(sum(abs2, r.positions; dims = 2); dims = 2) ≈ r.moments.square_sums
+        end
+        @test recorded.adaptation.positions !== KineticSamplers.recorded(adapter).adaptation.positions
+
+        saved_rngs, saved_state, saved_adapter = saved
+        at_save = KineticSamplers.recorded(saved_adapter)
+        for _ in 1:2
+            target = KineticSamplers.Target(ℓ)
+            resumed = KineticSamplers.to_backend(target, saved_adapter)
+            resumed_state = KineticSamplers.to_backend(target, saved_state)
+            KineticSamplers.warmup!(copy.(saved_rngs), resumed, resumed_state, ℓ)
+            @test KineticSamplers.recorded(resumed) == recorded
+            @test same_state(resumed_state, state)
+            @test same_adapter(resumed, adapter)
+        end
+        @test KineticSamplers.recorded(saved_adapter) == at_save
+        @test isempty(KineticSamplers.recorded(start(alg, adapt)[3]))
+    end
+
+    @testset "a Device() warmup recorder with a steps dimension throws" begin
+        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
+        @test_throws "the warmup recorder positions has Device() storage" start(
+            MCLMC(), adapt; record = (; positions = KineticSamplers.RecordPositions())
+        )
+        @test_throws "needs a steps dimension" start(
+            MCLMC(), adapt;
+            record = (; moments = KineticSamplers.RecordMoments(; storage = KineticSamplers.Host()))
+        )
+    end
+
     @testset "moves between blocks" begin
         adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 200)
         state, params, history = pooled_warmup(Xoshiro.(1:K), ℓ, adapt, MCLMC(), Θ)

@@ -43,6 +43,7 @@ function init_buffer end
 
 """
     KineticSamplers.record!(recorder, buffer, i, state, info)
+    KineticSamplers.record!(record::NamedTuple, buffers, i, state, info)
 
 Records step `i` (in `1:capacity` of [`KineticSamplers.init_buffer`](@ref)) of the chains,
 which are at `state` after the step with `info`, into `buffer`. Inside a block compiled with
@@ -51,8 +52,16 @@ Reactant traces, as a log density does. Array settings of the recorder are argum
 compiled block; its other settings are constants of the program. Returns `nothing`.
 [`KineticSamplers.record_step!`](@ref) writes a value into an array from
 [`KineticSamplers.steps_buffer`](@ref).
+
+A named tuple of recorders records step `i` with each of them into its buffer in `buffers`,
+the named tuple of [`KineticSamplers.init_buffers`](@ref).
 """
 function record! end
+
+function record!(record::NamedTuple, buffers, i, state, info)
+    foreach((r, b) -> record!(r, b, i, state, info), record, buffers)
+    return nothing
+end
 
 """
     KineticSamplers.start_buffer!(recorder, buffer)
@@ -392,7 +401,7 @@ run_block!(rngs, state, target::Target{<:Any, Nothing}, kernel, record, buffers,
     block_steps!(rngs, state, target.ℓ, kernel, record, buffers, offset, block)
 
 function block_steps!(rngs, state, ℓ, kernel, record, buffers, offset, block)
-    foreach((r, b) -> start_block!(storage(r), r, b), record, buffers)
+    start_all!(record, buffers)
     i = traced(0)
     @trace track_numbers = false while i < block
         i += 1
@@ -402,12 +411,36 @@ function block_steps!(rngs, state, ℓ, kernel, record, buffers, offset, block)
     return nothing
 end
 
-record_all!(record, buffers, offset, i, state, info) = foreach(
-    (r, b) -> record!(r, b, block_step(storage(r), offset, i), state, info), record, buffers
-)
+# A named tuple in `record` is a set of recorders, recorded as one.
+start_all!(record, buffers) = foreach(start_one!, record, buffers)
+start_one!(r, b) = start_block!(storage(r), r, b)
+start_one!(r::NamedTuple, b) = start_all!(r, b)
 
-# The buffers of `record` for blocks of `n` steps of the chains of `state` with `alg`.
-function init_buffers(record, state, alg, n)
+record_all!(record, buffers, offset, i, state, info) =
+    foreach((r, b) -> record_one!(r, b, offset, i, state, info), record, buffers)
+record_one!(r, b, offset, i, state, info) =
+    record!(r, b, block_step(storage(r), offset, i), state, info)
+record_one!(r::NamedTuple, b, offset, i, state, info) =
+    record_all!(r, b, offset, i, state, info)
+
+"""
+    KineticSamplers.init_buffers(record, state, alg, capacity)
+
+The buffers of the recorders of the named tuple `record` for `capacity` steps of the chains of
+`state` with the algorithm `alg`: a named tuple with the keys of `record`, from
+[`KineticSamplers.init_buffer`](@ref) with the `info` of a step of `alg`, on the backend of
+`state` whatever the recorders' [`KineticSamplers.storage`](@ref). A loop of
+[`KineticSamplers.step!`](@ref) records step `i` with [`KineticSamplers.record!`](@ref):
+
+```julia
+buffers = KineticSamplers.init_buffers(record, state, kernel.alg, n)
+for i in 1:n
+    info = KineticSamplers.step!(rngs, state, ℓ, kernel)
+    KineticSamplers.record!(record, buffers, i, state, info)
+end
+```
+"""
+function init_buffers(record, state, alg, capacity)
     info = info_prototype(alg, state.θ)
-    return map(r -> init_buffer(r, state, info, n), record)
+    return map(r -> init_buffer(r, state, info, capacity), record)
 end

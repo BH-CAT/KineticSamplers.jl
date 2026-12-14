@@ -43,6 +43,7 @@ warmup_done
 warmup_check
 getstats
 warmup_history
+recorded
 to_host
 to_backend
 saved_generator
@@ -115,6 +116,7 @@ storage
 Device
 Host
 init_buffer
+init_buffers
 record!
 start_buffer!
 steps_buffer

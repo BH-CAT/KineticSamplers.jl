@@ -87,6 +87,24 @@ end
         end
     end
 
+    @testset "init_buffers and record! in a loop of step! record as run! does" begin
+        record = (;
+            positions = RecordPositions(; thin = 2), stats = RecordStats(; storage = Host()),
+            moments = RecordMoments(), maximum = MaxLogp(),
+        )
+        for (state, r) in ((chains(), rngs), (chain(), () -> Xoshiro(3)))
+            expected = run(r(), copy(state); record)
+            stepped, generators = copy(state), r()
+            buffers = KineticSamplers.init_buffers(record, stepped, kernel.alg, n)
+            @test keys(buffers) == keys(record)
+            for i in 1:n
+                info = KineticSamplers.step!(generators, stepped, ℓ, kernel)
+                @test KineticSamplers.record!(record, buffers, i, stepped, info) === nothing
+            end
+            @test KineticSamplers.leaves(buffers) == KineticSamplers.leaves(expected)
+        end
+    end
+
     @testset "steps, blocks and thinning must divide" begin
         @test_throws "the steps 20 are not a multiple of the block 6" run(rngs(), chains(); block = 6)
         @test_throws "the steps 20 are not a multiple of the thinning 3" run(

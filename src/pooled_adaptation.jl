@@ -837,8 +837,11 @@ block and for their gradients, the energy errors of the blocks of the last phase
 the schedule (`:adaptation`, `:window` or `:final`), the phase of the last block, the blocks
 taken and the steps per chain of the phase (see [`KineticSamplers.getstats`](@ref)), the window
 rows (`nothing` until the first block of a window computes them from the chains' positions),
-the window in progress, the windows completed, the steps per chain of the final stage, and
-whether the warmup is done. It holds no chains.
+the window in progress, the windows completed, the steps per chain of the final stage,
+whether the warmup is done, the user's recorders (see [`KineticSamplers.recorded`](@ref)),
+their recordings per phase run (the buffers of the last block and the host copies of the
+phase's blocks), and host arrays of the shapes of the chains' state and of a step's info, with
+the steps dimensions, that their host results are built from. It holds no chains.
 """
 mutable struct PooledState{G, A, L, S, M, T, P, H}
     alg::G
@@ -890,6 +893,9 @@ mutable struct PooledState{G, A, L, S, M, T, P, H}
     windows::Vector{Any}
     final_steps::Int
     done::Bool
+    record::Any
+    recordings::Any
+    record_host::Any
 end
 
 """
@@ -946,7 +952,7 @@ function init(
             burn_in = Bool[], record = Bool[], refit = Bool[], restarted = Int[],
         ),
         adapt, true, nothing, nothing, nothing, similar(Θ), similar(Θ), similar(Θ), Any[],
-        :adaptation, :adaptation, 0, 0, nothing, nothing, Any[], 0, false
+        :adaptation, :adaptation, 0, 0, nothing, nothing, Any[], 0, false, (;), (;), nothing
     )
 end
 
