@@ -266,7 +266,8 @@ compiled. `StiffDirections(hvp)` uses `hvp` instead.
 Records are spaced by the time the dynamics advance. With ``r`` the `record_length`, by default
 ``\sqrt d`` (the MCLMC trajectory length during adaptation), and ``s`` the `trajectory_steps`,
 a record comes every ``r/h`` steps for MCLMC, every ``\lceil r/(s h) \rceil`` transitions for
-MAMS, and every draw for WALNUTS. Records are taken at the end of a block, so with blocks
+MAMS (every ``\lceil r/L \rceil`` with `trajectory_steps = nothing`, at the kernel's trajectory
+length ``L``), and every draw for WALNUTS. Records are taken at the end of a block, so with blocks
 shorter than the spacing a record comes every few blocks, and with longer blocks every block.
 Before the first fit the step size can be far below its final value, and records spaced by time
 would come too rarely for the first fit. Until the first fit, a record therefore also comes
@@ -422,8 +423,20 @@ their draws exact at any step size, reject `curvature_cap = true`.
 
 ## The trajectory length
 
-During adaptation the trajectory length is `trajectory_steps` times the step size for MAMS. For
-MCLMC it starts at ``\sqrt d``. The slowest directions of a target can have autocorrelation
+During adaptation the trajectory length is `trajectory_steps` times the step size for MAMS, or
+with `trajectory_steps = nothing` the kernel's. For MCLMC it starts at the kernel's, ``\sqrt d``
+by default.
+
+The rule `trajectory` sets the trajectory length the warmup ends with.
+[`FixedTrajectory`](@ref)`()` runs no window and keeps the trajectory length the adaptation
+ran with; with `trajectory_steps = nothing` that is the kernel's, so a warmup with
+`refits = ()` and `trajectory = FixedTrajectory()` retunes only the step size of a kernel.
+[`AutocorrelationTrajectory`](@ref), the default for MAMS and MCLMC, sets it from the
+autocorrelation times of windows, as described below, and any rule with a method of
+[`KineticSamplers.fit_trajectory_length`](@ref) sets it from what its own recorders record over
+the windows (see [Trajectory rules](@ref)). The windows below run for any rule but
+`FixedTrajectory`; the rest of this section describes `AutocorrelationTrajectory`.
+ The slowest directions of a target can have autocorrelation
 times of many ``\sqrt d``, and at a trajectory length far below theirs the velocity refreshes
 turn the motion along them into a random walk, so an adaptation at ``\sqrt d`` throughout
 covers them slowly. With `refit_window` positive (0 by default), a refit window of
@@ -442,8 +455,8 @@ and all the windows before it, so the estimates of the slowest times, which a si
 underestimates and scatters most, rest on more steps. Every window, refit windows included, is
 the phase `:window` in [`KineticSamplers.getstats`](@ref). A window records at every step:
 
-- with `window_coordinates = m`, `m` evenly spaced coordinates (by default 1000 for MAMS; MCLMC
-  by default records every coordinate as batch means, `window_coordinates = :all`, see below);
+- with `coordinates = m`, `m` evenly spaced coordinates (by default 1000 for MAMS; MCLMC
+  by default records every coordinate as batch means, `coordinates = :all`, see below);
 - the coordinates of the position, scaled by the diagonal of the inverse mass, along its
   directions whose eigenvalue is not 1: the directions the fit found to be wide or narrow, which
   evenly spaced coordinates can miss;
@@ -466,25 +479,25 @@ Geyer's initial positive and monotone sequence of pairs. A window spans only a f
 ``\tau`` of the slowest directions, so each chain's mean along them stays far from the
 target's; the variance of the chain means keeps that variation, which centering each chain on
 its own mean would remove, giving a ``\tau`` several times too small. The coordinates and the
-projections enter the trajectory length together, or with `trajectory_rows = :projections` the
+projections enter the trajectory length together, or with `rows = :projections` the
 projections alone; the log density's time is reported but not used. The many evenly spaced
 coordinates of a large model are mostly fast ones, and their mean sets a trajectory length
 suited to them; the projections include the slowest directions the fits found, and using them
 alone gives the longer trajectory length those directions need. If the fits kept no direction,
 so that no projection varies, the warmup warns and uses the coordinates and projections together.
-For MCLMC the trajectory length is `trajectory_factor` ``h`` times the `trajectory_quantile`
+For MCLMC the trajectory length is `factor` ``h`` times the `quantile`
 quantile of ``\tau`` in steps, by default 1 and 1: the ``\tau`` of the slowest row. Among many
 rows with similar times, noise raises the largest estimates and so lengthens the trajectory; a
 lower bound such as ``\tau - 2\sigma`` is not used because it would drop the slowest rows,
 whose errors are the largest.
-With `trajectory_quantile = :mean` it is `trajectory_factor` ``h`` times their
+With `quantile = :mean` it is `factor` ``h`` times their
 arithmetic mean, with factor 0.4 by default, as in BlackJAX.
-For MAMS it is `trajectory_factor` times the
+For MAMS it is `factor` times the
 window's trajectory length times the harmonic mean of ``\tau`` in transitions, with factor 0.3,
 or 0.23 for [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak (2025). Positions
 are recorded at every step because thinning puts a floor under the estimated ``\tau``.
 
-With `window_coordinates = :all`, a window keeps no full traces of the coordinates and
+With `coordinates = :all`, a window keeps no full traces of the coordinates and
 projections, and every scaled coordinate and every projection along the inverse mass's
 directions whose eigenvalue is not 1 is a row. Each block records the sums of every row and
 chain over its steps and the sums of their squares, about the rows' mean over the chains at the
@@ -519,7 +532,7 @@ A window underestimates the ``\tau`` of directions that it spans only a few time
 arithmetic mean is dominated by the largest ``\tau``, so for MCLMC the trajectory length grows
 with the window length when the slowest directions are slower than the window. The warmup warns
 when the ``\tau`` of the row that sets the trajectory length is above a tenth of the window's
-steps per chain or is not resolved by the batch means. With `trajectory_quantile = :mean`, it
+steps per chain or is not resolved by the batch means. With `quantile = :mean`, it
 warns instead when the ``\tau`` above a tenth of the window's steps per chain make up more than
 half of their sum. On a 148 451-dimensional imaging posterior they made up 83–88% of the sum
 in every run, at windows of 22 500 and 54 000 steps per chain, and the trajectory length

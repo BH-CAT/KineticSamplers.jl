@@ -1105,7 +1105,7 @@ end
         alg = KineticSamplers.MCLMC()
         mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
         adapt = KineticSamplers.PooledAdaptation(
-            4000; block = n, mass, window = 200, window_coordinates = 3
+            4000; block = n, mass, window = 200, trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates = 3)
         )
         Θ = randn(Xoshiro(1), d, K)
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
@@ -1177,7 +1177,7 @@ end
     end
 
     @testset "compiled warmup blocks reuse the state's memory: $name" for (name, window) in
-        (("no window", (; window = 0)), ("windows", (; window = 200, window_iterations = 2, refit_window = 60, window_coordinates = :all)))
+        (("no window", (; window = 0)), ("windows", (; window = 200, window_iterations = 2, refit_window = 60, trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all))))
         d, K, n = 6, 2, 20
         scales = collect(range(0.5, 2.0; length = d))
         ℓ = EnzymeTarget(gaussian_logp(scales), d)
@@ -1202,7 +1202,7 @@ end
         @test kernel.params.step_size isa ConcreteRNumber
         history = KineticSamplers.warmup_history(adapter)
         @test count(history.refit) > 0
-        if adapt.window == 0
+        if KineticSamplers.window_length(adapt) == 0
             @test sort(collect(first.(keys(target.programs)))) == [:block, :curvature, :restart, :start]
         else
             @test :window in phases
@@ -1256,13 +1256,13 @@ end
         ℓ = EnzymeTarget(gaussian_logp(scales), d)
         alg = KineticSamplers.MCLMC()
         stiff = KineticSamplers.StiffDirections(; directions = 2, block = 4, from = 0.1)
-        @testset "window_coordinates = $coordinates" for coordinates in (3, :all)
+        @testset "coordinates = $coordinates" for coordinates in (3, :all)
             mass = KineticSamplers.HistoryMassAdaptation(;
                 max_rank = 100, max_wide = 80, min_draws = 4, stiff
             )
             adapt = KineticSamplers.PooledAdaptation(
                 4000; block = n, mass, window = 200, window_iterations = 2, refit_window = 60,
-                window_coordinates = coordinates
+                trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates)
             )
             target = KineticSamplers.Target(ℓ; backend = AutoReactant())
             rngs = [Xoshiro(k) for k in 1:K]
@@ -1345,6 +1345,53 @@ end
         @test !holds_device(KineticSamplers.to_host(adapter))
     end
 
+    @testset "a trajectory rule of the user's in a compiled warmup" begin
+        d, K, n = 6, 2, 20
+        scales = collect(range(0.5, 2.0; length = d))
+        ℓ = EnzymeTarget(gaussian_logp(scales), d)
+        alg = KineticSamplers.MCLMC()
+        rule = SpreadTrajectory()
+        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
+        adapt = KineticSamplers.PooledAdaptation(
+            4000; block = n, mass, window = 200, window_iterations = 2, refit_window = 60,
+            trajectory = rule
+        )
+        rngs = [Xoshiro(k) for k in 1:K]
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
+        state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(1), d, K))
+        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state)
+        compiled = Set(keys(target.programs))
+        saved = nothing
+        while !KineticSamplers.warmup_done(adapter)
+            kernel = KineticSamplers.step_warmup!(rngs, adapter, state, target)
+            # Halfway through the first window of the window stage.
+            adapter.stage === :window && isempty(adapter.windows) &&
+                KineticSamplers.getstats(adapter).steps == 100 && (
+                saved = (
+                    copy.(rngs), KineticSamplers.to_host(state), KineticSamplers.to_host(adapter),
+                )
+            )
+        end
+        @test Set(keys(target.programs)) == compiled
+        history = KineticSamplers.warmup_history(adapter)
+        @test !isempty(history.refit_windows) && length(history.windows) == 2
+        @test length(rule.fits) == length(history.refit_windows) + 2
+        @test all(f -> f.agree && f.steps == f.window_steps, rule.fits)
+        second = last(history.windows)
+        @test KineticSamplers.to_host(kernel.params).trajectory_length ≈ sqrt(sum(second.variances))
+        @test !holds_device(KineticSamplers.to_host(adapter))
+        # A checkpoint inside the window stage holds the rule's device sums and resumes.
+        saved_rngs, saved_state, saved_adapter = saved
+        @test !holds_device(saved_adapter)
+        resumed_target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        resumed = KineticSamplers.to_backend(resumed_target, saved_adapter)
+        resumed_state = KineticSamplers.to_backend(resumed_target, saved_state)
+        KineticSamplers.warmup!(copy.(saved_rngs), resumed, resumed_state, resumed_target)
+        @test isequal(KineticSamplers.warmup_history(resumed), history)
+        @test Array(resumed_state.θ) == Array(state.θ)
+    end
+
     @testset "pooled warmup with a compiled target and batch means over every coordinate" begin
         d, K, n = 6, 2, 20
         scales = collect(range(0.5, 2.0; length = d))
@@ -1353,7 +1400,7 @@ end
         mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
         adapt = KineticSamplers.PooledAdaptation(
             4000; block = n, mass, window = 200, window_iterations = 2, refit_window = 60,
-            window_coordinates = :all, trajectory_quantile = 1, trajectory_factor = 1
+            trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all, quantile = 1, factor = 1)
         )
         Θ = randn(Xoshiro(1), d, K)
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())

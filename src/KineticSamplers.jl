@@ -19,7 +19,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public WalnutsAdaptation, IsokineticAdaptation, PooledAdaptation
 @compat public TrajectoryRule, FixedTrajectory, AutocorrelationTrajectory
 @compat public DiagonalMassAdaptation, LowRankMassAdaptation, HistoryMassAdaptation,
-    init_inverse_mass, fit_inverse_mass, recorders,
+    init_inverse_mass, fit_inverse_mass, fit_trajectory_length, recorders,
     HostMassAdaptation, HostMassStore, StiffDirections
 @compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton
 @compat public WalnutsParams, IsokineticParams, LowRankInverseMass, KineticKernel
@@ -47,6 +47,7 @@ include("isokinetic.jl")
 include("sampling.jl")
 include("chains.jl")
 include("target.jl")
+include("batch_means.jl")
 include("recorders.jl")
 include("stiff_directions.jl")
 include("low_rank_adaptation.jl")
@@ -55,7 +56,6 @@ include("adaptation.jl")
 include("host_adaptation.jl")
 include("isokinetic_adaptation.jl")
 include("curvature.jl")
-include("batch_means.jl")
 include("pooled_adaptation.jl")
 include("interface.jl")
 include("bias_check.jl")

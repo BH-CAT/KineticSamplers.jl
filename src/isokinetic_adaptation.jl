@@ -4,11 +4,11 @@
 The supertype of the rules that set the trajectory length an [`IsokineticAdaptation`](@ref)
 ends with: [`FixedTrajectory`](@ref) and [`AutocorrelationTrajectory`](@ref). The main phase
 runs at the trajectory length tied to the step size (see [`IsokineticAdaptation`](@ref)); a rule
-`rule` defines `main_length(rule, n)`, the main phase's share of the `n` iterations after the
-opening, and `after_main(rng, ℓ, adapt, rule, alg, astate, n)`, which runs the rest from the
+`rule` defines `main_length(rule, adapt, n)`, the main phase's share of the `n` iterations after
+the opening, and `after_main(rng, ℓ, adapt, rule, alg, astate, n)`, which runs the rest from the
 main phase's adaptation state and returns the sampler state, the parameters to sample with
 and a named tuple of the traces of the phases it ran. It may define
-`check_trajectory(rule, alg, n)`, which [`KineticSamplers.warmup`](@ref) calls before any
+`check_trajectory(rule, adapt, alg, n)`, which [`KineticSamplers.warmup`](@ref) calls before any
 phase runs.
 """
 abstract type TrajectoryRule end
@@ -16,51 +16,73 @@ abstract type TrajectoryRule end
 """
     FixedTrajectory()
 
-The [`TrajectoryRule`](@ref KineticSamplers.TrajectoryRule) that keeps the main phase's
-trajectory length.
+The trajectory rule that runs no autocorrelation window and keeps the trajectory length: in an
+[`IsokineticAdaptation`](@ref), the main phase's; in a [`PooledAdaptation`](@ref), the one
+the adaptation runs with.
 """
 struct FixedTrajectory <: TrajectoryRule end
 
 """
-    AutocorrelationTrajectory(; window_fraction=0.15, final_fraction=0.15, factor=nothing)
+    AutocorrelationTrajectory(; factor=nothing, quantile=nothing, rows=:all, coordinates=nothing)
 
-The [`TrajectoryRule`](@ref KineticSamplers.TrajectoryRule) that sets the trajectory length from
-the draws' integrated autocorrelation time `τ`. Of the `n` iterations after the opening, a
-window of `window_fraction * n` iterations follows the main phase, at the step size and inverse
-mass reached and trajectory length `√d` (the initial value of Robnik, Cohn-Gordon and Seljak
-2025). The trajectory length is then `factor` times `√d` times `τ` in transitions, harmonically
-averaged over coordinates, for MAMS (factor 0.3, and 0.23 with [`LangevinRefresh`](@ref), as in
-Robnik, Cohn-Gordon and Seljak 2025), and `factor` times the step size times `τ` in steps,
-arithmetically averaged, for MCLMC (factor 0.4, as in BlackJAX); `factor = nothing` takes these
-values. A final phase of `final_fraction * n` iterations adapts the step size again at that
-trajectory length and the inverse mass reached.
+The trajectory rule that sets the trajectory length from the integrated autocorrelation times
+`τ` of draws over a window run at a fixed step size `h` and trajectory length `L`.
+
+In an [`IsokineticAdaptation`](@ref) it takes `factor` only. The trajectory length is `factor`
+times `L` times `τ` in transitions, harmonically averaged over coordinates, for MAMS (factor
+0.3, and 0.23 with [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak 2025), and
+`factor` times `h` times `τ` in steps, arithmetically averaged, for MCLMC (factor 0.4, as in
+BlackJAX); `factor = nothing` takes these values.
+
+In a [`PooledAdaptation`](@ref), each window records at every step the log density and, with
+`coordinates = m`, `m` evenly spaced coordinates and the coordinates of the scaled position
+along the directions of the inverse mass whose eigenvalue is not 1, which evenly spaced
+coordinates can miss when they are few among many. With `coordinates = :all`, a window instead
+keeps the batch means of every scaled coordinate and projection over blocks (see
+`batch_times`). By default `coordinates` is `:all` for MCLMC and 1000 for MAMS. From the times
+`τ` of the coordinates and projections together (of the projections alone with
+`rows = :projections`, or with a warning both if no projection varies), each estimated from all
+chains together, the MCLMC trajectory length is `factor h` times the `quantile` quantile of `τ`
+in steps, by default 1 and 1: the time of the slowest row, however few the slow rows are. With
+`quantile = :mean` it is `factor h` times their arithmetic mean, with factor 0.4 by default.
+For MAMS it is `factor L` times the harmonic mean of `τ` in transitions, with the factors above.
 """
-struct AutocorrelationTrajectory{T, F} <: TrajectoryRule
-    window_fraction::T
-    final_fraction::T
+struct AutocorrelationTrajectory{F, Q} <: TrajectoryRule
     factor::F
-    function AutocorrelationTrajectory{T, F}(window_fraction, final_fraction, factor) where {T, F}
-        0 <= window_fraction && 0 <= final_fraction && window_fraction + final_fraction < 1 ||
-            throw(
-            ArgumentError(
-                "window_fraction and final_fraction must be nonnegative with a sum below 1, " *
-                    "got $window_fraction and $final_fraction"
-            )
-        )
+    quantile::Q
+    rows::Symbol
+    coordinates::Union{Int, Symbol, Nothing}
+    function AutocorrelationTrajectory{F, Q}(factor, quantile, rows, coordinates) where {F, Q}
         isnothing(factor) || factor > 0 ||
             throw(ArgumentError("factor must be positive or nothing, got $factor"))
-        return new{T, F}(window_fraction, final_fraction, factor)
+        isnothing(quantile) || quantile === :mean || quantile isa Real && 0 <= quantile <= 1 ||
+            throw(
+            ArgumentError("quantile must be in [0, 1], :mean or nothing, got $(repr(quantile))")
+        )
+        rows in (:all, :projections) ||
+            throw(ArgumentError("rows must be :all or :projections, got $(repr(rows))"))
+        isnothing(coordinates) || coordinates === :all ||
+            coordinates isa Integer && coordinates >= 1 || throw(
+            ArgumentError(
+                "coordinates must be a positive integer, :all or nothing, got $(repr(coordinates))"
+            )
+        )
+        return new{F, Q}(factor, quantile, rows, coordinates)
     end
 end
 
-function AutocorrelationTrajectory(; window_fraction = 0.15, final_fraction = 0.15, factor = nothing)
-    T = float(promote_type(typeof(window_fraction), typeof(final_fraction)))
-    return AutocorrelationTrajectory{T, typeof(factor)}(window_fraction, final_fraction, factor)
+function AutocorrelationTrajectory(;
+        factor = nothing, quantile = nothing, rows = :all, coordinates = nothing
+    )
+    quantile = quantile isa Real ? float(quantile) : quantile
+    return AutocorrelationTrajectory{typeof(factor), typeof(quantile)}(
+        factor, quantile, rows, coordinates
+    )
 end
 
 """
     IsokineticAdaptation(num_warmup; opening=75, trajectory=nothing,
-                         target_accept=0.9,
+                         window_fraction=0.15, final_fraction=0.15, target_accept=0.9,
                          desired_energy_var=5e-4, warmup_steps=2.0,
                          mass=LowRankMassAdaptation(), step_size_rule=DualAveraging(),
                          restart_step_size=false)
@@ -87,12 +109,19 @@ The trajectory length is, during the main phase, `warmup_steps` times the step s
 (as in BlackJAX) and `√d` for MCLMC. The [`TrajectoryRule`](@ref KineticSamplers.TrajectoryRule)
 `trajectory` then sets the trajectory length to sample with: [`FixedTrajectory`](@ref) keeps
 it and [`AutocorrelationTrajectory`](@ref) measures it from the draws. `trajectory = nothing` is
-`FixedTrajectory()` for MAMS and `AutocorrelationTrajectory()` for MCLMC.
+`FixedTrajectory()` for MAMS and `AutocorrelationTrajectory()` for MCLMC. With
+`AutocorrelationTrajectory`, of the `n` iterations after the opening, a window of
+`window_fraction * n` iterations follows the main phase, at the step size and inverse mass
+reached and trajectory length `√d` (the initial value of Robnik, Cohn-Gordon and Seljak 2025),
+and a final phase of `final_fraction * n` iterations then adapts the step size again at the
+trajectory length the window gives and the inverse mass reached.
 """
 struct IsokineticAdaptation{T, R, M, J <: Union{TrajectoryRule, Nothing}}
     num_warmup::Int
     opening::Int
     trajectory::J
+    window_fraction::T
+    final_fraction::T
     target_accept::T
     desired_energy_var::T
     warmup_steps::T
@@ -100,8 +129,8 @@ struct IsokineticAdaptation{T, R, M, J <: Union{TrajectoryRule, Nothing}}
     step_size_rule::R
     restart_step_size::Bool
     function IsokineticAdaptation{T, R, M, J}(
-            num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-            mass, step_size_rule, restart_step_size
+            num_warmup, opening, trajectory, window_fraction, final_fraction, target_accept,
+            desired_energy_var, warmup_steps, mass, step_size_rule, restart_step_size
         ) where {T, R, M, J}
         check_target_accept(target_accept)
         check_step_size_rule(step_size_rule)
@@ -115,29 +144,54 @@ struct IsokineticAdaptation{T, R, M, J <: Union{TrajectoryRule, Nothing}}
             ArgumentError("warmup_steps must be finite and at least 1, got $warmup_steps")
         )
         opening >= 0 || throw(ArgumentError("opening must be nonnegative, got $opening"))
-        isnothing(trajectory) || check_main_phase(num_warmup, opening, trajectory)
-        return new{T, R, M, J}(
-            num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps,
-            mass, step_size_rule, restart_step_size
+        0 <= window_fraction && 0 <= final_fraction && window_fraction + final_fraction < 1 ||
+            throw(
+            ArgumentError(
+                "window_fraction and final_fraction must be nonnegative with a sum below 1, " *
+                    "got $window_fraction and $final_fraction"
+            )
         )
+        trajectory isa AutocorrelationTrajectory && check_single_chain_rule(trajectory)
+        adapt = new{T, R, M, J}(
+            num_warmup, opening, trajectory, window_fraction, final_fraction, target_accept,
+            desired_energy_var, warmup_steps, mass, step_size_rule, restart_step_size
+        )
+        isnothing(trajectory) || check_main_phase(adapt, trajectory)
+        return adapt
     end
 end
 
 function IsokineticAdaptation(
         num_warmup::Integer; opening = 75, trajectory::Union{TrajectoryRule, Nothing} = nothing,
-        target_accept = 0.9, desired_energy_var = 5.0e-4, warmup_steps = 2.0,
+        window_fraction = 0.15, final_fraction = 0.15, target_accept = 0.9, desired_energy_var = 5.0e-4, warmup_steps = 2.0,
         mass = LowRankMassAdaptation(), step_size_rule = DualAveraging(),
         restart_step_size = false
     )
-    T = float(promote_type(typeof(target_accept), typeof(desired_energy_var), typeof(warmup_steps)))
+    T = float(
+        promote_type(
+            typeof(target_accept), typeof(desired_energy_var), typeof(warmup_steps),
+            typeof(window_fraction), typeof(final_fraction)
+        )
+    )
     return IsokineticAdaptation{T, typeof(step_size_rule), typeof(mass), typeof(trajectory)}(
-        num_warmup, opening, trajectory, target_accept, desired_energy_var, warmup_steps, mass,
-        step_size_rule, restart_step_size
+        num_warmup, opening, trajectory, window_fraction, final_fraction, target_accept,
+        desired_energy_var, warmup_steps, mass, step_size_rule, restart_step_size
     )
 end
 
-function check_main_phase(num_warmup, opening, rule)
-    main_length(rule, num_warmup - opening) >= 1 || throw(
+function check_single_chain_rule(rule::AutocorrelationTrajectory)
+    isnothing(rule.quantile) && rule.rows === :all && isnothing(rule.coordinates) || throw(
+        ArgumentError(
+            "quantile, rows and coordinates of AutocorrelationTrajectory set the windows of " *
+                "a PooledAdaptation; an IsokineticAdaptation takes factor only, got $rule"
+        )
+    )
+    return nothing
+end
+
+function check_main_phase(adapt::IsokineticAdaptation, rule)
+    (; num_warmup, opening) = adapt
+    main_length(rule, adapt, num_warmup - opening) >= 1 || throw(
         ArgumentError(
             "num_warmup = $num_warmup leaves no main-phase iterations after the opening " *
                 "($opening iterations) and the other phases of $(nameof(typeof(rule)))"
@@ -160,21 +214,21 @@ default_trajectory(::MCLMC) = AutocorrelationTrajectory()
 # The number of main-phase iterations of `adapt` with `alg`.
 function main_length(adapt::IsokineticAdaptation, alg)
     rule = trajectory_rule(adapt, alg)
-    check_main_phase(adapt.num_warmup, adapt.opening, rule)
-    return main_length(rule, adapt.num_warmup - adapt.opening)
+    check_main_phase(adapt, rule)
+    return main_length(rule, adapt, adapt.num_warmup - adapt.opening)
 end
 
-main_length(::FixedTrajectory, n) = n
-main_length(rule::AutocorrelationTrajectory, n) = n - sum(window_final_lengths(rule, n))
+main_length(::FixedTrajectory, adapt, n) = n
+main_length(::AutocorrelationTrajectory, adapt, n) = n - sum(window_final_lengths(adapt, n))
 
-window_final_lengths(rule::AutocorrelationTrajectory, n) =
-    (round(Int, rule.window_fraction * n), round(Int, rule.final_fraction * n))
+window_final_lengths(adapt::IsokineticAdaptation, n) =
+    (round(Int, adapt.window_fraction * n), round(Int, adapt.final_fraction * n))
 
-check_trajectory(rule::TrajectoryRule, alg, n) = nothing
+check_trajectory(rule::TrajectoryRule, adapt, alg, n) = nothing
 
-function check_trajectory(rule::AutocorrelationTrajectory, alg, n)
+function check_trajectory(rule::AutocorrelationTrajectory, adapt, alg, n)
     check_window_thinning(alg)
-    n_window = first(window_final_lengths(rule, n))
+    n_window = first(window_final_lengths(adapt, n))
     n_window >= 2 || throw(
         ArgumentError("the autocorrelation window needs at least 2 iterations, got $n_window")
     )
@@ -418,7 +472,7 @@ function warmup(
     )
     rule, n = trajectory_rule(adapt, alg), adapt.num_warmup - adapt.opening
     n_main = main_length(adapt, alg)
-    check_trajectory(rule, alg, n)
+    check_trajectory(rule, adapt, alg, n)
     θ, inverse_mass, opening = isokinetic_opening(rng, ℓ, adapt, alg, θ, inverse_mass)
     astate = init(rng, ℓ, adapt, alg, θ; step_size, inverse_mass)
     astate, main = run(rng, ℓ, adapt, alg, astate, n_main)
@@ -430,7 +484,7 @@ after_main(rng, ℓ, adapt, ::FixedTrajectory, alg, astate, n) =
     (astate.state, parameters(adapt, astate), (;))
 
 function after_main(rng, ℓ, adapt, rule::AutocorrelationTrajectory, alg, astate, n)
-    n_window, n_final = window_final_lengths(rule, n)
+    n_window, n_final = window_final_lengths(adapt, n)
     params = parameters(adapt, astate)
     window_params = IsokineticParams(
         params.step_size, sqrt(oftype(params.step_size, length(astate.state.θ))),

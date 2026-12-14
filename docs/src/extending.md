@@ -79,9 +79,10 @@ has the fields `step_size` and `inverse_mass` that the warmup starts from. A met
 must set `target_accept` or `desired_energy_var`. [`block_time`](@ref), [`has_window`](@ref),
 [`sampler_parameters`](@ref) and [`warmup_check`](@ref) have defaults: a record every block,
 no window, the parameters from [`kernel_params`](@ref), and no check at the end of the warmup.
-With a window it also needs [`window_parameters`](@ref), [`window_factor`](@ref) and
-[`window_trajectory_length`](@ref); with the curvature cap (by default for unadjusted algorithms)
-and no `max_mode_phase`, [`default_mode_phase`](@ref). `init` checks these, since the warmup
+With a window it also needs [`window_parameters`](@ref), and with
+[`AutocorrelationTrajectory`](@ref) [`window_factor`](@ref) and
+[`window_trajectory_length`](@ref); with the curvature cap (by default for unadjusted
+algorithms) and no `max_mode_phase`, [`default_mode_phase`](@ref). `init` checks these, since the warmup
 first calls them partway through. [`default_final_length`](@ref) and [`block_range`](@ref) are
 optional.
 
@@ -136,6 +137,44 @@ chains' backend instead of every step.
 init_inverse_mass
 fit_inverse_mass
 recorders
+```
+
+### Trajectory rules
+
+The `trajectory` of a [`PooledAdaptation`](@ref) sets the trajectory length of MAMS and MCLMC:
+[`FixedTrajectory`](@ref), which runs no window, [`AutocorrelationTrajectory`](@ref), the
+default, or any value with a method of [`fit_trajectory_length`](@ref). The rule's recorders
+(see [`recorders`](@ref)) are made at the start of each refit window and of the window stage,
+from the window's parameters and the chains' positions there, and record every step of the
+window (in the window stage, of all its windows); at the window's end the rule fits the
+trajectory length from their results. A rule that sets the MCLMC trajectory length to the
+square root of the summed variances of the coordinates, the initial value of BlackJAX, from
+running sums on the chains' backend:
+
+```julia
+using Statistics: mean
+
+struct SpreadTrajectory end
+
+KineticSamplers.recorders(::SpreadTrajectory, alg, params, Θ) =
+    (; moments = RecordMoments(; center = vec(mean(Θ; dims = 2))))
+
+function KineticSamplers.fit_trajectory_length(::SpreadTrajectory, alg, recorded, params)
+    sums, squares = Array(recorded.moments.sums), Array(recorded.moments.square_sums)
+    N = recorded.window_steps * size(sums, 2)
+    means = vec(sum(sums; dims = 2)) ./ N
+    variances = vec(sum(squares; dims = 2)) ./ N .- means .^ 2
+    return (; trajectory_length = sqrt(sum(variances)), variances)
+end
+
+PooledAdaptation(5000; trajectory = SpreadTrajectory())
+```
+
+The fields other than `trajectory_length` are kept with the window in
+[`warmup_history`](@ref).
+
+```@docs
+fit_trajectory_length
 ```
 
 ### `IsokineticAdaptation`

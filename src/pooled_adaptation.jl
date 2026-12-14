@@ -5,10 +5,8 @@ const DEFAULT_REFITS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
                      0.6, 0.7), mass=nothing, step_size_rule=nothing, target_accept=nothing,
                      desired_energy_var=nothing, burn_in_factor=1, burn_in_accept=nothing, trajectory_steps=10,
                      record_length=nothing, record_steps=nothing, min_refit_blocks=10,
-                     window=nothing, window_coordinates=nothing, window_iterations=1,
-                     refit_window=nothing, trajectory_factor=nothing,
-                     trajectory_rows=:all, trajectory_quantile=nothing,
-                     refit_trajectory_step=1, final=nothing,
+                     trajectory=nothing, window=nothing, window_iterations=1,
+                     refit_window=nothing, refit_trajectory_step=1, final=nothing,
                      curvature_cap=nothing, curvature_positions=200, curvature_iterations=12,
                      curvature_quantile=0.99, max_mode_phase=nothing, max_mode_bias=nothing,
                      warmup_alg=nothing)
@@ -19,7 +17,7 @@ per chain, run by [`KineticSamplers.step_warmup!`](@ref) on the host between com
 `warmup_alg`, by default the kernel's algorithm; it must have the algorithm's type (for
 example [`MCLMC`](@ref) without step halvings). Every length and fraction of the schedule (`num_warmup`, `refits`,
 `window`, `final`, `mass.num_warmup` and so `mass.stiff.from`) counts steps, calls of
-[`KineticSamplers.step!`](@ref) (for MAMS, transitions of `trajectory_steps` integrator steps),
+[`KineticSamplers.step!`](@ref) (for MAMS, transitions),
 whatever the number of gradients each one takes. By default `block` gives about 300 blocks per
 warmup, and consecutive refits must be at least `min_refit_blocks` blocks apart. After each
 block, the adaptation:
@@ -50,7 +48,8 @@ block, the adaptation:
 - after the burn-in and until the last refit, stores the chains' positions and gradients as
   one record once the dynamics have advanced a time of at least `record_length` (by default
   `√d`) since the last record: every `record_length / h` steps for MCLMC, every
-  `⌈record_length / (trajectory_steps h)⌉` transitions for MAMS, and every draw for WALNUTS.
+  `⌈record_length / L⌉` transitions of trajectory length `L` for MAMS, and every draw for
+  WALNUTS.
   Until the first fit, a record is also stored once `record_steps` steps per chain have run
   since the last one, by default the steps from the end of the burn-in at the latest to the
   first refit divided by twice the records `mass.min_draws` needs, so that a small step size
@@ -96,42 +95,38 @@ fit. The schedule settings of `mass` are not used; its schedule is set for `num_
 `mass.stiff.from` refers to. The Hessian-vector products of the stiff directions do not count
 toward `num_warmup`.
 
-The trajectory length is `trajectory_steps` times the step size for MAMS during adaptation. For
-MCLMC it starts at the kernel's. With `refit_window` positive (by default 0, no refit windows), after
-each refit a refit window of `refit_window` steps per chain runs at the current step size and
-trajectory length, and the adaptation continues at the trajectory
-length the window gives, so that it explores at a trajectory length near the one it samples
-with: with `refit_trajectory_step = s` the trajectory length moves a fraction `s` of the way to
-the window's, on a log scale (`L^(1 - s) L_window^s`), which damps the scatter of windows
-shorter than the slowest autocorrelation times. The refit windows do not count toward
-`num_warmup`. For MAMS and MCLMC, `window_iterations` windows of `window` steps per chain each
-(by default 15% of `num_warmup`) then run at the adapted step size `h`, the first at the
-trajectory length the adaptation ended with and each later one at the trajectory length the one
-before gave. After the first, each window's autocorrelation times come from the rows recorded
-over it and all the windows before it. Every window, refit windows included, is a phase
-`:window` for [`KineticSamplers.getstats`](@ref). A window records at every
-step the log density and, with `window_coordinates = m`, `m` evenly spaced coordinates and the
-coordinates of the scaled position along the directions of the inverse mass whose eigenvalue is
-not 1, which evenly spaced coordinates can miss when they are few among many. With
-`window_coordinates = :all`, a window instead keeps the batch means of every scaled coordinate
-and projection over blocks (see `batch_times`). By default `window_coordinates` is `:all` for
-MCLMC and 1000 for MAMS. From the integrated autocorrelation times `τ` of the coordinates and
-projections together (of the projections alone with `trajectory_rows = :projections`, or with a
-warning both if no projection varies), each estimated from all chains together, the MCLMC
-trajectory length is `trajectory_factor h` times the `trajectory_quantile` quantile of `τ` in
-steps, by default 1 and 1: the time of the slowest row, however few the slow rows are. With
-`trajectory_quantile = :mean` it is `trajectory_factor h` times their arithmetic mean, with
-factor 0.4 by default, as in BlackJAX. For MAMS it is `trajectory_factor` times the window's
-trajectory length times the harmonic mean of `τ` in transitions (factor 0.3, and 0.23 with
-[`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak 2025). For MCLMC the warmup
-warns when the time of the row that sets the trajectory length is above a tenth of the window's
-steps or not resolved, or with the mean when the times above a tenth of the window's steps make
-up more than half of the summed times, since the window length then sets the trajectory length
-(see `warn_window_limited`); the
-times of such a window are then lower bounds, and so is the trajectory length. A final phase of
-`final` steps per chain (by default 10% of `num_warmup` for MAMS and none for MCLMC) then adapts
-the step size again at that trajectory length. The windows and the final phase come after the
-`num_warmup` steps.
+During adaptation the MAMS trajectory length is `trajectory_steps` times the step size, or with
+`trajectory_steps = nothing` the kernel's; that of MCLMC is the kernel's. The rule `trajectory`
+then sets the trajectory length the warmup ends with: [`FixedTrajectory`](@ref) runs no
+window and keeps it, [`AutocorrelationTrajectory`](@ref) (the default for MAMS and MCLMC) sets
+it from autocorrelation windows, and any rule with a method of
+[`KineticSamplers.fit_trajectory_length`](@ref) sets it from what its recorders (see
+[`KineticSamplers.recorders`](@ref)) record over a window. WALNUTS has no trajectory length
+and takes `FixedTrajectory()` only, its default. For a rule other than `FixedTrajectory`:
+
+- with `refit_window` positive (by default 0, no refit windows; MCLMC only), after each refit
+  a refit window of `refit_window` steps per chain runs at the current step size and
+  trajectory length, and the adaptation continues at the trajectory length the window gives,
+  so that it explores at a trajectory length near the one it samples with: with
+  `refit_trajectory_step = s` the trajectory length moves a fraction `s` of the way to the
+  window's, on a log scale (`L^(1 - s) L_window^s`), which damps the scatter of windows
+  shorter than the slowest autocorrelation times. The refit windows do not count toward
+  `num_warmup`;
+- `window_iterations` windows of `window` steps per chain each (by default 15% of
+  `num_warmup`; `window = 0` runs none) then run at the adapted step size `h`, the first at the
+  trajectory length the adaptation ended with and each later one at the trajectory length the
+  one before gave. The rule's recorders start at the first and record over all of them, so
+  each later window's trajectory length comes from it and all the windows before it.
+
+Every window, refit windows included, is a phase `:window` for
+[`KineticSamplers.getstats`](@ref). For MCLMC with `AutocorrelationTrajectory` the warmup
+warns when the time of the row that sets the trajectory length is above a tenth of the last
+window's steps or not resolved, or with the mean when the times above a tenth of the window's
+steps make up more than half of the summed times, since the window length then sets the
+trajectory length (see `warn_window_limited`); the times of such a window are then lower
+bounds, and so is the trajectory length. A final phase of `final` steps per chain (by default
+10% of `num_warmup` for MAMS and none for MCLMC) then adapts the step size again at that
+trajectory length. The windows and the final phase come after the `num_warmup` steps.
 
 With `curvature_cap` (on by default for MCLMC; MAMS and WALNUTS, whose draws are unbiased at any
 step size, reject `curvature_cap = true`), the step size is also capped, by a cap computed after
@@ -155,7 +150,7 @@ cap costs one Hessian-vector product per Lanczos step and position, reported as 
 `2 curvature_iterations positions / K` gradients per chain, which do not count toward
 `num_warmup`.
 """
-struct PooledAdaptation{T, H, R, W}
+struct PooledAdaptation{T, H, R, J, W}
     num_warmup::Int
     block::Union{Int, Nothing}
     refits::Vector{T}
@@ -165,17 +160,14 @@ struct PooledAdaptation{T, H, R, W}
     desired_energy_var::Union{T, Nothing}
     burn_in_factor::T
     burn_in_accept::Union{T, Nothing}
-    trajectory_steps::T
+    trajectory_steps::Union{T, Nothing}
     record_length::Union{T, Nothing}
     record_steps::Union{Int, Nothing}
     min_refit_blocks::Int
-    window::Int
-    window_coordinates::Union{Int, Symbol, Nothing}
+    trajectory::J
+    window::Union{Int, Nothing}
     window_iterations::Int
     refit_window::Union{Int, Nothing}
-    trajectory_factor::Union{T, Nothing}
-    trajectory_rows::Symbol
-    trajectory_quantile::Union{T, Symbol, Nothing}
     refit_trajectory_step::T
     final::Union{Int, Nothing}
     curvature_cap::Union{Bool, Nothing}
@@ -191,10 +183,8 @@ function PooledAdaptation(
         num_warmup::Integer; block = nothing, refits = DEFAULT_REFITS, mass = nothing,
         step_size_rule = nothing, target_accept = nothing, desired_energy_var = nothing,
         burn_in_factor = 1, burn_in_accept = nothing, trajectory_steps = 10, record_length = nothing,
-        record_steps = nothing, min_refit_blocks = 10, window = nothing, window_coordinates = nothing,
-        window_iterations = 1, refit_window = nothing, trajectory_factor = nothing,
-        trajectory_rows = :all, trajectory_quantile = nothing, refit_trajectory_step = 1,
-        final = nothing,
+        record_steps = nothing, min_refit_blocks = 10, trajectory = nothing, window = nothing,
+        window_iterations = 1, refit_window = nothing, refit_trajectory_step = 1, final = nothing,
         curvature_cap = nothing, curvature_positions = 200, curvature_iterations = 12,
         curvature_quantile = 0.99, max_mode_phase = nothing, max_mode_bias = nothing,
         warmup_alg = nothing
@@ -216,8 +206,9 @@ function PooledAdaptation(
     isnothing(desired_energy_var) || desired_energy_var > 0 || throw(
         ArgumentError("desired_energy_var must be positive or nothing, got $desired_energy_var")
     )
-    trajectory_steps > 0 ||
-        throw(ArgumentError("trajectory_steps must be positive, got $trajectory_steps"))
+    isnothing(trajectory_steps) || trajectory_steps > 0 || throw(
+        ArgumentError("trajectory_steps must be positive or nothing, got $trajectory_steps")
+    )
     isnothing(record_length) || record_length > 0 ||
         throw(ArgumentError("record_length must be positive or nothing, got $record_length"))
     isnothing(record_steps) || record_steps >= 0 ||
@@ -227,29 +218,23 @@ function PooledAdaptation(
     min_refit_blocks isa Integer && min_refit_blocks >= 0 || throw(
         ArgumentError("min_refit_blocks must be a nonnegative integer, got $min_refit_blocks")
     )
-    window = something(window, round(Int, 0.15 * num_warmup))
-    window >= 0 || throw(ArgumentError("window must be nonnegative, got $window"))
-    isnothing(window_coordinates) || window_coordinates === :all ||
-        window_coordinates isa Integer && window_coordinates >= 1 || throw(
+    isnothing(trajectory) || trajectory isa FixedTrajectory ||
+        hasmethod(fit_trajectory_length, Tuple{typeof(trajectory), Any, Any, Any}) || throw(
         ArgumentError(
-            "window_coordinates must be a positive integer, :all or nothing, got " *
-                repr(window_coordinates)
+            "trajectory must be FixedTrajectory() or a rule with a method of " *
+                "KineticSamplers.fit_trajectory_length, got $trajectory"
         )
     )
-    trajectory_rows in (:all, :projections) || throw(
-        ArgumentError("trajectory_rows must be :all or :projections, got $(repr(trajectory_rows))")
+    trajectory isa FixedTrajectory && !isnothing(window) && throw(
+        ArgumentError("FixedTrajectory runs no window, so window must be nothing, got $window")
     )
-    isnothing(trajectory_quantile) || trajectory_quantile === :mean ||
-        trajectory_quantile isa Real && 0 <= trajectory_quantile <= 1 || throw(
-        ArgumentError(
-            "trajectory_quantile must be in [0, 1], :mean or nothing, got $(repr(trajectory_quantile))"
-        )
+    trajectory isa FixedTrajectory && something(refit_window, 0) > 0 && throw(
+        ArgumentError("FixedTrajectory runs no refit window, so refit_window must be 0 or nothing, got $refit_window")
     )
+    isnothing(window) || window >= 0 ||
+        throw(ArgumentError("window must be nonnegative or nothing, got $window"))
     0 < refit_trajectory_step <= 1 || throw(
         ArgumentError("refit_trajectory_step must be in (0, 1], got $refit_trajectory_step")
-    )
-    isnothing(trajectory_factor) || trajectory_factor > 0 || throw(
-        ArgumentError("trajectory_factor must be positive or nothing, got $trajectory_factor")
     )
     burn_in_factor >= 1 ||
         throw(ArgumentError("burn_in_factor must be at least 1, got $burn_in_factor"))
@@ -280,17 +265,18 @@ function PooledAdaptation(
     )
     T = float(
         promote_type(
-            eltype(refits), typeof(trajectory_steps), typeof(burn_in_factor),
+            eltype(refits), typeof(something(trajectory_steps, 1)), typeof(burn_in_factor),
             typeof(refit_trajectory_step)
         )
     )
-    return PooledAdaptation{T, typeof(mass), typeof(step_size_rule), typeof(warmup_alg)}(
+    return PooledAdaptation{
+        T, typeof(mass), typeof(step_size_rule), typeof(trajectory), typeof(warmup_alg),
+    }(
         num_warmup, block, collect(T, refits), mass, step_size_rule, target_accept,
         desired_energy_var, burn_in_factor,
-        burn_in_accept, trajectory_steps, record_length, record_steps, min_refit_blocks, window,
-        window_coordinates, window_iterations, refit_window, trajectory_factor, trajectory_rows,
-        trajectory_quantile isa Real ? T(trajectory_quantile) : trajectory_quantile,
-        refit_trajectory_step, final, curvature_cap,
+        burn_in_accept, trajectory_steps, record_length, record_steps, min_refit_blocks,
+        trajectory, window, window_iterations, refit_window, refit_trajectory_step, final,
+        curvature_cap,
         curvature_positions, curvature_iterations, curvature_quantile, max_mode_phase,
         max_mode_bias, warmup_alg
     )
@@ -357,11 +343,15 @@ end
 # The window and the curvature cap start partway through the warmup, so check their methods
 # up front.
 function check_sampler_methods(adapt::PooledAdaptation, alg)
-    A, S = typeof(adapt), typeof(alg)
+    S = typeof(alg)
     if has_window(adapt, alg)
         require_method("the window", alg, window_parameters, S, Any, Any, Any)
-        require_method("the window", alg, window_factor, A, S)
-        require_method("the window", alg, window_trajectory_length, A, S, Any, Any, Any, Any)
+        rule = trajectory_rule(adapt, alg)
+        if rule isa AutocorrelationTrajectory
+            R = typeof(rule)
+            require_method("the window", alg, window_factor, R, S)
+            require_method("the window", alg, window_trajectory_length, R, S, Any, Any, Any, Any)
+        end
     end
     if curvature_capped(adapt, alg) && isnothing(adapt.max_mode_phase)
         if isnothing(adapt.max_mode_bias)
@@ -694,15 +684,24 @@ the inverse mass adds a method.
 function fit_inverse_mass end
 
 """
+    KineticSamplers.recorders(rule, alg, params, Θ)
     KineticSamplers.recorders(rule, alg)
 
-The recorders (see [`KineticSamplers.run!`](@ref)) of the rule `rule` of a
-[`PooledAdaptation`](@ref) whose warmup runs `alg`, as a named tuple; by default none. They
-record every step of the adaptation blocks after the burn-in and start afresh after each fit.
-A recorder with [`KineticSamplers.Device`](@ref)`()` storage accumulates on the chains'
-backend and its buffer is passed as it is, so it must not have a steps dimension; one with
-[`KineticSamplers.Host`](@ref)`()` storage has its blocks appended on the host.
+The recorders (see [`KineticSamplers.run!`](@ref)) of the mass or trajectory rule `rule` of a
+[`PooledAdaptation`](@ref) whose warmup runs `alg`, as a named tuple, made whenever they start
+afresh, for blocks run with the parameters `params` (on the host) from chains at the columns of
+the host matrix `Θ`. By default the two-argument method, which by default gives none. A mass
+rule's recorders record every step of the adaptation blocks after the burn-in and start
+afresh at the end of the burn-in and after each fit (see
+[`KineticSamplers.fit_inverse_mass`](@ref)); a trajectory rule's record every step of a window
+and start afresh at each refit window and at the first window of the window stage (see
+[`KineticSamplers.fit_trajectory_length`](@ref)). Every call for a rule must give recorders of
+the same types and array sizes, so that the warmup's programs, compiled from the first, run
+them all. A recorder with [`KineticSamplers.Device`](@ref)`()` storage accumulates on the
+chains' backend and its buffer is passed as it is, so it must not have a steps dimension; one
+with [`KineticSamplers.Host`](@ref)`()` storage has its blocks appended on the host.
 """
+recorders(rule, alg, params, Θ) = recorders(rule, alg)
 recorders(rule, alg) = (;)
 
 fitted_mass(fit) = fit
@@ -925,18 +924,18 @@ followed after it, and the number of stuck chains restarted after it.
 It also holds the adaptation, whether the warmup ends with
 [`KineticSamplers.warmup_check`](@ref), the kernel of the next block (the kernel's algorithm
 and its parameters on the target's backend; `nothing` before `init_adaptation`), the log
-densities and info of the steps of the last block, the recorder of the window rows with its
-buffer (`nothing` until a window block or a compile needs it), host buffers for the chains' positions at the start and end of a
-block and for their gradients, the energy errors of the blocks of the last phase, the stage of
-the schedule (`:adaptation`, `:window` or `:final`), the phase of the last block, the blocks
-taken and the steps per chain of the phase (see [`KineticSamplers.getstats`](@ref)), the window
-rows (`nothing` until the first block of a window computes them from the chains' positions),
-the window in progress, the windows completed, the steps per chain of the final stage,
+densities and info of the steps of the last block, host buffers for the chains' positions at
+the start and end of a block and for their gradients, the energy errors of the blocks of the
+last phase, the stage of the schedule (`:adaptation`, `:window` or `:final`), the phase of the
+last block, the blocks taken and the steps per chain of the phase (see
+[`KineticSamplers.getstats`](@ref)), the trajectory rule's `RuleRecord` (`nothing` until the
+first block of a window makes it from the chains' positions), the window in progress, the windows completed, the steps per chain of the final stage,
 whether the warmup is done, the user's recorders (see [`KineticSamplers.recorded`](@ref)),
 their recordings per phase run (the buffers of the last block and the host copies of the
 phase's blocks), host arrays of the shapes of the chains' state and of a step's info, with
-the steps dimensions, that their host results are built from, and the same for the mass rule's
-recorders (see [`KineticSamplers.recorders`](@ref)) since the last fit. It holds no chains.
+the steps dimensions, that their host results are built from, and the `RuleRecord` of the mass
+rule's recorders (see [`KineticSamplers.recorders`](@ref)) since the last fit. It holds no
+chains.
 """
 mutable struct PooledState{G, A, F, M, T, P, H}
     alg::G
@@ -973,7 +972,6 @@ mutable struct PooledState{G, A, F, M, T, P, H}
     check::Bool
     kernel::Any
     trace::Any
-    window_trace::Any
     from::H
     ends::H
     grads::H
@@ -982,7 +980,7 @@ mutable struct PooledState{G, A, F, M, T, P, H}
     phase::Symbol
     block::Int
     phase_steps::Int
-    rows::Any
+    window_record::Any
     window::Any
     windows::Vector{Any}
     final_steps::Int
@@ -1027,9 +1025,7 @@ function init(
     something(adapt.refit_window, 0) > 0 && !(alg isa MCLMC) && throw(
         ArgumentError("refit_window sets the trajectory length of MCLMC during adaptation, got $alg")
     )
-    !isnothing(adapt.trajectory_quantile) && !(alg isa MCLMC) && throw(
-        ArgumentError("trajectory_quantile sets the trajectory length of MCLMC, got $alg")
-    )
+    check_trajectory_rule(trajectory_rule(adapt, alg), alg)
     h = float(isnothing(step_size) ? default_step_size(alg, d) : step_size)
     θ = Θ[:, begin]
     fit = init_inverse_mass(adapt.mass, something(inverse_mass, ones(eltype(θ), d)), θ)
@@ -1037,7 +1033,7 @@ function init(
     return PooledState(
         alg, block_adapter(rule, h), fit,
         PooledMassStore(Θ, store_eltype(records, eltype(Θ))), zeros(Int, K),
-        T(something(trajectory_length, sqrt(T(d)))), true, 0, 0,
+        T(something(trajectory_length, sqrt(T(d)))), !isnothing(adapt.trajectory_steps), 0, 0,
         T(something(adapt.record_length, sqrt(T(d)))), zero(T),
         first_record_steps(adapt, K), 0, firstindex(adapt.refits), nothing, true, T[], nothing,
         Tuple{Int, T}[], Any[],
@@ -1046,9 +1042,9 @@ function init(
             mean_energy_error = T[], logp = T[], steps = Int[], gradients = Int[],
             burn_in = Bool[], record = Bool[], refit = Bool[], restarted = Int[],
         ),
-        adapt, true, nothing, nothing, nothing, similar(Θ), similar(Θ), similar(Θ), Any[],
+        adapt, true, nothing, nothing, similar(Θ), similar(Θ), similar(Θ), Any[],
         :adaptation, :adaptation, 0, 0, nothing, nothing, Any[], 0, false, (;), (;), nothing,
-        (; record = (;), host = (; dims = (;)), buffers = (;), blocks = (;))
+        RuleRecord((;), (; dims = (;)), (;), (;), 0)
     )
 end
 
@@ -1084,6 +1080,37 @@ and none for an algorithm without a window.
 """
 refit_window_length(adapt::PooledAdaptation, alg) =
     alg isa MCLMC && has_window(adapt, alg) ? something(adapt.refit_window, 0) : 0
+
+"""
+    trajectory_rule(adapt::PooledAdaptation, alg)
+
+The trajectory rule of `adapt` for `alg`: `adapt.trajectory`, or by default
+[`AutocorrelationTrajectory`](@ref)`()` for MAMS and MCLMC and [`FixedTrajectory`](@ref)`()`
+for an algorithm without a trajectory length.
+"""
+trajectory_rule(adapt::PooledAdaptation, alg) =
+    something(adapt.trajectory, default_pooled_trajectory(alg))
+default_pooled_trajectory(alg) = FixedTrajectory()
+default_pooled_trajectory(::AbstractIsokinetic) = AutocorrelationTrajectory()
+
+check_trajectory_rule(rule::FixedTrajectory, alg) = nothing
+function check_trajectory_rule(rule, alg)
+    alg isa AbstractIsokinetic ||
+        throw(ArgumentError("the trajectory rule $rule sets the trajectory length of MAMS and MCLMC, got $alg"))
+    return nothing
+end
+function check_trajectory_rule(rule::AutocorrelationTrajectory, alg)
+    alg isa AbstractIsokinetic || throw(
+        ArgumentError("AutocorrelationTrajectory sets the trajectory length of MAMS and MCLMC, got $alg")
+    )
+    isnothing(rule.quantile) || alg isa MCLMC || throw(
+        ArgumentError("the quantile of AutocorrelationTrajectory sets the trajectory length of MCLMC, got $alg")
+    )
+    return nothing
+end
+
+# The steps per chain of each window of the window stage.
+window_length(adapt::PooledAdaptation) = something(adapt.window, round(Int, 0.15 * adapt.num_warmup))
 
 """
     current_parameters(adapt::PooledAdaptation, pstate::PooledState,
@@ -1240,7 +1267,7 @@ function observe_block!(
     logp = mean_of(Array(trace.logp))
     pstate.steps += n
     pstate.gradients += round(Int, sum(Array(trace.num_grads)) / K)
-    pstate.since_record += block_time(adapt, alg, h, n)
+    pstate.since_record += block_time(adapt, alg, h, pstate.trajectory_length, n)
     pstate.steps_since_record += n
     spaced = pstate.since_record >= pstate.record_length || (
         isnothing(pstate.last_fit) && pstate.record_steps > 0 &&
@@ -1418,15 +1445,17 @@ function warn_restarts(history)
 end
 
 """
-    block_time(adapt::PooledAdaptation, alg, h, n)
+    block_time(adapt::PooledAdaptation, alg, h, L, n)
 
-The time the dynamics advance in `n` steps of `alg` at step size `h`, which spaces the records
-of `adapt`; by default `Inf`, as for [`WALNUTS`](@ref), whose steps advance by varying times,
-so that every block completes a record's spacing.
+The time the dynamics advance in `n` steps of `alg` at step size `h` and, for an algorithm with
+one, trajectory length `L` when it is not tied to the step size, which spaces the records of
+`adapt`; by default `Inf`, as for [`WALNUTS`](@ref), whose steps advance by varying times, so
+that every block completes a record's spacing.
 """
-block_time(adapt, ::MCLMC, h, n) = n * h
-block_time(adapt, ::MAMS, h, n) = n * adapt.trajectory_steps * h
-block_time(adapt, alg, h, n) = oftype(h, Inf)
+block_time(adapt, ::MCLMC, h, L, n) = n * h
+block_time(adapt, ::MAMS, h, L, n) =
+    isnothing(adapt.trajectory_steps) ? n * L : n * adapt.trajectory_steps * h
+block_time(adapt, alg, h, L, n) = oftype(h, Inf)
 
 # The columns of the inverse mass whose eigenvalue is not 1, whose projections (see
 # `window_projections`) the window keeps.
@@ -1492,9 +1521,9 @@ const WINDOW_RESOLVED = 0.1
 const WINDOW_LIMITED_SHARE = 0.5
 
 """
-    warn_window_limited(adapt, alg, times, steps)
+    warn_window_limited(rule, alg, times, steps)
 
-For MCLMC, warns if the window of `steps` steps per chain is too short for the autocorrelation
+For an [`AutocorrelationTrajectory`](@ref) `rule` and MCLMC, warns if the window of `steps` steps per chain is too short for the autocorrelation
 times of the `window_times` `times` that set the trajectory length (see `trajectory_times`).
 With a quantile (see `mclmc_quantile`), it warns if the time of the row that sets the
 trajectory length (see `quantile_row`) exceeds `WINDOW_RESOLVED` times `steps` or is not resolved by
@@ -1503,11 +1532,11 @@ its batch means (see `batch_times`). With the mean, it warns if the times above
 that short underestimates those times, so the trajectory length they give is a lower bound
 that grows with the window length.
 """
-warn_window_limited(adapt, alg, times, steps) = nothing
-function warn_window_limited(adapt, ::MCLMC, times, steps)
-    rows = trajectory_times(adapt, times; warn = false)
+warn_window_limited(rule, alg, times, steps) = nothing
+function warn_window_limited(rule::AutocorrelationTrajectory, ::MCLMC, times, steps)
+    rows = trajectory_times(rule, times; warn = false)
     limit = WINDOW_RESOLVED * steps
-    p = mclmc_quantile(adapt)
+    p = mclmc_quantile(rule)
     isnothing(p) || return warn_quantile_limited(rows, p, limit, steps)
     τ = rows.τ
     share = sum(t -> ifelse(t > limit, t, zero(t)), τ) / sum(τ)
@@ -1546,63 +1575,63 @@ The parameters of the runs of a window: step size `h`, trajectory length `L` and
 window_parameters(::AbstractIsokinetic, h, L, inverse_mass) = IsokineticParams(h, L, inverse_mass)
 
 """
-    window_factor(adapt::PooledAdaptation, alg)
+    window_factor(rule::AutocorrelationTrajectory, alg)
 
 The factor that [`window_trajectory_length`](@ref) applies to the autocorrelation times of a
-window: `adapt.trajectory_factor`, or a default for `alg`: for MCLMC 1 with a quantile and 0.4
-with the mean, as in BlackJAX.
+window: `rule.factor`, or a default for `alg`: for MCLMC 1 with a quantile and 0.4 with the
+mean, as in BlackJAX.
 """
-window_factor(adapt::PooledAdaptation, ::MCLMC) =
-    something(adapt.trajectory_factor, isnothing(mclmc_quantile(adapt)) ? 0.4 : 1.0)
-window_factor(adapt::PooledAdaptation, alg::MAMS) =
-    something(adapt.trajectory_factor, mams_trajectory_factor(alg))
+window_factor(rule::AutocorrelationTrajectory, ::MCLMC) =
+    something(rule.factor, isnothing(mclmc_quantile(rule)) ? 0.4 : 1.0)
+window_factor(rule::AutocorrelationTrajectory, alg::MAMS) =
+    something(rule.factor, mams_trajectory_factor(alg))
 
 """
-    window_coordinates(adapt::PooledAdaptation, alg)
+    window_coordinates(rule::AutocorrelationTrajectory, alg)
 
-The coordinates a window of `alg` records: `adapt.window_coordinates`, or by default `:all` for
-MCLMC, whose trajectory length follows the slowest row, and 1000 for MAMS, whose harmonic mean
-the fast rows dominate.
+The coordinates a window of `alg` records: `rule.coordinates`, or by default `:all` for MCLMC,
+whose trajectory length follows the slowest row, and 1000 for MAMS, whose harmonic mean the
+fast rows dominate.
 """
-window_coordinates(adapt::PooledAdaptation, alg) =
-    something(adapt.window_coordinates, alg isa MCLMC ? :all : 1000)
+window_coordinates(rule::AutocorrelationTrajectory, alg) =
+    something(rule.coordinates, alg isa MCLMC ? :all : 1000)
 
 # The quantile of the times that sets the MCLMC trajectory length, or `nothing` for their mean:
-# `adapt.trajectory_quantile`, by default 1, the slowest row.
-function mclmc_quantile(adapt::PooledAdaptation)
-    p = something(adapt.trajectory_quantile, 1)
+# `rule.quantile`, by default 1, the slowest row.
+function mclmc_quantile(rule::AutocorrelationTrajectory)
+    p = something(rule.quantile, 1)
     return p === :mean ? nothing : p
 end
 
 """
-    window_trajectory_length(adapt::PooledAdaptation, alg, times, h, L)
+    window_trajectory_length(rule::AutocorrelationTrajectory, alg, times, h, L)
 
 The trajectory length from the `window_times` `times` of a window at step size `h` and
 trajectory length `L`, from the times `τ` of the rows `trajectory_times` selects: for MCLMC,
-`trajectory_factor h` times their arithmetic mean in steps (as in BlackJAX), or their
-`adapt.trajectory_quantile` quantile if it is set; for MAMS, `trajectory_factor L` times their
-harmonic mean in transitions (as in Robnik, Cohn-Gordon and Seljak 2025).
+`factor h` times their arithmetic mean in steps (as in BlackJAX), or their `rule.quantile`
+quantile if it is set; for MAMS, `factor L` times their harmonic mean in transitions (as in
+Robnik, Cohn-Gordon and Seljak 2025), with the factor of [`window_factor`](@ref).
 """
-function window_trajectory_length(adapt::PooledAdaptation, alg, times, h, L)
+function window_trajectory_length(rule::AutocorrelationTrajectory, alg, times, h, L)
     return window_trajectory_length(
-        adapt, alg, trajectory_times(adapt, times), h, L, window_factor(adapt, alg)
+        rule, alg, trajectory_times(rule, times), h, L, window_factor(rule, alg)
     )
 end
 
 """
-    trajectory_times(adapt::PooledAdaptation, times; warn = true)
+    trajectory_times(rule::AutocorrelationTrajectory, times; warn = true)
 
 The rows of the `window_times` `times` with finite autocorrelation times that set the
 trajectory length, as `(; τ, resolved)`: their times and whether they are resolved, from
 `times.resolved` if `times` has it (see `streamed_window_times`), and otherwise all resolved.
 The rows are the recorded coordinates and projections together, or with
-`adapt.trajectory_rows = :projections` the projections alone (the directions of the inverse
+`rule.rows = :projections` the projections alone (the directions of the inverse
 mass whose eigenvalue is not 1, among which are the slowest directions the fits found). If no
 projection has a finite time, as when the fits kept no direction, the recorded coordinates and
 projections together are used instead, with a warning if `warn`.
 """
-function trajectory_times(adapt::PooledAdaptation, times; warn = true)
-    if adapt.trajectory_rows === :projections
+function trajectory_times(rule::AutocorrelationTrajectory, times; warn = true)
+    if rule.rows === :projections
         rows = finite_rows(times, (:projections,))
         isempty(rows.τ) || return rows
         warn && @warn "no projection varies over the window (the inverse mass has no direction " *
@@ -1627,15 +1656,15 @@ end
 quantile_row(τ, p) = sortperm(τ)[ceil(Int, (length(τ) - 1) * p + 1)]
 
 """
-    window_trajectory_length(adapt::PooledAdaptation, alg, rows, h, L, factor)
+    window_trajectory_length(rule::AutocorrelationTrajectory, alg, rows, h, L, factor)
 
 The trajectory length from the `trajectory_times` `rows` of a window at step size `h` and
 trajectory length `L`, scaled by `factor` (see [`window_factor`](@ref)).
 """
-window_trajectory_length(adapt, ::MCLMC, rows::NamedTuple, h, L, factor) = factor * h * (
-    isnothing(mclmc_quantile(adapt)) ? mean_of(rows.τ) : quantile_of(rows.τ, mclmc_quantile(adapt))
+window_trajectory_length(rule, ::MCLMC, rows::NamedTuple, h, L, factor) = factor * h * (
+    isnothing(mclmc_quantile(rule)) ? mean_of(rows.τ) : quantile_of(rows.τ, mclmc_quantile(rule))
 )
-window_trajectory_length(adapt, ::MAMS, rows::NamedTuple, h, L, factor) =
+window_trajectory_length(rule, ::MAMS, rows::NamedTuple, h, L, factor) =
     factor * L * length(rows.τ) / sum(inv, rows.τ)
 
 """
@@ -1657,10 +1686,12 @@ default_final_length(adapt, alg) = 0
 """
     has_window(adapt::PooledAdaptation, alg)
 
-Whether the warmup of `alg` sets the trajectory length from an autocorrelation window.
+Whether the warmup of `alg` runs windows that set the trajectory length: by default not, and for
+MAMS and MCLMC when the trajectory rule is not [`FixedTrajectory`](@ref) and `window` is not 0.
 """
 has_window(adapt::PooledAdaptation, alg) = false
-has_window(adapt::PooledAdaptation, ::AbstractIsokinetic) = adapt.window > 0
+has_window(adapt::PooledAdaptation, alg::AbstractIsokinetic) =
+    !(trajectory_rule(adapt, alg) isa FixedTrajectory) && window_length(adapt) > 0
 
 # A host matrix of the size and element type of the device or host matrix `x`.
 host_matrix(x) = Array{eltype(x)}(undef, size(x))
@@ -1716,97 +1747,73 @@ struct SavedDeviceRNG
 end
 
 """
-    window_rows(adapt::PooledAdaptation, alg, target, inverse_mass, chains, n)
+    KineticSamplers.fit_trajectory_length(rule, alg, recorded, params)
 
-The rows a window observes in blocks of `n` steps of `chains` with the inverse mass
-`inverse_mass`, from which `window_times` gives their autocorrelation times. With
-`window_coordinates(adapt, alg) = m`, a `TracedRows` of the full traces of `m` evenly spaced
-coordinates and of the projections (see `WindowCoordinates`); with `:all`, the `BatchMeans`
-of every scaled coordinate and projection (see `monitored_coordinates`), recorded about their
-mean over the chains at the start (see `MonitoredMoments`). Both keep the full trace of
-the log density.
+The trajectory length the trajectory rule `rule` of a [`PooledAdaptation`](@ref) fits from a
+window of `alg` run with the parameters `params` (on the host; `params.step_size`,
+`params.trajectory_length` and `params.inverse_mass`), as a named tuple with the field
+`trajectory_length`, a finite positive number, and any others the rule reports, which
+[`KineticSamplers.warmup_history`](@ref) keeps with the window; they may not be named `steps` or
+`estimate`. `recorded` is a named tuple holding:
+
+- `window_steps`: the steps per chain recorded;
+- `spacing`: the steps of `alg` between consecutive recorded steps, 1 in the warmup;
+- the results of the rule's own recorders (see [`KineticSamplers.recorders`](@ref)), under
+  their names, made when the window started, from its blocks (and in the window stage, from
+  those of the windows before it).
+
+A rule defines this method.
 """
-function window_rows(adapt::PooledAdaptation, alg, target, inverse_mass, chains, n)
-    columns = projected_columns(inverse_mass)
-    Θ = Array(chains.θ)
-    d = size(Θ, 1)
-    m = window_coordinates(adapt, alg)
+function fit_trajectory_length end
+
+# The rows of `AutocorrelationTrajectory`'s windows (see `WindowCoordinates`, `BatchedMoments`).
+function recorders(rule::AutocorrelationTrajectory, alg, params, Θ)
+    inverse_mass = params.inverse_mass
+    m = window_coordinates(rule, alg)
     if m === :all
         Y = monitored_coordinates(inverse_mass, Θ)
         center = convert(Vector{eltype(Θ)}, vec(sum(Y; dims = 2)) ./ size(Y, 2))
-        return BatchRows(to_backend(target.backend, center), BatchMeans(n), d, columns, Matrix{eltype(Θ)}[])
+        return (; rows = BatchedMoments(center, inverse_mass))
     end
+    d = size(Θ, 1)
     coordinates = unique(round.(Int, range(1, d; length = min(m, d))))
-    return TracedRows(
-        to_backend(target.backend, coordinates), columns, Array{eltype(Θ), 3}[],
-        Array{eltype(Θ), 3}[], Matrix{eltype(Θ)}[]
-    )
+    return (; rows = WindowCoordinates(coordinates, inverse_mass, Host()))
 end
 
-"""
-    TracedRows(rows, columns, positions, projected, logps)
-
-The rows of a window kept as full traces, one array per block: the coordinates `rows` and
-the projections (see `WindowCoordinates`), of which those along the inverse-mass columns
-`columns` are kept, and the log density.
-"""
-struct TracedRows{R, C, A, M}
-    rows::R
-    columns::C
-    positions::Vector{A}
-    projected::Vector{A}
-    logps::Vector{M}
+function fit_trajectory_length(rule::AutocorrelationTrajectory, alg, recorded, params)
+    times = window_times(recorded.rows, params.inverse_mass)
+    L = window_trajectory_length(rule, alg, times, params.step_size, params.trajectory_length)
+    return (; times..., trajectory_length = L)
 end
 
-"""
-    BatchRows(center, batches, d, columns, logps)
-
-The rows of a window kept as the `BatchMeans` `batches` of the `d` scaled coordinates
-and the projections, recorded about `center` (see `MonitoredMoments`), of which those along
-the inverse-mass columns `columns` are kept, and the full trace of the log density.
-"""
-struct BatchRows{R, C, M}
-    center::R
-    batches::BatchMeans
-    d::Int
-    columns::C
-    logps::Vector{M}
-end
-
-# The window rows `rows` with their recorder's settings moved by `move`.
-rows_on(move, ::Nothing) = nothing
-rows_on(move, rows::TracedRows) =
-    TracedRows(move(rows.rows), rows.columns, rows.positions, rows.projected, rows.logps)
-rows_on(move, rows::BatchRows) =
-    BatchRows(move(rows.center), rows.batches, rows.d, rows.columns, rows.logps)
-
-# The recorder of the window rows `rows` of blocks run with `inverse_mass`.
-window_recorder(rows::TracedRows, inverse_mass) =
-    WindowCoordinates(rows.rows, inverse_mass, Host())
-window_recorder(rows::BatchRows, inverse_mass) =
-    MonitoredMoments(rows.center, inverse_mass, Host())
-
-function observe_window!(rows::TracedRows, trace)
-    push!(rows.positions, Array(trace.coordinates))
-    push!(rows.projected, Array(trace.projections)[rows.columns, :, :])
-    push!(rows.logps, Array(trace.logp))
-    return rows
-end
-
-function observe_window!(rows::BatchRows, trace)
-    add_block!(rows.batches, Array{Float64}(trace.sums), Array{Float64}(trace.square_sums))
-    push!(rows.logps, Array(trace.logp))
-    return rows
-end
-
-window_times(rows::TracedRows) = window_times(
-    cat(rows.positions...; dims = 2), cat(rows.projected...; dims = 2), reduce(vcat, rows.logps)
+window_times(rows::NamedTuple, inverse_mass) = window_times(
+    rows.coordinates, rows.projections[projected_columns(inverse_mass), :, :], rows.logp
 )
-window_times(rows::BatchRows) =
-    streamed_window_times(rows.batches, rows.d, rows.columns, reduce(vcat, rows.logps))
+window_times(rows::WindowBatches, inverse_mass) = streamed_window_times(
+    rows.batches, length(only(mass_axes(inverse_mass))), projected_columns(inverse_mass), rows.logp
+)
 
-# The steps per chain the window rows `rows` have observed.
-window_steps(rows) = sum(l -> size(l, 1), rows.logps; init = 0)
+const RESERVED_WINDOW_KEYS = (:steps, :estimate)
+
+# The fit of `rule` from a window, checked.
+function window_fit(rule, alg, recorded, params)
+    fit = fit_trajectory_length(rule, alg, recorded, params)
+    fit isa NamedTuple && haskey(fit, :trajectory_length) || throw(
+        ArgumentError(
+            "fit_trajectory_length of $rule must return a named tuple with a field " *
+                "trajectory_length, got $fit"
+        )
+    )
+    reserved = filter(in(keys(fit)), RESERVED_WINDOW_KEYS)
+    isempty(reserved) || throw(
+        ArgumentError("fit_trajectory_length of $rule returned the reserved fields $reserved")
+    )
+    L = fit.trajectory_length
+    L isa Real && isfinite(L) && L > 0 || throw(
+        ArgumentError("fit_trajectory_length of $rule returned the trajectory length $L")
+    )
+    return fit
+end
 
 host_energy(trace) = (;
     energy_error = Array(trace.energy_error),

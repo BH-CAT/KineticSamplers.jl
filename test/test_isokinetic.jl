@@ -603,7 +603,7 @@ end
         @test KineticSamplers.mass_adaptation(adapt, MAMS()).num_warmup == 925
         @test KineticSamplers.mass_adaptation(adapt, MCLMC()).num_warmup == 647
         @test KineticSamplers.main_length(adapt, MCLMC()) == 647
-        @test KineticSamplers.window_final_lengths(AutocorrelationTrajectory(), 925) == (139, 139)
+        @test KineticSamplers.window_final_lengths(adapt, 925) == (139, 139)
         fixed = IsokineticAdaptation(1000; trajectory = FixedTrajectory())
         @test KineticSamplers.trajectory_rule(fixed, MCLMC()) === FixedTrajectory()
         @test KineticSamplers.mass_adaptation(fixed, MCLMC()).num_warmup == 925
@@ -614,9 +614,9 @@ end
         @test_throws "num_warmup = 75 leaves no main-phase iterations after the opening" IsokineticAdaptation(
             75; trajectory = FixedTrajectory()
         )
-        wide = AutocorrelationTrajectory(; window_fraction = 0.45, final_fraction = 0.45)
         @test_throws "and the other phases of AutocorrelationTrajectory" IsokineticAdaptation(
-            79; trajectory = wide
+            79; trajectory = AutocorrelationTrajectory(), window_fraction = 0.45,
+            final_fraction = 0.45
         )
         # Without a given rule, the main phase is checked once the sampler sets the rule.
         @test KineticSamplers.main_length(IsokineticAdaptation(80), MCLMC()) == 3
@@ -636,11 +636,14 @@ end
             1000;
             warmup_steps = 0.5
         )
-        @test_throws "window_fraction and final_fraction must be nonnegative" AutocorrelationTrajectory(;
-            window_fraction = 0.6, final_fraction = 0.5
+        @test_throws "window_fraction and final_fraction must be nonnegative" IsokineticAdaptation(
+            1000; window_fraction = 0.6, final_fraction = 0.5
         )
         @test_throws "factor must be positive or nothing" AutocorrelationTrajectory(; factor = 0)
-        @test AutocorrelationTrajectory(; window_fraction = 1 // 10).final_fraction isa Float64
+        @test IsokineticAdaptation(1000; window_fraction = 1 // 10).final_fraction isa Float64
+        @test_throws "an IsokineticAdaptation takes factor only" IsokineticAdaptation(
+            1000; trajectory = AutocorrelationTrajectory(; coordinates = :all)
+        )
         @test_throws "a fixed inverse mass must be finite and positive" IsokineticAdaptation(
             1000;
             mass = [1.0, -1.0]

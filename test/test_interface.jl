@@ -64,6 +64,43 @@ end
 
 struct NoMassFit end
 
+# A trajectory rule setting the trajectory length to the square root of the summed variances of
+# the coordinates, from a Device() moments recorder, checked against a Host() positions
+# recorder; it keeps what each fit saw.
+struct SpreadTrajectory
+    fits::Vector{Any}
+end
+
+SpreadTrajectory() = SpreadTrajectory([])
+
+KineticSamplers.recorders(::SpreadTrajectory, alg, params, Θ) = (;
+    moments = KineticSamplers.RecordMoments(; center = vec(sum(Θ; dims = 2)) ./ size(Θ, 2)),
+    positions = KineticSamplers.RecordPositions(; storage = KineticSamplers.Host()),
+)
+
+function KineticSamplers.fit_trajectory_length(rule::SpreadTrajectory, alg, recorded, params)
+    (; moments, positions, window_steps, spacing) = recorded
+    sums, squares = Array(moments.sums), Array(moments.square_sums)
+    N = window_steps * size(sums, 2)
+    means = vec(sum(sums; dims = 2)) ./ N
+    variances = vec(sum(squares; dims = 2)) ./ N .- means .^ 2
+    X = reshape(positions, size(positions, 1), :)
+    push!(
+        rule.fits, (;
+            window_steps, spacing, steps = size(positions, 2), params.step_size,
+            params.trajectory_length, agree = variances ≈ vec(var(X; dims = 2, corrected = false)),
+        )
+    )
+    return (; trajectory_length = sqrt(sum(variances)), variances)
+end
+
+# A trajectory rule whose fit is `fit`.
+struct ScriptedFit{F}
+    fit::F
+end
+
+KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) = rule.fit
+
 @testset "warmup interface" begin
     d, K = 4, 3
     A = randn(Xoshiro(2), d, d)
@@ -119,7 +156,7 @@ struct NoMassFit end
     windowed = [
         ("MAMS", MAMS(; thin = 2, shared_steps = false), KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, window_iterations = 2)),
         ("MCLMC, refit windows", MCLMC(), KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, window_iterations = 2, refit_window = 100)),
-        ("MCLMC, all coordinates", MCLMC(), KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, window_coordinates = :all)),
+        ("MCLMC, all coordinates", MCLMC(), KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all))),
     ]
     @testset "the windows of a PooledAdaptation: $name" for (name, alg, adapt) in windowed
         phases = Symbol[]
@@ -211,6 +248,105 @@ struct NoMassFit end
         @test all(0.5 .< kernel.params.inverse_mass ./ variances .< 2)
         @test_throws "mass must be a rule with a method of KineticSamplers.fit_inverse_mass" KineticSamplers.PooledAdaptation(
             100; mass = NoMassFit()
+        )
+    end
+
+    @testset "a trajectory rule of the user's" begin
+        rule = SpreadTrajectory()
+        adapt = KineticSamplers.PooledAdaptation(
+            3000; block = 10, window = 200, window_iterations = 2, refit_window = 100,
+            trajectory = rule
+        )
+        rngs = Xoshiro.(1:K)
+        kernel, state, adapter = start(MCLMC(), adapt; rngs)
+        saved = nothing
+        while !KineticSamplers.warmup_done(adapter)
+            kernel = KineticSamplers.step_warmup!(rngs, adapter, state, ℓ)
+            stats = KineticSamplers.getstats(adapter)
+            # Halfway through the first window of the window stage.
+            adapter.stage === :window && isempty(adapter.windows) && stats.steps == 100 &&
+                (saved = (copy.(rngs), deepcopy(state), KineticSamplers.to_host(adapter)))
+        end
+        history = KineticSamplers.warmup_history(adapter)
+        refit_windows, windows = history.refit_windows, history.windows
+        @test !isempty(refit_windows) && length(windows) == 2
+        fits = copy(rule.fits)
+        @test length(fits) == length(refit_windows) + 2
+        @test all(f -> f.agree && f.spacing == 1 && f.steps == f.window_steps, fits)
+        for (w, f) in zip(refit_windows, fits)
+            @test w.estimate ≈ sqrt(sum(w.variances))
+            @test f.window_steps == 100
+            @test keys(w) == (:steps, :variances, :estimate, :trajectory_length)
+        end
+        first_window, second = windows
+        @test keys(second) == (:variances, :steps, :trajectory_length)
+        @test [f.window_steps for f in fits[(end - 1):end]] == [first_window.steps, second.steps]
+        @test second.steps == 2 * first_window.steps
+        @test fits[end].trajectory_length == first_window.trajectory_length
+        @test kernel.params.trajectory_length == second.trajectory_length ≈ sqrt(sum(second.variances))
+
+        # A checkpoint inside the window stage resumes with the rule's recordings.
+        @test !isnothing(saved)
+        saved_rngs, saved_state, saved_adapter = saved
+        resumed = KineticSamplers.to_backend(KineticSamplers.Target(ℓ), saved_adapter)
+        resumed_state = KineticSamplers.to_backend(KineticSamplers.Target(ℓ), saved_state)
+        KineticSamplers.warmup!(copy.(saved_rngs), resumed, resumed_state, ℓ)
+        @test same_state(resumed_state, state)
+        @test same_adapter(resumed, adapter)
+
+        @test_throws "trajectory must be FixedTrajectory() or a rule with a method of KineticSamplers.fit_trajectory_length" KineticSamplers.PooledAdaptation(
+            100; trajectory = NoMassFit()
+        )
+        @test_throws "the trajectory rule" start(
+            WALNUTS(), KineticSamplers.PooledAdaptation(3000; block = 10, trajectory = rule)
+        )
+        @test_throws "AutocorrelationTrajectory sets the trajectory length of MAMS and MCLMC" start(
+            WALNUTS(),
+            KineticSamplers.PooledAdaptation(
+                3000; block = 10, trajectory = KineticSamplers.AutocorrelationTrajectory()
+            )
+        )
+    end
+
+    @testset "a trajectory rule's fit is checked" begin
+        fit(x) = KineticSamplers.window_fit(ScriptedFit(x), MCLMC(), (;), nothing)
+        @test fit((; trajectory_length = 2.0, τ = 3)) == (; trajectory_length = 2.0, τ = 3)
+        @test_throws "must return a named tuple with a field trajectory_length" fit(2.0)
+        @test_throws "returned the reserved fields (:steps,)" fit((; trajectory_length = 2.0, steps = 1))
+        @test_throws "returned the trajectory length -1.0" fit((; trajectory_length = -1.0))
+        @test_throws "returned the trajectory length NaN" fit((; trajectory_length = NaN))
+    end
+
+    @testset "FixedTrajectory keeps the trajectory length: $name" for (name, alg, kw) in (
+            ("MCLMC", MCLMC(), (;)),
+            ("MAMS, the kernel's", MAMS(; thin = 2, shared_steps = false), (; trajectory_steps = nothing)),
+            ("MAMS, tied", MAMS(; thin = 2, shared_steps = false), (;)),
+        )
+        adapt = KineticSamplers.PooledAdaptation(
+            3000; block = 10, trajectory = KineticSamplers.FixedTrajectory(), kw...
+        )
+        phases = Set{Symbol}()
+        _, params, history = pooled_warmup(
+            Xoshiro.(1:K), ℓ, adapt, alg, Θ; each_block = stats -> push!(phases, stats.phase)
+        )
+        @test :window ∉ phases && isempty(history.windows) && isempty(history.refit_windows)
+        L = name == "MAMS, tied" ? adapt.trajectory_steps * params.step_size : sqrt(d)
+        @test params.trajectory_length ≈ L
+        @test_throws "FixedTrajectory runs no window" KineticSamplers.PooledAdaptation(
+            3000; trajectory = KineticSamplers.FixedTrajectory(), window = 200
+        )
+        @test_throws "FixedTrajectory runs no refit window" KineticSamplers.PooledAdaptation(
+            3000; trajectory = KineticSamplers.FixedTrajectory(), refit_window = 100
+        )
+    end
+
+    @testset "MAMS records are spaced by the kernel's trajectory length when untied" begin
+        untied = KineticSamplers.PooledAdaptation(100; trajectory_steps = nothing)
+        @test KineticSamplers.block_time(untied, MAMS(), 0.1, 2.0, 10) == 20.0
+        @test KineticSamplers.block_time(KineticSamplers.PooledAdaptation(100), MAMS(), 0.1, 2.0, 10) ==
+            10 * 10 * 0.1
+        @test_throws "trajectory_steps must be positive or nothing" KineticSamplers.PooledAdaptation(
+            100; trajectory_steps = 0
         )
     end
 
