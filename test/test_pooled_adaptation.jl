@@ -48,20 +48,17 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         # The store holds one slot per record it can hold, and its records fill distinct slots.
         @test size(store.positions) == (2, KineticSamplers.store_capacity(ha, K) * K)
         @test allunique(store.slots)
-        # The slots of dropped records are zero, and a fit pads its columns with a selected one.
+        # The slots of dropped records are zero.
         free = setdiff(1:KineticSamplers.store_capacity(ha, K), store.slots)
         @test !isempty(free)
         for slot in free
             columns = KineticSamplers.record_columns(slot, K)
             @test iszero(store.positions[:, columns]) && iszero(store.grads[:, columns])
         end
-        columns, n_selected = KineticSamplers.fit_columns(store, ha)
-        @test length(columns) == KineticSamplers.estimate_columns(ha) > n_selected
-        @test issubset(columns[(n_selected + 1):end], columns[1:n_selected])
-        selected =
-            KineticSamplers.fit_selection(length(store.records), KineticSamplers.fit_records(ha, K))
-        chains_fit = reduce(hcat, (KineticSamplers.held_positions(store, i) for i in selected))[2, :]
-        @test all(k -> count(==(k), chains_fit) == length(selected), 1:K)
+        held = KineticSamplers.held_records(store)
+        @test size(held.draws) == (2, length(store.records), K)
+        @test held.draws == -held.grads
+        @test all(k -> held.draws[:, :, k] == [store.records'; fill(k, 1, length(store.records))], 1:K)
         @test_throws "a record of 3 chains for a store of $K" KineticSamplers.observe!(
             store, ha, zeros(2, 3), zeros(2, 3)
         )
@@ -89,7 +86,9 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             end
             previous = KineticSamplers.initial_low_rank(mass, ones(d32), θ)
             stiff = KineticSamplers.initial_stiff_summary(mass.stiff, previous)
-            first(KineticSamplers.fit_pooled(store, mass, previous, 500, stiff)), store
+            held = KineticSamplers.held_records(store)
+            fit = KineticSamplers.fit_draws(mass, held.draws, held.grads, previous, 500, stiff)
+            first(fit), store
         end
         (wide_fit, wide_store), (narrow_fit, narrow_store) = fits
         @test eltype(narrow_store.positions) === Float32
@@ -104,6 +103,35 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         @test_throws "store_eltype = Float32 sets the element type of the records of a PooledAdaptation" KineticSamplers.fresh_mass(
             narrow, θ, ones(d32)
         )
+    end
+
+    @testset "HistoryMassAdaptation fits draws and gradients of evenly spaced steps" begin
+        d6, steps6, chains6 = 6, 30, 2
+        mass = scheduled_history(1000; max_rank = 4, max_wide = 2, min_draws = 12, max_fit_draws = 24)
+        rotation = Matrix(qr(randn(Xoshiro(7), d6, d6)).Q)
+        λ = [0.01, 0.1, 1, 1, 10, 100]
+        X = rotation * (sqrt.(λ) .* randn(Xoshiro(8), d6, steps6 * chains6))
+        draws = reshape(X, d6, steps6, chains6)
+        grads = reshape(-(rotation * Diagonal(1 ./ λ) * rotation') * X, d6, steps6, chains6)
+        previous = KineticSamplers.init_inverse_mass(mass, ones(d6), zeros(d6))
+        fit(draws, grads) =
+            KineticSamplers.fit_inverse_mass(mass, nothing, (; draws, grads, steps = 500), previous)
+        spaced = KineticSamplers.fit_selection(steps6, mass.max_fit_draws ÷ chains6)
+        full = fit(draws, grads)
+        @test count(!isone, full.inverse_mass.vals) > 0
+        @test KineticSamplers.leaves(full) ==
+            KineticSamplers.leaves(fit(draws[:, spaced, :], grads[:, spaced, :]))
+        @test isnothing(fit(draws[:, 1:5, :], grads[:, 1:5, :]))
+        # Wrappers give the fit of the plain arrays; other axes than 1-based throw.
+        for wrap in (x -> view(x, :, :, :), x -> PermutedDimsArray(permutedims(x, (1, 3, 2)), (1, 3, 2)))
+            @test KineticSamplers.leaves(fit(wrap(draws), wrap(grads))) == KineticSamplers.leaves(full)
+        end
+        @test_throws "offset arrays are not supported" fit(OffsetArray(draws, 0, -1, 0), OffsetArray(grads, 0, -1, 0))
+        @test_throws "draws must be d × steps × K, got an array of size (6, 60)" fit(X, X)
+        @test_throws "draws (6, 30, 2) and gradients (6, 29, 2) differ" fit(
+            draws, grads[:, 2:end, :]
+        )
+        @test_throws "fewer than one per chain for 30 chains" fit(zeros(d6, 2, 30), zeros(d6, 2, 30))
     end
 
     d, K = 8, 4
@@ -356,7 +384,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             window_rngs, target, window_kernel, window_state, window_steps; record, block = n
         )
         fit = KineticSamplers.fit_trajectory_length(
-            rule, alg, (; window_steps, spacing = 1, recorded...), params
+            rule, alg, (; window_steps, spacing = 1, recorders = recorded), params
         )
         @test fit.trajectory_length == estimate
     end
@@ -990,7 +1018,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         chains, params, history = pooled_warmup(rngs(), ℓ, adapt, MCLMC(), Θ)
         first_window, second = history.windows
         columns = KineticSamplers.projected_columns(params.inverse_mass)
-        for w in (first_window, second)
+        for w in (first_window.reported, second.reported)
             @test length(w.coordinates) == d && all(isfinite, w.coordinates)
             @test length(w.projections) == length(columns) && all(isfinite, w.projections)
             @test length(w.errors.coordinates) == d && all(>(0), w.errors.coordinates)
@@ -999,7 +1027,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         # The second window's times come from the batches of both windows.
         @test second.steps == 2 * first_window.steps
         @test params.trajectory_length == second.trajectory_length
-        τ = [second.coordinates; second.projections]
+        τ = [second.reported.coordinates; second.reported.projections]
         @test params.trajectory_length ≈ params.step_size * maximum(τ)
         @test_throws "coordinates must be a positive integer, :all or nothing" KineticSamplers.AutocorrelationTrajectory(;
             coordinates = :some
@@ -1056,15 +1084,16 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         adapt = KineticSamplers.PooledAdaptation(4000; window_iterations = 2)
         chains, params, history = pooled_warmup(rngs(), ℓ, adapt, MCLMC(), Θ)
         first_window, second = history.windows
-        @test !isempty(first_window.projections) && all(isfinite, first_window.projections)
-        @test isfinite(first_window.logp)
+        times = first_window.reported
+        @test !isempty(times.projections) && all(isfinite, times.projections)
+        @test isfinite(times.logp)
         @test second.trajectory_length == params.trajectory_length
         @test first_window.trajectory_length != second.trajectory_length
         # The second window's times come from the rows recorded over both windows.
         @test first_window.steps >= KineticSamplers.window_length(adapt)
         @test second.steps == 2 * first_window.steps
         columns = KineticSamplers.projected_columns(params.inverse_mass)
-        @test length(first_window.projections) == length(columns)
+        @test length(times.projections) == length(columns)
         # A window run records the rows and projections of the positions of a plain run.
         rows, n = [2, 5, 7], 5
         start = KineticSamplers.init_state(rngs(), ℓ, MCLMC(), Θ)
@@ -1256,7 +1285,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             ),
             MCLMC(), Θ
         )
-        win = only(history.windows)
+        win = only(history.windows).reported
         @test params.trajectory_length ≈
             0.4 * params.step_size * mean(filter(isfinite, win.projections))
     end

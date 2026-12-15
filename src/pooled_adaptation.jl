@@ -720,17 +720,22 @@ the fit before (see [`KineticSamplers.init_inverse_mass`](@ref)), or `nothing` t
 `previous`, as when it has too few draws. `target` is the
 [`KineticSamplers.Target`](@ref) of the warmup. `recorded` is a named tuple holding:
 
-- `records`: the chains' positions and gradients at the end of the blocks the schedule
-  records (see [`PooledAdaptation`](@ref)), a `PooledMassStore` whose `i`-th record is read
-  with `held_positions(records, i)` and `held_grads(records, i)` (`d × K` each, oldest first,
-  `length(records.records)` of them);
+- `draws` and `grads`: the chains' positions and gradients at the ends of the blocks the
+  schedule records and still holds (see [`PooledAdaptation`](@ref)), `d × n × K` on the host
+  as [`KineticSamplers.RecordPositions`](@ref) and [`KineticSamplers.RecordGradients`](@ref)
+  record them, oldest first, in the element type they are kept in (see the `store_eltype` of
+  [`HistoryMassAdaptation`](@ref)): views of the warmup's records, which later records
+  overwrite, so a fit that keeps them copies them;
 - `steps`: the steps per chain of the warmup so far;
-- the results of the rule's own recorders (see [`KineticSamplers.recorders`](@ref)), under
-  their names, from the adaptation blocks since the end of the burn-in or the last fit.
+- `recorders`: the results of the rule's own recorders (see
+  [`KineticSamplers.recorders`](@ref)), under their names, from the adaptation blocks since
+  the end of the burn-in or the last fit.
 
-A rule defines this method. The warmup takes the inverse mass of a fit from
-`KineticSamplers.fitted_mass(fit)`, which is `fit` by default; a rule whose fit holds more than
-the inverse mass adds a method.
+A rule defines this method. A [`HistoryMassAdaptation`](@ref) fits the chains' positions and
+gradients at evenly spaced steps of `draws` and `grads`, at most `max_fit_draws ÷ K` of them,
+and returns `nothing` for fewer than `min_draws` draws (steps times chains). The warmup takes
+the inverse mass of a fit from `KineticSamplers.fitted_mass(fit)`, which is `fit` by default;
+a rule whose fit holds more than the inverse mass adds a method.
 """
 function fit_inverse_mass end
 
@@ -772,9 +777,9 @@ function init_inverse_mass(rule::HistoryMassAdaptation, inverse_mass, θ)
 end
 
 function fit_inverse_mass(rule::HistoryMassAdaptation, target, recorded, previous)
-    fit = fit_pooled(
-        recorded.records, rule, previous.inverse_mass, recorded.steps, previous.stiff;
-        stiff = stiff_with_products(rule.stiff, target)
+    fit = fit_draws(
+        rule, recorded.draws, recorded.grads, previous.inverse_mass, recorded.steps,
+        previous.stiff; stiff = stiff_with_products(rule.stiff, target)
     )
     return isnothing(fit) ? nothing : HistoryFit(fit...)
 end
@@ -906,39 +911,57 @@ function fit_selection(n, m)
 end
 
 """
-    fit_pooled(store::PooledMassStore, ha::HistoryMassAdaptation, previous, steps,
-               previous_stiff; stiff=ha.stiff)
+    fit_draws(ha::HistoryMassAdaptation, draws, grads, previous, steps, previous_stiff;
+              stiff=ha.stiff)
 
-The [`LowRankInverseMass`](@ref) and summary of the `stiff` directions fit from the evenly
-spaced records of `store` (see [`PooledAdaptation`](@ref)) at `steps` steps per
-chain, or `nothing` while it holds fewer than `ha.min_draws` draws.
+The [`LowRankInverseMass`](@ref) and summary of the `stiff` directions fit from the `K`
+chains' positions and gradients at evenly spaced steps of `draws` and `grads`
+(`d × n × K`, oldest first), at most `ha.max_fit_draws ÷ K` of them, at `steps` steps per
+chain, or `nothing` for fewer than `ha.min_draws` draws. Its scales and eigenvalues have the
+element type of those of `previous`.
 """
-function fit_pooled(
-        store::PooledMassStore, ha::HistoryMassAdaptation, previous, steps,
-        previous_stiff; stiff = ha.stiff
+function fit_draws(
+        ha::HistoryMassAdaptation, draws, grads, previous, steps, previous_stiff;
+        stiff = ha.stiff
     )
-    held = length(store.records)
-    held == 0 && return nothing
-    held * store.chains >= ha.min_draws || return nothing
-    columns, n = fit_columns(store, ha)
+    ndims(draws) == 3 || throw(
+        ArgumentError("draws must be d × steps × K, got an array of size $(size(draws))")
+    )
+    Base.require_one_based_indexing(draws, grads)
+    size(draws) == size(grads) || throw(
+        DimensionMismatch("draws $(size(draws)) and gradients $(size(grads)) differ")
+    )
+    _, held, K = size(draws)
+    K <= ha.max_fit_draws || throw(
+        ArgumentError(
+            "the fits hold at most mass.max_fit_draws = $(ha.max_fit_draws) draws, fewer " *
+                "than one per chain for $K chains"
+        )
+    )
+    held * K >= ha.min_draws || return nothing
+    selected = fit_selection(held, min(fit_records(ha, K), held))
+    # `fit_low_rank` reads the columns `columns` of `d × (n K)` matrices, padded to a fixed
+    # count: the draws of each selected step, chain by chain, then repeats of the first.
+    column = LinearIndices((held, K))
+    columns = [column[i, k] for i in selected for k in 1:K]
+    n = length(columns)
+    columns = [columns; fill(first(columns), estimate_columns(ha) - n)]
     return fit_low_rank(
-        ha, store.positions, store.grads, columns, n, previous, steps, previous_stiff; stiff,
-        value_type = position_eltype(store)
+        ha, reshape(draws, size(draws, 1), :), reshape(grads, size(grads, 1), :), columns, n,
+        previous, steps, previous_stiff; stiff, value_type = eltype(previous.stds)
     )
 end
+
+# Views, `d × n × K`, of the positions and gradients of the records `store` holds, oldest first.
+held_records(store::PooledMassStore) =
+    (; draws = held_slots(store.positions, store), grads = held_slots(store.grads, store))
+
+# Slot `s` holds the columns `record_columns(s, K)` of `x`: slice `s` of `x` as `d × K × slots`.
+held_slots(x, store) = PermutedDimsArray(
+    view(reshape(x, size(x, 1), store.chains, :), :, :, store.slots), (1, 3, 2)
+)
 
 position_eltype(::PooledMassStore{T}) where {T} = T
-
-# The columns of `store` a fit uses, `estimate_columns(ha)` of them, and the number `n` of
-# selected records' columns among them, which come first; the rest repeat the first selected
-# column and have weight 0 in the fit.
-function fit_columns(store::PooledMassStore, ha::HistoryMassAdaptation)
-    held = length(store.records)
-    selected = fit_selection(held, min(fit_records(ha, store.chains), held))
-    columns = held_columns(store, selected)
-    n = length(columns)
-    return [columns; fill(first(columns), estimate_columns(ha) - n)], n
-end
 
 # `store` without its records, whose memory it gives up; the count of records and the stride
 # stay.
@@ -1333,7 +1356,10 @@ function observe_block!(
     end
     refit = false
     if refit_due(pstate, adapt) && refit_spaced(pstate, adapt, alg)
-        recorded = (; records = pstate.store, pstate.steps, mass_recorded()...)
+        recorded = (;
+            held_records(pstate.store)..., pstate.steps,
+            recorders = mass_recorded(),
+        )
         fit = fit_inverse_mass(adapt.mass, target, recorded, pstate.fit)
         last_refit = lastindex(adapt.refits)
         if !isnothing(fit)
@@ -1804,14 +1830,14 @@ The trajectory length the trajectory rule `rule` of a [`PooledAdaptation`](@ref)
 window of `alg` run with the parameters `params` (on the host; `params.step_size`,
 `params.trajectory_length` and `params.inverse_mass`), as a named tuple with the field
 `trajectory_length`, a finite positive number, and any others the rule reports, which
-[`KineticSamplers.warmup_history`](@ref) keeps with the window; they may not be named `steps` or
-`estimate`. `recorded` is a named tuple holding:
+[`KineticSamplers.warmup_history`](@ref) keeps with the window as `reported`. `recorded` is a
+named tuple holding:
 
 - `window_steps`: the steps per chain recorded;
 - `spacing`: the steps of `alg` between consecutive recorded steps, 1 in the warmup;
-- the results of the rule's own recorders (see [`KineticSamplers.recorders`](@ref)), under
-  their names, made when the window started, from its blocks (and in the window stage, from
-  those of the windows before it).
+- `recorders`: the results of the rule's own recorders (see
+  [`KineticSamplers.recorders`](@ref)), under their names, made when the window started, from
+  its blocks (and in the window stage, from those of the windows before it).
 
 A rule defines this method.
 """
@@ -1832,7 +1858,7 @@ function recorders(rule::AutocorrelationTrajectory, alg, params, Θ)
 end
 
 function fit_trajectory_length(rule::AutocorrelationTrajectory, alg, recorded, params)
-    times = window_times(recorded.rows, params.inverse_mass)
+    times = window_times(recorded.recorders.rows, params.inverse_mass)
     L = window_trajectory_length(rule, alg, times, params.step_size, params.trajectory_length)
     return (; times..., trajectory_length = L)
 end
@@ -1844,8 +1870,6 @@ window_times(rows::WindowBatches, inverse_mass) = streamed_window_times(
     rows.batches, length(only(mass_axes(inverse_mass))), projected_columns(inverse_mass), rows.logp
 )
 
-const RESERVED_WINDOW_KEYS = (:steps, :estimate)
-
 # The fit of `rule` from a window, checked.
 function window_fit(rule, alg, recorded, params)
     fit = fit_trajectory_length(rule, alg, recorded, params)
@@ -1854,10 +1878,6 @@ function window_fit(rule, alg, recorded, params)
             "fit_trajectory_length of $rule must return a named tuple with a field " *
                 "trajectory_length, got $fit"
         )
-    )
-    reserved = filter(in(keys(fit)), RESERVED_WINDOW_KEYS)
-    isempty(reserved) || throw(
-        ArgumentError("fit_trajectory_length of $rule returned the reserved fields $reserved")
     )
     L = fit.trajectory_length
     L isa Real && isfinite(L) && L > 0 || throw(

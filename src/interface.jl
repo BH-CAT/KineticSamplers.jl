@@ -387,7 +387,8 @@ function end_window!(adapter::PooledState)
     (; h, L) = window
     n = block_length(adaptation, alg)
     recorded = (;
-        window_steps = window_record.steps, spacing = 1, rule_results(window_record, n)...,
+        window_steps = window_record.steps, spacing = 1,
+        recorders = rule_results(window_record, n),
     )
     params = window_parameters(alg, h, L, fitted_mass(adapter.fit))
     fit = window_fit(trajectory_rule(adaptation, alg), alg, recorded, params)
@@ -398,15 +399,15 @@ function end_window!(adapter::PooledState)
         adapter.trajectory_length = L^(1 - s) * estimate^s
         push!(
             adapter.refit_windows, (;
-                steps = adapter.steps, reported..., estimate,
-                trajectory_length = adapter.trajectory_length,
+                steps = adapter.steps, estimate, trajectory_length = adapter.trajectory_length,
+                reported,
             )
         )
         adapter.window_record = nothing
     else
         push!(
             adapter.windows,
-            (; reported..., steps = window_record.steps, fit.trajectory_length)
+            (; steps = window_record.steps, fit.trajectory_length, reported)
         )
         adapter.energies = window.energies
     end
@@ -417,7 +418,8 @@ end
 function end_windows!(adapter::PooledState)
     (; adaptation, alg, windows) = adapter
     adapter.window_record = nothing
-    warn_window_limited(trajectory_rule(adaptation, alg), alg, last(windows), last(windows).steps)
+    window = last(windows)
+    warn_window_limited(trajectory_rule(adaptation, alg), alg, window.reported, window.steps)
     adapter.trajectory_length = last(windows).trajectory_length
     adapter.tied = false
     adapter.stage = :final
@@ -518,7 +520,11 @@ block_mean(f, trace, name, h) = mean_of(f.(Array(getfield(trace, name))))
 
 The history of the warmup of `adapter` so far: the history per block (see `PooledState`), the
 curvature cap `curvature` (`nothing` without one), the caps, the refit windows, the trajectory
-length and the windows completed with their autocorrelation times.
+length and the windows completed. A window holds its `trajectory_length`, what the trajectory
+rule `reported` besides it (see [`KineticSamplers.fit_trajectory_length`](@ref)) and `steps`:
+for a window of the window stage, the steps per chain it recorded, and for a refit window, the
+steps per chain of the adaptation at its refit. A refit window also holds its `estimate`, the
+trajectory length the rule fit, which `trajectory_length` moves toward.
 """
 warmup_history(adapter::PooledState) = merge(
     adapter.history, (;

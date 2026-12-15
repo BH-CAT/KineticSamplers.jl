@@ -135,6 +135,31 @@ function record!(recorder::RecordPositions, buffer, i, state, info)
 end
 
 """
+    KineticSamplers.RecordGradients(; thin = 1, storage = KineticSamplers.Device())
+
+Records the gradients of the log density at the chains' positions (`state.grad`) every
+`thin` steps, as [`KineticSamplers.RecordPositions`](@ref) records the positions: `d × m`, or
+`d × m × K` for `K` chains.
+"""
+struct RecordGradients{S}
+    thin::Int
+    storage::S
+end
+
+function RecordGradients(; thin = 1, storage = Device())
+    thin >= 1 || throw(ArgumentError("the thinning must be positive, got $thin"))
+    return RecordGradients(thin, storage)
+end
+
+init_buffer(recorder::RecordGradients, state, info, capacity) =
+    steps_buffer(state.grad, state, thinned_capacity(recorder.thin, capacity))
+
+function record!(recorder::RecordGradients, buffer, i, state, info)
+    record_step!(buffer, thinned_step(i, recorder.thin), state.grad, state)
+    return nothing
+end
+
+"""
     KineticSamplers.RecordStats(; thin = 1, storage = KineticSamplers.Device())
 
 Records every `thin` steps the chains' log densities as `logp` and each field of the step's
@@ -329,7 +354,10 @@ function record!(recorder::WindowCoordinates, buffer, i, state, info)
 end
 
 storage(
-    recorder::Union{RecordPositions, RecordStats, RecordMoments, MonitoredMoments, WindowCoordinates}
+    recorder::Union{
+        RecordPositions, RecordGradients, RecordStats, RecordMoments, MonitoredMoments,
+        WindowCoordinates,
+    }
 ) = recorder.storage
 
 """

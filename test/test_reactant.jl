@@ -1124,7 +1124,7 @@ end
         @test count(==(:adaptation), phases) == length(history.step_size)
         @test count(==(:window), phases) > 0
         @test isfinite(params.trajectory_length) && params.trajectory_length > 0
-        @test all(isfinite, only(history.windows).projections)
+        @test all(isfinite, only(history.windows).reported.projections)
         @test chains.θ isa Reactant.ConcreteRArray
         @test !all(isone, params.inverse_mass.stds)
         # A block that records the positions compiles its own program.
@@ -1379,7 +1379,8 @@ end
         @test length(rule.fits) == length(history.refit_windows) + 2
         @test all(f -> f.agree && f.steps == f.window_steps, rule.fits)
         second = last(history.windows)
-        @test KineticSamplers.to_host(kernel.params).trajectory_length ≈ sqrt(sum(second.variances))
+        @test KineticSamplers.to_host(kernel.params).trajectory_length ≈
+            sqrt(sum(second.reported.variances))
         @test !holds_device(KineticSamplers.to_host(adapter))
         # A checkpoint inside the window stage holds the rule's device sums and resumes.
         saved_rngs, saved_state, saved_adapter = saved
@@ -1409,7 +1410,7 @@ end
         chains, params, history = warm(; each_block = position -> push!(positions, position))
         # One block program serves the adaptation, and one the refit and final windows.
         @test sort(collect(first.(keys(target.programs)))) == [:block, :block, :curvature, :restart, :start]
-        for w in history.windows
+        for w in map(w -> w.reported, history.windows)
             @test length(w.coordinates) == d && all(isfinite, w.coordinates)
             @test all(isfinite, w.projections) && all(>(0), w.errors.coordinates)
         end

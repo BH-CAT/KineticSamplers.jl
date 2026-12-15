@@ -52,7 +52,7 @@ KineticSamplers.recorders(::DiagonalFromMoments, alg) = (;
 )
 
 function KineticSamplers.fit_inverse_mass(rule::DiagonalFromMoments, target, recorded, previous)
-    (; moments, positions) = recorded
+    (; moments, positions) = recorded.recorders
     sums, square_sums = Array(moments.sums), Array(moments.square_sums)
     push!(rule.steps, size(positions, 2))
     push!(rule.agree, sums ≈ dropdims(sum(positions; dims = 2); dims = 2))
@@ -79,7 +79,8 @@ KineticSamplers.recorders(::SpreadTrajectory, alg, params, Θ) = (;
 )
 
 function KineticSamplers.fit_trajectory_length(rule::SpreadTrajectory, alg, recorded, params)
-    (; moments, positions, window_steps, spacing) = recorded
+    (; window_steps, spacing) = recorded
+    (; moments, positions) = recorded.recorders
     sums, squares = Array(moments.sums), Array(moments.square_sums)
     N = window_steps * size(sums, 2)
     means = vec(sum(sums; dims = 2)) ./ N
@@ -274,16 +275,17 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         @test length(fits) == length(refit_windows) + 2
         @test all(f -> f.agree && f.spacing == 1 && f.steps == f.window_steps, fits)
         for (w, f) in zip(refit_windows, fits)
-            @test w.estimate ≈ sqrt(sum(w.variances))
+            @test w.estimate ≈ sqrt(sum(w.reported.variances))
             @test f.window_steps == 100
-            @test keys(w) == (:steps, :variances, :estimate, :trajectory_length)
+            @test keys(w) == (:steps, :estimate, :trajectory_length, :reported)
         end
         first_window, second = windows
-        @test keys(second) == (:variances, :steps, :trajectory_length)
+        @test keys(second) == (:steps, :trajectory_length, :reported)
+        @test keys(second.reported) == (:variances,)
         @test [f.window_steps for f in fits[(end - 1):end]] == [first_window.steps, second.steps]
         @test second.steps == 2 * first_window.steps
         @test fits[end].trajectory_length == first_window.trajectory_length
-        @test kernel.params.trajectory_length == second.trajectory_length ≈ sqrt(sum(second.variances))
+        @test kernel.params.trajectory_length == second.trajectory_length ≈ sqrt(sum(second.reported.variances))
 
         # A checkpoint inside the window stage resumes with the rule's recordings.
         @test !isnothing(saved)
@@ -312,7 +314,7 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         fit(x) = KineticSamplers.window_fit(ScriptedFit(x), MCLMC(), (;), nothing)
         @test fit((; trajectory_length = 2.0, τ = 3)) == (; trajectory_length = 2.0, τ = 3)
         @test_throws "must return a named tuple with a field trajectory_length" fit(2.0)
-        @test_throws "returned the reserved fields (:steps,)" fit((; trajectory_length = 2.0, steps = 1))
+        @test fit((; trajectory_length = 2.0, steps = 1)) == (; trajectory_length = 2.0, steps = 1)
         @test_throws "returned the trajectory length -1.0" fit((; trajectory_length = -1.0))
         @test_throws "returned the trajectory length NaN" fit((; trajectory_length = NaN))
     end

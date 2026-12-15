@@ -113,6 +113,7 @@ LowRankInverseMass
 
 ```@docs
 RecordPositions
+RecordGradients
 RecordStats
 RecordMoments
 storage

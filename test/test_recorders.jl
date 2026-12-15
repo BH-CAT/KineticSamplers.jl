@@ -40,9 +40,9 @@ end
 
 @testset "recorders" begin
     KineticKernel = KineticSamplers.KineticKernel
-    RecordPositions, RecordStats, RecordMoments, Host =
-        KineticSamplers.RecordPositions, KineticSamplers.RecordStats,
-        KineticSamplers.RecordMoments, KineticSamplers.Host
+    RecordPositions, RecordGradients, RecordStats, RecordMoments, Host =
+        KineticSamplers.RecordPositions, KineticSamplers.RecordGradients,
+        KineticSamplers.RecordStats, KineticSamplers.RecordMoments, KineticSamplers.Host
     d, K, n = 4, 3, 20
     A = randn(Xoshiro(2), d, d)
     ℓ = CorrelatedGaussian(zeros(d), A * A' / d + 0.1I)
@@ -55,6 +55,7 @@ end
 
     @testset "the built-in recorders follow the protocol: $name" for (name, recorder) in [
             ("positions", RecordPositions()),
+            ("thinned gradients on the host", RecordGradients(; thin = 2, storage = Host())),
             ("thinned positions on the host", RecordPositions(; thin = 2, storage = Host())),
             ("stats", RecordStats()), ("thinned stats on the host", RecordStats(; thin = 5, storage = Host())),
             ("moments", RecordMoments()), ("centered moments", RecordMoments(; center = ones(d))),
@@ -84,6 +85,10 @@ end
             @test recorded.moments.square_sums ≈ step_sum(P .^ 2)
             @test recorded.centered.sums ≈ step_sum(P .- ones(d))
             @test recorded.maximum == dropdims(maximum(stats.logp; dims = 1); dims = 1)
+            gradients = run(r(), copy(state); record = (; grads = RecordGradients(; thin = 4)), block = 10)
+            @test gradients.grads ≈ mapslices(
+                θ -> last(KineticSamplers.logdensity_and_gradient(ℓ, θ)), steps(P, 4:4:n); dims = 1
+            )
         end
     end
 
@@ -114,6 +119,7 @@ end
             rngs(), chains(); record = (; positions = RecordPositions(; thin = 4, storage = Host())), block = 10
         )
         @test_throws "the thinning must be positive" RecordPositions(; thin = 0)
+        @test_throws "the thinning must be positive" RecordGradients(; thin = 0)
     end
 
     @testset "Host() storage needs a steps dimension" begin
