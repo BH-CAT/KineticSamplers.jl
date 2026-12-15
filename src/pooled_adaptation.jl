@@ -19,8 +19,8 @@ example [`MCLMC`](@ref) without step halvings). Every length and fraction of the
 `window`, `final`, `mass.num_warmup` and so `mass.stiff.from`) counts steps, calls of
 [`KineticSamplers.step!`](@ref) (for MAMS, transitions),
 whatever the number of gradients each one takes. By default `block` gives about 300 blocks per
-warmup, and consecutive refits must be at least `min_refit_blocks` blocks apart. After each
-block, the adaptation:
+warmup. Consecutive refits, and the last refit and the end of the adaptation, must be at least
+`min_refit_blocks` blocks apart. After each block, the adaptation:
 
 - finds the stuck chains: a chain is stuck once its position, compared at the start and end
   of each block, has stayed the same over consecutive blocks of at least 10 steps in all, one
@@ -304,14 +304,14 @@ block_range(::MCLMC) = (10, 1000)
 
 function check_refit_spacing(adapt::PooledAdaptation, alg)
     isempty(adapt.refits) && return nothing
-    blocks = adapt.num_warmup * minimum(diff([0; adapt.refits])) / block_length(adapt, alg)
+    blocks = adapt.num_warmup * minimum(diff([0; adapt.refits; 1])) / block_length(adapt, alg)
     minimum_blocks = adapt.min_refit_blocks
     blocks >= minimum_blocks || blocks ≈ minimum_blocks || throw(
         ArgumentError(
-            "the closest refits are about $(round(blocks; digits = 1)) blocks of " *
-                "$(block_length(adapt, alg)) apart, fewer than min_refit_blocks = " *
-                "$minimum_blocks, so the step " *
-                "size cannot settle between them; use a shorter block or refits further apart"
+            "the closest refits, or the last one and the end of the adaptation, are about " *
+                "$(round(blocks; digits = 1)) blocks of $(block_length(adapt, alg)) apart, " *
+                "fewer than min_refit_blocks = $minimum_blocks, so the step size cannot " *
+                "settle; use a shorter block or refits further apart"
         )
     )
     return nothing
@@ -387,6 +387,18 @@ function check_targets(adapt::PooledAdaptation, alg)
         ArgumentError(
             "burn_in_accept sets the burn-in acceptance target of MAMS and WALNUTS; " *
                 "$(nameof(typeof(alg))) uses burn_in_factor"
+        )
+    )
+    metropolis_adjusted(alg) && adapt.burn_in_factor != 1 && throw(
+        ArgumentError(
+            "burn_in_factor scales the burn-in energy error target of MCLMC; " *
+                "$(nameof(typeof(alg))) uses burn_in_accept"
+        )
+    )
+    something(adapt.final, 0) > 0 && !has_window(adapt, alg) && throw(
+        ArgumentError(
+            "the final phase follows the windows and this warmup runs none, so final must be " *
+                "0 or nothing, got $(adapt.final)"
         )
     )
     return nothing
@@ -1101,7 +1113,8 @@ function init(
     return PooledState(
         alg, block_adapter(rule, h), fit,
         PooledMassStore(Θ, store_eltype(records, eltype(Θ))), zeros(Int, K),
-        T(something(trajectory_length, sqrt(T(d)))), !isnothing(adapt.trajectory_steps), 0, 0,
+        T(something(trajectory_length, sqrt(T(d)))), alg isa MAMS && !isnothing(adapt.trajectory_steps),
+        0, 0,
         T(something(adapt.record_length, sqrt(T(d)))), zero(T),
         first_record_steps(adapt, K), 0, firstindex(adapt.refits), nothing, true, T[], nothing,
         Tuple{Int, T}[], Any[],

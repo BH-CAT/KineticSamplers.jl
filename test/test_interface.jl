@@ -334,12 +334,21 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         @test :window ∉ phases && isempty(history.windows) && isempty(history.refit_windows)
         L = name == "MAMS, tied" ? adapt.trajectory_steps * params.step_size : sqrt(d)
         @test params.trajectory_length ≈ L
+        @test history.trajectory_length == params.trajectory_length
         @test_throws "FixedTrajectory runs no window" KineticSamplers.PooledAdaptation(
             3000; trajectory = KineticSamplers.FixedTrajectory(), window = 200
         )
         @test_throws "FixedTrajectory runs no refit window" KineticSamplers.PooledAdaptation(
             3000; trajectory = KineticSamplers.FixedTrajectory(), refit_window = 100
         )
+    end
+
+    @testset "the first MAMS window runs at the trajectory length of the adaptation" begin
+        rule = SpreadTrajectory()
+        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, trajectory = rule)
+        pooled_warmup(Xoshiro.(1:K), ℓ, adapt, MAMS(), Θ)
+        window = first(rule.fits)
+        @test window.trajectory_length ≈ adapt.trajectory_steps * window.step_size
     end
 
     @testset "MAMS records are spaced by the kernel's trajectory length when untied" begin

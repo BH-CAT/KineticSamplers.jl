@@ -636,6 +636,9 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         @test_throws "fewer than min_refit_blocks = 10, so the step size cannot settle" KineticSamplers.init(
             KineticSamplers.PooledAdaptation(3000; block = 20), MCLMC(), Θ
         )
+        @test_throws "fewer than min_refit_blocks = 10" KineticSamplers.init(
+            KineticSamplers.PooledAdaptation(3000; block = 10, refits = (0.5, 0.99)), MCLMC(), Θ
+        )
         @test KineticSamplers.init(
             KineticSamplers.PooledAdaptation(3000; block = 20, min_refit_blocks = 5), MCLMC(), Θ
         ) isa KineticSamplers.PooledState
@@ -1452,6 +1455,17 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         @test_throws "burn_in_accept sets the burn-in acceptance target of MAMS and WALNUTS; MCLMC uses burn_in_factor" KineticSamplers.init(
             KineticSamplers.PooledAdaptation(1000; burn_in_accept = 0.6), MCLMC(), start
         )
+        @test_throws "MAMS uses burn_in_accept" KineticSamplers.init(
+            KineticSamplers.PooledAdaptation(1000; burn_in_factor = 5), MAMS(), start
+        )
+        for (alg, kw) in (
+                (MCLMC(), (; window = 0)), (MAMS(), (; trajectory = KineticSamplers.FixedTrajectory())),
+                (WALNUTS(), (;)),
+            )
+            @test_throws "the final phase follows the windows and this warmup runs none" KineticSamplers.init(
+                KineticSamplers.PooledAdaptation(1000; final = 100, kw...), alg, start
+            )
+        end
     end
 
     @testset "the adaptation follows metropolis_adjusted" begin

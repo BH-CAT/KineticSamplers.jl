@@ -299,7 +299,8 @@ refit the inverse mass is fixed and only the step size adapts.
 A block is a fixed number of steps, set when the block run is compiled; by default the warmup
 has about 300 blocks. The step-size rules update once per block, so they need enough blocks; a
 longer block only makes each update less noisy. Refits must be at least `min_refit_blocks`
-blocks apart (10 by default) so that the step size settles between them;
+blocks apart, and the last one as far from the end of the adaptation (10 by default), so that
+the step size settles after each;
 [`KineticSamplers.init`](@ref) throws otherwise.
 
 ## The inverse mass

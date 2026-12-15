@@ -421,7 +421,6 @@ function end_windows!(adapter::PooledState)
     window = last(windows)
     warn_window_limited(trajectory_rule(adaptation, alg), alg, window.reported, window.steps)
     adapter.trajectory_length = last(windows).trajectory_length
-    adapter.tied = false
     adapter.stage = :final
     if final_length(adaptation, alg) > 0
         adapter.step_size = block_adapter(step_size_rule(adaptation, alg), capped_step_size(adapter))
@@ -439,6 +438,9 @@ function end_adaptation!(adapter::PooledState, target)
             @warn "the step size has no curvature cap: the adaptation stored no records"
         end
     end
+    # A window sets the trajectory length from the one it runs at, so it starts at the adaptation's.
+    adapter.tied && (adapter.trajectory_length = adaptation.trajectory_steps * capped_step_size(adapter))
+    adapter.tied = false
     release_records!(adapter.store)
     foreach(kept -> isnothing(kept) || empty!(kept), adapter.mass_record.blocks)
     return adapter
@@ -520,16 +522,18 @@ block_mean(f, trace, name, h) = mean_of(f.(Array(getfield(trace, name))))
 
 The history of the warmup of `adapter` so far: the history per block (see `PooledState`), the
 curvature cap `curvature` (`nothing` without one), the caps, the refit windows, the trajectory
-length and the windows completed. A window holds its `trajectory_length`, what the trajectory
-rule `reported` besides it (see [`KineticSamplers.fit_trajectory_length`](@ref)) and `steps`:
-for a window of the window stage, the steps per chain it recorded, and for a refit window, the
-steps per chain of the adaptation at its refit. A refit window also holds its `estimate`, the
-trajectory length the rule fit, which `trajectory_length` moves toward.
+length of the kernel (`nothing` for an algorithm without one) and the windows completed. A window
+holds its `trajectory_length`, what the trajectory rule `reported` besides it (see
+[`KineticSamplers.fit_trajectory_length`](@ref)) and `steps`: for a window of the window stage, the
+steps per chain it recorded, and for a refit window, the steps per chain of the adaptation at its
+refit. A refit window also holds its `estimate`, the trajectory length the rule fit, which
+`trajectory_length` moves toward.
 """
 warmup_history(adapter::PooledState) = merge(
     adapter.history, (;
         adapter.curvature, caps = copy(adapter.caps), refit_windows = Tuple(adapter.refit_windows),
-        adapter.trajectory_length, windows = Tuple(adapter.windows),
+        trajectory_length = host_trajectory_length(adapter.kernel.params),
+        windows = Tuple(adapter.windows),
     )
 )
 
