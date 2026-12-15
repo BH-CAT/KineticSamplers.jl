@@ -940,15 +940,9 @@ function fit_draws(
     )
     held * K >= ha.min_draws || return nothing
     selected = fit_selection(held, min(fit_records(ha, K), held))
-    # `fit_low_rank` reads the columns `columns` of `d × (n K)` matrices, padded to a fixed
-    # count: the draws of each selected step, chain by chain, then repeats of the first.
-    column = LinearIndices((held, K))
-    columns = [column[i, k] for i in selected for k in 1:K]
-    n = length(columns)
-    columns = [columns; fill(first(columns), estimate_columns(ha) - n)]
     return fit_low_rank(
-        ha, reshape(draws, size(draws, 1), :), reshape(grads, size(grads, 1), :), columns, n,
-        previous, steps, previous_stiff; stiff, value_type = eltype(previous.stds)
+        ha, draws, grads, selected, length(selected), previous, steps, previous_stiff; stiff,
+        value_type = eltype(previous.stds)
     )
 end
 

@@ -320,32 +320,37 @@ function estimate_low_rank(
         la::LowRankMassAdaptation, draws, grads, slots, start, count, previous, draw = 0,
         previous_stiff = initial_stiff_summary(la.stiff, previous)
     )
-    columns = rem.(slots .- 1 .+ start, la.capacity) .+ 1
-    return fit_low_rank(la, draws, grads, columns, count, previous, draw, previous_stiff)
+    steps = rem.(slots .- 1 .+ start, la.capacity) .+ 1
+    return fit_low_rank(
+        la, one_chain(draws), one_chain(grads), steps, count, previous, draw, previous_stiff
+    )
 end
+
+# A single chain's `d × n` draws as `d × n × 1`.
+one_chain(x) = reshape(x, size(x)..., 1)
 
 # Rows of the draws a high-dimensional fit standardizes at once, which bounds its working
 # memory.
 const FIT_BLOCK_ROWS = 8192
 
 """
-    fit_low_rank(la, draws, grads, columns, count, previous, draw,
+    fit_low_rank(la, draws, grads, steps, count, previous, draw,
                  previous_stiff=initial_stiff_summary(la.stiff, previous); stiff=la.stiff,
                  value_type=eltype(draws))
 
 The [`LowRankInverseMass`](@ref) estimated by the adaptation `la` at warmup draw `draw` from
-the columns `columns[1:count]` of `draws` and `grads`, in the order they were drawn, and the
-summary of its `stiff` directions (see `stiff_correction`, and `previous_stiff` before
-`stiff.from`); or `previous` and `previous_stiff` if
-the estimate is not finite, as when a coordinate of the draws does not vary.
-Outside the full space (`full_space(la, d)`), `columns` has `estimate_columns(la)` entries,
-and the draws are standardized and reduced `FIT_BLOCK_ROWS` rows at a time. `draws` and
-`grads` may hold more columns than `columns` selects. The scales and eigenvalues have element
-type `value_type`, which is also the element type the Hessian-vector products of the stiff
-directions see.
+the draws and gradients of every chain at the steps `steps[1:count]` of `draws` and `grads`
+(`d × n × K`), in the order they were drawn, and the summary of its `stiff` directions (see
+`stiff_correction`, and `previous_stiff` before `stiff.from`); or `previous` and
+`previous_stiff` if the estimate is not finite, as when a coordinate of the draws does not
+vary. The entries of `steps` after `count` are ignored; with `K` chains, `length(steps) K` is at
+most `estimate_columns(la)`, and outside the full space (`full_space(la, d)`) the draws are
+standardized and reduced `FIT_BLOCK_ROWS` rows at a time. The scales and eigenvalues have
+element type `value_type`, which is also the element type the Hessian-vector products of the
+stiff directions see.
 """
 function fit_low_rank(
-        la, draws, grads, columns, count, previous, draw,
+        la, draws, grads, steps, count, previous, draw,
         previous_stiff = initial_stiff_summary(la.stiff, previous); stiff = la.stiff,
         value_type = eltype(draws)
     )
@@ -354,11 +359,13 @@ function fit_low_rank(
     # the element type of `previous.vecs`.
     S = value_type
     T = promote_type(S, eltype(draws), Float64)
+    d, _, K = size(draws)
+    columns = step_columns(steps, draws, estimate_columns(la))
+    draws, grads = reshape(draws, d, :), reshape(grads, d, :)
     k = length(columns)
-    weights = ifelse.(Base.OneTo(k) .<= count, one(T), zero(T))
-    n = T(count)
-    held = stiff_draws(stiff, draws, grads, columns, count, T)
-    d = size(draws, 1)
+    weights = ifelse.(Base.OneTo(k) .<= count * K, one(T), zero(T))
+    n = T(count * K)
+    held = stiff_draws(stiff, draws, grads, columns, count * K, T)
     # Outside the span of the draws and gradients both covariances are the identity, so the
     # estimate there has eigenvalue 1 and the span is all that has to be resolved.
     full = full_space(la, d)
@@ -368,13 +375,12 @@ function fit_low_rank(
     else
         rows = min(d, FIT_BLOCK_ROWS)
         blocks = cld(d, rows)
-        # The last block overlaps the one before; its rows already counted are masked.
-        block_start(i) = min((i - 1) * rows + 1, d - rows + 1)
         raw_stds = fill!(similar(draws, T, d), 0)
         gram = fill!(similar(draws, T, (2k, 2k)), 0)
         i = traced(1)
         @trace track_numbers = false while i <= blocks
-            first_row = block_start(i)
+            # The last block overlaps the one before; its rows already counted are masked.
+            first_row = min((i - 1) * rows + 1, d - rows + 1)
             block_stds, X, A = standardized(
                 row_block(draws, first_row, rows), row_block(grads, first_row, rows), columns,
                 weights, n, T
@@ -406,7 +412,7 @@ function fit_low_rank(
         vecs = fill!(similar(draws, T, (d, size(span_vecs, 2))), 0)
         i = traced(1)
         @trace track_numbers = false while i <= blocks
-            first_row = block_start(i)
+            first_row = min((i - 1) * rows + 1, d - rows + 1)
             _, X, A = standardized(
                 row_block(draws, first_row, rows), row_block(grads, first_row, rows), columns,
                 weights, n, T
@@ -426,6 +432,20 @@ function fit_low_rank(
         select(finite, as_eltype(S, vals), previous.vals)
     )
     return inverse_mass, select_tree(finite, summary, previous_stiff)
+end
+
+"""
+    step_columns(steps, draws, width)
+
+The columns of `reshape(draws, d, :)` (`draws` is `d × n × K`) at the steps `steps`, chain by
+chain within each step, followed by copies of the first up to `width` columns.
+"""
+function step_columns(steps, draws, width)
+    _, n, K = size(draws)
+    padding = width - length(steps) * K
+    step = [repeat(eachindex(steps); inner = K); ones(Int, padding)]
+    earlier_chains = [repeat(0:(K - 1); outer = length(steps)); zeros(Int, padding)]
+    return steps[step] .+ n .* earlier_chains
 end
 
 with_stiff(::Nothing, la, inverse_mass, held, draw, previous_stiff, S) =

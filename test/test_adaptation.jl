@@ -940,11 +940,32 @@
             grads = -draws ./ scale .^ 2
             la = scheduled_low_rank(100; max_wide = 1)
             estimate, _ = KineticSamplers.fit_low_rank(
-                la, draws, grads, collect(1:n), n,
+                la, reshape(draws, d, n, 1), reshape(grads, d, n, 1), collect(1:n), n,
                 KineticSamplers.initial_low_rank(la, ones(d), zeros(d)), 0
             )
             @test dense_inverse_mass(estimate) ≈
                 nutpie_low_rank(draws, grads, la.gamma, 2.0; max_wide = 1) rtol = 1.0e-6
+        end
+
+        @testset "a fit takes every chain of the selected steps: d = $d" for d in (6, 40)
+            n, K, width = 9, 3, 14
+            la = scheduled_history(100; min_draws = 4, max_fit_draws = width, max_rank = 5)
+            @test KineticSamplers.full_space(la, d) == (d == 6)
+            rotation = Matrix(qr(randn(Xoshiro(7), d, d)).Q)
+            scale = exp.(range(-2, 2; length = d))
+            X = rotation * (scale .* randn(Xoshiro(8), d, n * K))
+            draws = reshape(X, d, n, K)
+            grads = reshape(-rotation * (scale .^ -2 .* (rotation' * X)), d, n, K)
+            previous = KineticSamplers.initial_low_rank(la, ones(d), zeros(d))
+            # The last selected step is beyond the count, so it must not matter.
+            steps, count = [2, 5, 9, 1], 3
+            fit = @inferred KineticSamplers.fit_low_rank(la, draws, grads, steps, count, previous, 0)
+            in_order(x) = reshape(permutedims(x[:, steps[1:count], :], (1, 3, 2)), d, :, 1)
+            single = KineticSamplers.fit_low_rank(
+                la, in_order(draws), in_order(grads), collect(1:(count * K)), count * K, previous, 0
+            )
+            @test any(!isone, first(fit).vals)
+            @test dense_inverse_mass(first(fit)) ≈ dense_inverse_mass(first(single)) rtol = 1.0e-8
         end
 
         @testset "adapts to a correlated Gaussian and then samples it: vecs_eltype = $E" for

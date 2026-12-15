@@ -265,7 +265,9 @@ function fit_from_history(
         (twice_remainder .> spacing) .| ((twice_remainder .== spacing) .& isodd.(below)), 1, 0
     )
     selected = k .<= m
-    columns = vec(sum(slots .* (positions .== reshape(targets, 1, :)); dims = 1))
-    columns = ifelse.(selected, columns, 1)
-    return fit_low_rank(ha, draws, grads, columns, m, previous, draw, previous_stiff)
+    steps = vec(sum(slots .* (positions .== reshape(targets, 1, :)); dims = 1))
+    steps = ifelse.(selected, steps, 1)
+    return fit_low_rank(
+        ha, one_chain(draws), one_chain(grads), steps, m, previous, draw, previous_stiff
+    )
 end
