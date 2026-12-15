@@ -193,6 +193,57 @@ adapter = KineticSamplers.to_backend(target, host_adapter)
 From the first record to the end of the adaptation, the adapter also holds the records for the
 inverse-mass fits: about `2 d` `mass.capacity` numbers of the `store_eltype` of `mass`.
 
+## Retuning after a run
+
+The fits of the warmup are functions that a run's own recorders can feed. This fits the inverse
+mass and the trajectory length of an MCLMC or MAMS kernel again from a run of `n` steps in blocks
+of `block`, whose draws remain valid draws of the kernel that made them:
+
+```julia
+using KineticSamplers: AutocorrelationTrajectory, FixedTrajectory, HistoryMassAdaptation, Host,
+    IsokineticParams, KineticKernel, PooledAdaptation, RecordGradients, RecordPositions,
+    fit_inverse_mass, fit_trajectory_length, fitted_mass, getparams, init_adaptation,
+    init_inverse_mass, recorders, run!, to_host, warmup!
+
+(; alg) = kernel
+params = to_host(kernel.params)
+Θ = Array(getparams(state))
+mass = HistoryMassAdaptation(; max_rank = 100, max_wide = 80)
+trajectory = AutocorrelationTrajectory()
+window = recorders(trajectory, alg, params, Θ)
+record = (;
+    draws = RecordPositions(; thin = block, storage = Host()),
+    grads = RecordGradients(; thin = block, storage = Host()),
+    window...,
+)
+out = run!(rngs, target, kernel, state, n; record, block)
+
+start = init_inverse_mass(mass, params.inverse_mass, Θ[:, 1])
+fit = fit_inverse_mass(mass, target, (; out.draws, out.grads, steps = n), start)
+(; trajectory_length) = fit_trajectory_length(
+    trajectory, alg, (; window_steps = n, spacing = 1, recorders = out[keys(window)]), params
+)
+```
+
+`target` is a [`KineticSamplers.Target`](@ref) or a log density. The rules' settings must be
+those of the warmup where they set array sizes, such as `max_rank`, and `fit` is `nothing` if the
+run holds fewer than `mass.min_draws` draws. The step size suits the old inverse mass, so adapt
+it again at the new one, by a short warmup without refits or windows:
+
+```julia
+kernel = KineticKernel(
+    alg, IsokineticParams(params; inverse_mass = fitted_mass(fit), trajectory_length)
+)
+adapt = PooledAdaptation(
+    5000; mass, refits = (), trajectory = FixedTrajectory(), trajectory_steps = nothing
+)
+kernel = warmup!(rngs, init_adaptation(rngs, target, kernel, adapt, state), state, target)
+```
+
+For MCLMC this warmup also caps the step size by the curvature (see
+[The curvature cap](@ref)). A [`StepSizeTuner`](@ref) in a loop over `run!` adapts the step size
+without the cap (see [Writing a warmup](@ref)).
+
 ## The burn-in
 
 The warmup starts with a burn-in, which stores no records. During it the step-size rule can aim

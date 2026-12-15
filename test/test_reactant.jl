@@ -47,6 +47,7 @@ The log density of `kind`:
 - `:stepped`: a standard Gaussian that drops by 50 where the first coordinate exceeds 1;
 - `:tagged`: a standard Gaussian with a small sine term, which tags the gradient: each copy of it
   in a compiled program contains one cosine;
+- `:correlated`: a zero-mean Gaussian with precision matrix `A`;
 - `:quartic`: that of `Quartic(A)`.
 
 All kinds share one type, so that the Julia code Reactant compiles for one serves them all.
@@ -65,6 +66,7 @@ function (f::TestLogp)(θ)
     f.kind === :gaussian && return -0.5 * sum(abs2, θ ./ f.scales)
     f.kind === :stepped && return -0.5 * sum(abs2, θ) - 50 * sum(θ[1:1] .> 1)
     f.kind === :tagged && return -0.5 * sum(abs2, θ) + 1.0e-3 * sum(sin, θ)
+    f.kind === :correlated && return -0.5 * sum(θ .* (f.A * θ))
     f.kind === :quartic && return LogDensityProblems.logdensity(Quartic(f.A), θ)
     f.kind === :funnel || throw(ArgumentError("unknown log density $(repr(f.kind))"))
     v = θ[1:1]
@@ -1485,6 +1487,33 @@ end
         ) .- center
         @test Array(moments.sums) ≈ dropdims(sum(Y; dims = 2); dims = 2)
         @test Array(moments.square_sums) ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
+    end
+
+    @testset "warmups written as loops compile one block: $name, $shape" for
+        (name, warm!) in (("windowed", WarmupLoops.windowed_warmup!), ("low rank", WarmupLoops.low_rank_warmup!)),
+            (shape, Σ) in pairs(loop_covariances(5))
+
+        d, K = size(Σ, 1), 4
+        ℓ = EnzymeTarget(TestLogp(:correlated; A = inv(Matrix(Σ))), d)
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        rngs = Xoshiro.(1:K)
+        start = KineticSamplers.KineticKernel(WALNUTS(), WalnutsParams(0.5, ones(d)))
+        state = KineticSamplers.init(rngs, target, start, randn(Xoshiro(0), d, K))
+        kernel = warm!(rngs, target, start, state; block = 5)
+        @test sort(collect(first.(keys(target.programs)))) == [:block, :start]
+        (; positions, stats) = KineticSamplers.run!(rngs, target, kernel, state, 2000)
+        @test mean(Array(stats.accept_stat)) ≈ 0.8 atol = 0.08
+        @test all(x -> 0.7 < x < 1.4, vec(var(Array(positions); dims = (2, 3))) ./ diag(Σ))
+    end
+
+    @testset "retuning after a compiled run" begin
+        Σ = loop_covariances(5).correlated
+        d, K = size(Σ, 1), 4
+        ℓ = EnzymeTarget(TestLogp(:correlated; A = inv(Matrix(Σ))), d)
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        (; params) = retuned_kernel(KineticSamplers.MCLMC(), target, Σ, K; n = 10_000)
+        ratios = eigvals(Symmetric(Matrix(Σ)), Symmetric(dense_inverse_mass(KineticSamplers.to_host(params).inverse_mass)))
+        @test all(x -> 0.4 < x < 2.5, ratios)
     end
 
     @testset "compiled bias check" begin
