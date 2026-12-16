@@ -1229,9 +1229,9 @@ end
         bounds = KineticSamplers.draws_per_step(alg)
         sources() = [
             ScriptedDraws(
-                    randn(Xoshiro(20k), d, m * bounds[1]), rand(Xoshiro(30k), Bool, m * bounds[2] + 1),
-                    rand(Xoshiro(40k), m * bounds[3] + 1)
-                ) for k in 1:K
+                randn(Xoshiro(20k), d, m * bounds[1]), rand(Xoshiro(30k), Bool, m * bounds[2] + 1),
+                rand(Xoshiro(40k), m * bounds[3] + 1)
+            ) for k in 1:K
         ]
         function steps!(sources, state, kernel)
             @trace track_numbers = false for _ in 1:m

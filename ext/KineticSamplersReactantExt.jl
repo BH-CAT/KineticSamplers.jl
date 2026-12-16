@@ -392,9 +392,9 @@ end
 
 KineticSamplers.compile_block(rngs, state, target::ReactantTarget, kernel, record, buffers, block) =
     block_program(
-        target, kernel.alg, block, record,
-        block_args(compile_rngs(target.backend, rngs), state, kernel, record, buffers, 0)
-    )
+    target, kernel.alg, block, record,
+    block_args(compile_rngs(target.backend, rngs), state, kernel, record, buffers, 0)
+)
 
 block_args(rngs, state, kernel, record, buffers, offset) = (
     rngs, state, device(kernel.params), device(KineticSamplers.settings_arrays(record)),

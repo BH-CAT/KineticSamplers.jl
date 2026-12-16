@@ -38,7 +38,7 @@ function init_adaptation(
     copyto!(Θ, state.θ)
     adapter = init(
         adaptation, alg, Θ; start.step_size, start.inverse_mass,
-        trajectory_length = start_trajectory_length(start)
+        trajectory_length = host_trajectory_length(start)
     )
     adapter.check = check
     mass = to_backend(backend, fitted_mass(adapter.fit))
@@ -82,9 +82,6 @@ function warmup_steps_dimensions(::Device, name, one, two)
     )
     return nothing
 end
-
-start_trajectory_length(params) = nothing
-start_trajectory_length(params::IsokineticParams) = params.trajectory_length
 
 # Compiles, without running them, the programs that the warmup blocks of `adapter` from
 # `state` run with the backend of `target`, from arguments of the types and shapes the blocks
@@ -215,7 +212,7 @@ function adaptation_block!(adapter::PooledState, rngs, target, state, n)
     if last(adapter.history.refit)
         empty!(adapter.energies)
     else
-        metropolis_adjusted(alg) || push!(adapter.energies, host_energy(adapter.trace))
+        metropolis_adjusted(alg) || push!(adapter.energies, to_host(adapter.trace))
     end
     return adapter
 end
@@ -230,7 +227,7 @@ function window_block!(adapter::PooledState, rngs, target, state, n)
     )
     keep_block!(adapter, :window)
     keep_rule_block!(window_record, n)
-    push!(window.energies, host_energy(adapter.trace))
+    push!(window.energies, to_host(adapter.trace))
     window.steps += n
     return adapter
 end
@@ -287,8 +284,8 @@ end
 # of any other.
 rule_results(record::RuleRecord, n) =
     map(record.record, record.buffers, record.blocks, record.host.dims) do r, buffer, kept, dims
-        isnothing(kept) ? buffer : phase_result(r, buffer, kept, dims, record.host, n)
-    end
+    isnothing(kept) ? buffer : phase_result(r, buffer, kept, dims, record.host, n)
+end
 
 rule_record_on(move, ::Nothing) = nothing
 rule_record_on(move, record::RuleRecord) = RuleRecord(
@@ -312,7 +309,7 @@ end
 # storage: nothing for `Device()`, copies for `Host()`, and batch means for `Batched()`.
 phase_blocks(::Device, buffer, n) = nothing
 phase_blocks(::Host, buffer, n) = typeof(to_host(buffer))[]
-phase_blocks(::Batched, buffer, n) = batched_blocks(buffer, n)
+phase_blocks(::Batched, buffer, n) = BatchMeans(n)
 
 keep_host!(::Nothing, buffer) = nothing
 keep_host!(kept::AbstractVector, buffer) = push!(kept, to_host(buffer))
@@ -336,7 +333,7 @@ function final_block!(adapter::PooledState, rngs, target, state, d, n)
         adapter.step_size, alg, adapter.trace, d, adaptation_target(adaptation, alg)
     )
     adapter.step_size = capped_adapter(adapter.step_size, step_size_cap(adapter))
-    push!(adapter.energies, host_energy(adapter.trace))
+    push!(adapter.energies, to_host(adapter.trace))
     adapter.final_steps += n
     return adapter
 end
@@ -557,7 +554,7 @@ end
 
 phase_result(recorder, buffer, ::Nothing, dims, host, n) =
     rebuild_from(buffer, map(copy, leaves(buffer)))
-phase_result(recorder, buffer, blocks::BatchedBlocks, dims, host, n) = WindowBatches(blocks)
+phase_result(recorder, buffer, blocks::BatchMeans, dims, host, n) = blocks
 function phase_result(recorder, buffer, blocks, dims, host, n)
     result = init_buffer(map_settings(host_leaf, recorder), host.state, host.info, length(blocks) * n)
     foreach((b, x) -> copy_block!(result, x, dims, b), eachindex(blocks), blocks)
@@ -582,12 +579,9 @@ to_host(kernel::KineticKernel) = KineticKernel(kernel.alg, to_host(kernel.params
 `x`, an adapter or a state from [`KineticSamplers.to_host`](@ref), on the backend of `target`,
 sharing no memory with `x`, so that one checkpoint can be resumed more than once.
 """
-to_backend(target::Target, x) = fresh_on(target.backend, x)
+to_backend(target::Target, x) = to_backend(target.backend, to_host(x))
 to_backend(target::Target, adapter::PooledState) =
     on_backend(x -> to_backend(target.backend, x), to_host(adapter))
-
-fresh_on(::Nothing, x) = to_host(x)
-fresh_on(backend, x) = to_backend(backend, x)
 
 # A copy of `adapter` that shares its host values and holds its device values moved by `move`.
 function on_backend(move, adapter::PooledState)

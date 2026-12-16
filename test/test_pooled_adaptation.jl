@@ -36,29 +36,14 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             Θ = [fill(Float64(r), 1, K); reshape(collect(1.0:K), 1, K)]
             KineticSamplers.observe!(store, ha, Θ, -Θ)
             records, stride = expected[r]
-            store.records == records && store.stride == stride &&
-                all(
-                KineticSamplers.held_positions(store, i) ==
-                    [fill(records[i], 1, K); reshape(1:K, 1, K)] ==
-                    -KineticSamplers.held_grads(store, i)
-                    for i in eachindex(records)
-            )
+            held = KineticSamplers.held_records(store)
+            store.records == records && store.stride == stride && held.draws == -held.grads &&
+                all(k -> held.draws[:, :, k] == [records'; fill(k, 1, length(records))], 1:K)
         end
         @test all(agree)
         # The store holds one slot per record it can hold, and its records fill distinct slots.
         @test size(store.positions) == (2, KineticSamplers.store_capacity(ha, K) * K)
         @test allunique(store.slots)
-        # The slots of dropped records are zero.
-        free = setdiff(1:KineticSamplers.store_capacity(ha, K), store.slots)
-        @test !isempty(free)
-        for slot in free
-            columns = KineticSamplers.record_columns(slot, K)
-            @test iszero(store.positions[:, columns]) && iszero(store.grads[:, columns])
-        end
-        held = KineticSamplers.held_records(store)
-        @test size(held.draws) == (2, length(store.records), K)
-        @test held.draws == -held.grads
-        @test all(k -> held.draws[:, :, k] == [store.records'; fill(k, 1, length(store.records))], 1:K)
         @test_throws "a record of 3 chains for a store of $K" KineticSamplers.observe!(
             store, ha, zeros(2, 3), zeros(2, 3)
         )
@@ -468,7 +453,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         KineticSamplers.observe_block!(pstate, adapt, chains.θ .+ 1, chains, trace)
         @test pstate.history.record == [false, true]
         @test length(pstate.store.records) == 1
-        @test KineticSamplers.held_positions(pstate.store, 1) == chains.θ
+        @test KineticSamplers.held_records(pstate.store).draws[:, 1, :] == chains.θ
 
         # With every chain stuck, the step size shrinks by `stuck_shrink`, no chain restarts,
         # and the burn-in goes on past its limit.
@@ -678,7 +663,6 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         @test halved.halved == 10 / 1600
         @test halved.energy_var ≈ mean(abs2, errors[11:end]) / dim
         @test KineticSamplers.energy_statistics([halved_trace, trace], dim).halved == 10 / 3200
-        @test KineticSamplers.host_energy(halved_trace).step_halvings == halvings
         halvings[1:40] .= 1
         @test_throws "a fraction 0.025 of the steps were halved" KineticSamplers.check_energy(
             halved_trace, dim; target_energy_var

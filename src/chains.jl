@@ -67,9 +67,9 @@ end
 # Reactant extension adds the method of its target.
 function reposition!(ℓ, state, Θ)
     moved = ndims(Θ) == 1 ? log_density_state(ℓ, Θ) : stack_chains(
-        # `ntuple` keeps the chain index a plain integer under Reactant, which traces `map`.
-        ntuple(j -> log_density_state(ℓ, Θ[:, axes(Θ, 2)[j]]), size(Θ, 2))
-    )
+            # `ntuple` keeps the chain index a plain integer under Reactant, which traces `map`.
+            ntuple(j -> log_density_state(ℓ, Θ[:, axes(Θ, 2)[j]]), size(Θ, 2))
+        )
     foreach(assign_leaf!, (state.θ, state.logp, state.grad), (moved.θ, moved.logp, moved.grad))
     return state
 end

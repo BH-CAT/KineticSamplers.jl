@@ -247,88 +247,23 @@ start_buffer!(recorder::Union{RecordMoments, MonitoredMoments}, buffer) =
     foreach(x -> fill!(x, 0), buffer)
 
 """
-    BatchedMoments(center, inverse_mass)
-
-Records, as `MonitoredMoments`, the sums over a block's steps of the chains' monitored
-coordinates under `inverse_mass` minus `center` as `sums` and of their squares as
-`square_sums`, `J × K`, and the chains' log densities as `logp`, `n × K`. Its storage is
-`Batched()`: the warmup and [`KineticSamplers.run!`](@ref) add each block's sums to a
-`BatchMeans` on the host and keep the log densities, and its result is a `WindowBatches`.
-"""
-struct BatchedMoments{C, M}
-    center::C
-    inverse_mass::M
-end
-
-"""
     Batched()
 
-The storage of a [`BatchedMoments`](@ref) recorder: one block per buffer, started afresh each
-block, whose sums the warmup and [`KineticSamplers.run!`](@ref) add to batch means on the host.
+The storage of a [`MonitoredMoments`](@ref) recorder whose buffer holds the sums of one block,
+started afresh each block: the warmup and [`KineticSamplers.run!`](@ref) add them to a
+`BatchMeans` on the host, which is the recorder's result.
 """
 struct Batched end
 
-storage(::BatchedMoments) = Batched()
-
-function init_buffer(recorder::BatchedMoments, state, info, capacity)
-    sums = similar(state.θ, (Base.OneTo(monitored_count(recorder.inverse_mass)), axes(state.θ, 2)))
-    return (; moments_buffer(sums)..., logp = steps_buffer(state.logp, state, capacity))
-end
-
-function record!(recorder::BatchedMoments, buffer, i, state, info)
-    add_moments!(
-        buffer, centered(monitored_coordinates(recorder.inverse_mass, state.θ), recorder.center)
-    )
-    record_step!(buffer.logp, i, state.logp, state)
-    return nothing
-end
-
-function start_buffer!(recorder::BatchedMoments, buffer)
-    fill!(buffer.sums, 0)
-    fill!(buffer.square_sums, 0)
-    return nothing
-end
-
-"""
-    BatchedBlocks(batches, logps)
-
-The blocks of a [`BatchedMoments`](@ref) recorder on the host: their sums in the `BatchMeans`
-`batches`, and their log densities, one matrix per block.
-"""
-struct BatchedBlocks{M}
-    batches::BatchMeans
-    logps::Vector{M}
-end
-
-"""
-    WindowBatches(batches, logp)
-
-The result of a [`BatchedMoments`](@ref) recorder: the `BatchMeans` `batches` of its rows and
-the log densities `logp` of its steps, steps × chains.
-"""
-struct WindowBatches{M}
-    batches::BatchMeans
-    logp::M
-end
-
-WindowBatches(blocks::BatchedBlocks) = WindowBatches(blocks.batches, reduce(vcat, blocks.logps))
-
-# Host blocks of `n` steps of the `BatchedMoments` buffer `buffer`.
-batched_blocks(buffer, n) = BatchedBlocks(BatchMeans(n), typeof(to_host(buffer.logp))[])
-
-function keep_host!(kept::BatchedBlocks, buffer)
-    add_block!(kept.batches, Array{Float64}(buffer.sums), Array{Float64}(buffer.square_sums))
-    push!(kept.logps, Array(buffer.logp))
-    return kept
-end
+keep_host!(kept::BatchMeans, buffer) =
+    add_block!(kept, Array{Float64}(buffer.sums), Array{Float64}(buffer.square_sums))
 
 """
     WindowCoordinates(rows, inverse_mass, storage)
 
 Records the coordinates `rows` of the positions as `coordinates`, `length(rows) × n × K`,
-their projections on the directions of `inverse_mass` as `projections`, `r × n × K` (see
-`window_projections`; `r = 0` for a diagonal `inverse_mass`), and the log densities as `logp`,
-`n × K`.
+and their projections on the directions of `inverse_mass` as `projections`, `r × n × K` (see
+`window_projections`; `r = 0` for a diagonal `inverse_mass`).
 """
 struct WindowCoordinates{R, M, S}
     rows::R
@@ -341,7 +276,6 @@ function init_buffer(recorder::WindowCoordinates, state, info, capacity)
     return (;
         coordinates = similar(state.θ, (axes(recorder.rows, 1), steps, chains)),
         projections = similar(state.θ, (projection_axis(recorder.inverse_mass), steps, chains)),
-        logp = steps_buffer(state.logp, state, capacity),
     )
 end
 
@@ -349,7 +283,6 @@ function record!(recorder::WindowCoordinates, buffer, i, state, info)
     Θ = state.θ
     record_step!(buffer.coordinates, i, Θ[recorder.rows, :], state)
     record_step!(buffer.projections, i, window_projections(recorder.inverse_mass, Θ), state)
-    record_step!(buffer.logp, i, state.logp, state)
     return nothing
 end
 
@@ -455,7 +388,6 @@ end
 
 run_result(buffer, ::Nothing) = buffer
 run_result(buffer, host) = host
-run_result(buffer, host::BatchedBlocks) = WindowBatches(host)
 
 chain_generators(backend, rngs::AbstractVector) = backend_rngs(backend, rngs)
 chain_generators(backend, rng) = only(backend_rngs(backend, [rng]))
@@ -483,9 +415,9 @@ start_block!(storage, recorder, buffer) = start_buffer!(recorder, buffer)
 host_buffer(storage, recorder, buffer, state, info, n, block) = nothing
 host_buffer(::Host, recorder, buffer, state, info, n, block) =
     init_buffer(map_settings(host_leaf, recorder), to_host(state), to_host(info), n)
-host_buffer(::Batched, recorder, buffer, state, info, n, block) = batched_blocks(buffer, block)
+host_buffer(::Batched, recorder, buffer, state, info, n, block) = BatchMeans(block)
 
-steps_dimensions(buffer, ::Union{Nothing, BatchedBlocks}, blocks) = nothing
+steps_dimensions(buffer, ::Union{Nothing, BatchMeans}, blocks) = nothing
 steps_dimensions(buffer, host, blocks) =
     map((b, h) -> steps_dimension(b, h, blocks), leaves(buffer), leaves(host))
 
@@ -503,7 +435,7 @@ function steps_dimension(b, h, blocks)
 end
 
 copy_block!(::Nothing, buffer, dims, b) = nothing
-copy_block!(host::BatchedBlocks, buffer, dims, b) = keep_host!(host, buffer)
+copy_block!(host::BatchMeans, buffer, dims, b) = keep_host!(host, buffer)
 copy_block!(host, buffer, dims, b) =
     foreach((h, x, k) -> copy_leaf!(h, x, k, b), leaves(host), leaves(buffer), dims)
 

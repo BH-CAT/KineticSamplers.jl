@@ -204,26 +204,40 @@ function record_order(records, stored)
     return vec(sum(later_or_same; dims = 2))
 end
 
+"""
+    thin_records(ha::HistoryMassAdaptation, records, nrecords, stride, recording, K)
+
+The thinning of a store of records of `K` draws each (see [`HistoryMassAdaptation`](@ref)), whose
+slots hold the record numbers `records` (0 for none), after `nrecords` records at the stride
+`stride`, when one more arrives if `recording`. Returns `(; stored, storing, nrecords, stride)`:
+which slots keep their record, whether the new one is stored, and the new count and stride. It
+drops the oldest records a fit can no longer use, keeping at least `min_draws` draws, and then, if
+the store is full, every other one.
+"""
+function thin_records(ha::HistoryMassAdaptation, records, nrecords, stride, recording, K)
+    nrecords = nrecords + ifelse(recording, 1, 0)
+    storing = recording & (rem(nrecords, stride) == 0)
+    new = ifelse(storing, 1, 0)
+    stored = records .> 0
+    total = sum(stored) + new
+    age = record_order(records, stored)
+    dropped = stored .& (records .< window_start(ha, nrecords)) .&
+        (age .<= total - cld(ha.min_draws, K))
+    stored = stored .& .!dropped
+    halving = sum(stored) + new > store_capacity(ha, K)
+    newer = sum(stored) .- record_order(records, stored) .+ new
+    stored = stored .& (.!halving .| (rem.(newer, 2) .== 0))
+    return (; stored, storing, nrecords, stride = ifelse(halving, 2 * stride, stride))
+end
+
 function observe_mass(ha::HistoryMassAdaptation, ms::HistoryMassState, draw, θ, grad, kept)
     done = draw + 1
     keep = kept | !ha.skip_unmoved
     recording = keep & (done <= ha.last_fit) & (rem(done, ha.record_every) == 0)
-    nrecords = ms.nrecords + ifelse(recording, 1, 0)
-    storing = recording & (rem(nrecords, ms.stride) == 0)
-    new = ifelse(storing, 1, 0)
-    records = ms.records
-    stored = records .> 0
-    total = sum(stored) + new
-    # The oldest records before the window are dropped, keeping at least `min_draws`.
-    age = record_order(records, stored)
-    dropped = stored .& (records .< window_start(ha, nrecords)) .& (age .<= total - ha.min_draws)
-    stored = stored .& .!dropped
-    halving = sum(stored) + new > ha.capacity
-    newer = sum(stored) .- record_order(records, stored) .+ new
-    stored = stored .& (.!halving .| (rem.(newer, 2) .== 0))
-    stride = ifelse(halving, 2 * ms.stride, ms.stride)
+    (; stored, storing, nrecords, stride) =
+        thin_records(ha, ms.records, ms.nrecords, ms.stride, recording, 1)
     slot = min(minimum(ifelse.(stored, ha.capacity + 1, ms.slots)), ha.capacity)
-    records = ifelse.(stored, records, 0)
+    records = ifelse.(stored, ms.records, 0)
     records = ifelse.(storing .& (ms.slots .== slot), nrecords, records)
     # The buffers are updated in place: copying d × capacity arrays per draw is too costly.
     draws, grads = ms.draws, ms.grads

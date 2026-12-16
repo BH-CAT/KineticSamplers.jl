@@ -703,13 +703,6 @@ block_energy(alg, trace, d) = haskey(trace, :energy_error) ? energy_statistics(t
 
 mean_of(x) = sum(x) / length(x)
 
-function median_of(x)
-    isempty(x) && throw(ArgumentError("the median of no values is undefined"))
-    s = sort(vec(x))
-    n = length(s)
-    return isodd(n) ? s[(n + 1) ÷ 2] : (s[n ÷ 2] + s[n ÷ 2 + 1]) / 2
-end
-
 const DEFAULT_MASS = HistoryMassAdaptation(; max_rank = 100, max_wide = 80)
 
 """
@@ -819,7 +812,7 @@ the number of records so far, the stride (see [`HistoryMassAdaptation`](@ref)) a
 matrices hold the records in the element type of the store (see `store_eltype`) and are
 allocated, with one slot per record the store can hold, when the first record is stored.
 `T` is the element type of the positions, in which the records are read back, and `M` the
-type of the matrices. The columns of the slots that hold no record are zero.
+type of the matrices.
 """
 mutable struct PooledMassStore{T, M}
     positions::M
@@ -848,15 +841,6 @@ held_columns(store::PooledMassStore, held) =
     Int[c for i in held for c in record_columns(store.slots[i], store.chains)]
 
 """
-    held_positions(store::PooledMassStore, i)
-    held_grads(store::PooledMassStore, i)
-
-Views of the positions and gradients (`d × K`) of the `i`-th stored record of `store`.
-"""
-held_positions(store::PooledMassStore, i) = view(store.positions, :, held_columns(store, (i,)))
-held_grads(store::PooledMassStore, i) = view(store.grads, :, held_columns(store, (i,)))
-
-"""
     observe!(store::PooledMassStore, ha::HistoryMassAdaptation, Θ, G)
 
 Counts the chains' positions `Θ` and gradients `G` as one record of `store`, stored if the
@@ -869,33 +853,16 @@ function observe!(store::PooledMassStore, ha::HistoryMassAdaptation, Θ, G)
     K == store.chains || throw(
         DimensionMismatch("a record of $K chains for a store of $(store.chains)")
     )
-    store.nrecords += 1
-    storing = rem(store.nrecords, store.stride) == 0
-    held = length(store.records)
-    before_window = count(<(window_start(ha, store.nrecords)), store.records)
-    drop = max(min(before_window, held + storing - cld(ha.min_draws, K)), 0)
-    keep = (1:held) .> drop
-    if count(keep) + storing > store_capacity(ha, K)
-        kept = findall(keep)
-        newer = length(kept) .- (1:length(kept)) .+ storing
-        keep[kept[isodd.(newer)]] .= false
-        store.stride *= 2
-    end
-    for slot in store.slots[.!keep]
-        columns = record_columns(slot, K)
-        store.positions[:, columns] .= 0
-        store.grads[:, columns] .= 0
-    end
-    store.slots = store.slots[keep]
-    store.records = store.records[keep]
+    (; stored, storing, nrecords, stride) =
+        thin_records(ha, store.records, store.nrecords, store.stride, true, K)
+    store.nrecords, store.stride = nrecords, stride
+    store.slots = store.slots[stored]
+    store.records = store.records[stored]
     if storing
         slots = store_capacity(ha, K)
         if size(store.positions, 2) == 0
-            # Zeroed, as are the slots of dropped records: the fits select columns by
-            # products with 0/1 weights (see `stiff_draws`), so every slot must hold finite
-            # values.
-            store.positions = fill!(similar(store.positions, (size(Θ, 1), slots * K)), 0)
-            store.grads = fill!(similar(store.grads, (size(Θ, 1), slots * K)), 0)
+            store.positions = similar(store.positions, (size(Θ, 1), slots * K))
+            store.grads = similar(store.grads, (size(Θ, 1), slots * K))
         end
         slot = findfirst(∉(store.slots), 1:slots)
         isnothing(slot) && error("the store of $slots records has no free slot")
@@ -1207,16 +1174,6 @@ current_parameters(
 
 current_step_size(pstate::PooledState) =
     min(step_size(pstate.step_size), step_size_cap(pstate))
-
-"""
-    KineticSamplers.parameters(adapt::PooledAdaptation, pstate)
-
-The parameters reached: the adapted step size (the averaged iterate for
-[`DualAveraging`](@ref)) at most the
-curvature cap, the inverse mass and, for MAMS and MCLMC, the current trajectory length.
-"""
-parameters(adapt::PooledAdaptation, pstate::PooledState) =
-    sampler_parameters(adapt, pstate, capped_step_size(pstate), fitted_mass(pstate.fit))
 
 capped_step_size(pstate::PooledState) =
     min(adapted_step_size(pstate.step_size), step_size_cap(pstate))
@@ -1850,31 +1807,33 @@ A rule defines this method.
 """
 function fit_trajectory_length end
 
-# The rows of `AutocorrelationTrajectory`'s windows (see `WindowCoordinates`, `BatchedMoments`).
+# The rows of `AutocorrelationTrajectory`'s windows (see `WindowCoordinates`, `MonitoredMoments`).
 function recorders(rule::AutocorrelationTrajectory, alg, params, Θ)
     inverse_mass = params.inverse_mass
+    stats = RecordStats(; storage = Host())
     m = window_coordinates(rule, alg)
     if m === :all
         Y = monitored_coordinates(inverse_mass, Θ)
         center = convert(Vector{eltype(Θ)}, vec(sum(Y; dims = 2)) ./ size(Y, 2))
-        return (; rows = BatchedMoments(center, inverse_mass))
+        return (; rows = MonitoredMoments(center, inverse_mass, Batched()), stats)
     end
     d = size(Θ, 1)
     coordinates = unique(round.(Int, range(1, d; length = min(m, d))))
-    return (; rows = WindowCoordinates(coordinates, inverse_mass, Host()))
+    return (; rows = WindowCoordinates(coordinates, inverse_mass, Host()), stats)
 end
 
 function fit_trajectory_length(rule::AutocorrelationTrajectory, alg, recorded, params)
-    times = window_times(recorded.recorders.rows, params.inverse_mass)
+    (; rows, stats) = recorded.recorders
+    times = recorded_window_times(rows, stats.logp, params.inverse_mass)
     L = window_trajectory_length(rule, alg, times, params.step_size, params.trajectory_length)
     return (; times..., trajectory_length = L)
 end
 
-window_times(rows::NamedTuple, inverse_mass) = window_times(
-    rows.coordinates, rows.projections[projected_columns(inverse_mass), :, :], rows.logp
+recorded_window_times(rows::NamedTuple, logp, inverse_mass) = window_times(
+    rows.coordinates, rows.projections[projected_columns(inverse_mass), :, :], logp
 )
-window_times(rows::WindowBatches, inverse_mass) = streamed_window_times(
-    rows.batches, length(only(mass_axes(inverse_mass))), projected_columns(inverse_mass), rows.logp
+recorded_window_times(rows::BatchMeans, logp, inverse_mass) = streamed_window_times(
+    rows, length(only(mass_axes(inverse_mass))), projected_columns(inverse_mass), logp
 )
 
 # The fit of `rule` from a window, checked.
@@ -1892,10 +1851,3 @@ function window_fit(rule, alg, recorded, params)
     )
     return fit
 end
-
-host_energy(trace) = (;
-    energy_error = Array(trace.energy_error),
-    diverged = haskey(trace, :diverged) ? Array(trace.diverged) : falses(size(trace.energy_error)),
-    step_halvings = haskey(trace, :step_halvings) ? Array(trace.step_halvings) :
-        zeros(Int, size(trace.energy_error)),
-)
