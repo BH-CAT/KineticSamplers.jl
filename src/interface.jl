@@ -398,16 +398,21 @@ end
 
 Called by the [`KineticSamplers.step_warmup!`](@ref) that ends the warmup of `adapter` with
 `alg`, unless [`KineticSamplers.init_adaptation`](@ref) was called with `check = false`; it
-throws if the warmup reached parameters `alg` should not sample with. By default it does nothing.
-For [`MCLMC`](@ref) it runs [`check_energy`](@ref) on the blocks of the warmup's last phase
-(the windows, the final phase, or the adaptation blocks after the last refit), aiming at the
-adaptation's `target_energy_var`.
+warns if the warmup reached parameters `alg` should not sample with. By default it does nothing.
+For [`MCLMC`](@ref) it warns if the blocks of the warmup's last phase (the windows, the final
+phase, or the adaptation blocks after the last refit) are beyond the limits of
+[`check_energy`](@ref), for the adaptation's `target_energy_var`.
 """
 warmup_check(alg, adapter) = nothing
-warmup_check(alg::MCLMC, adapter::PooledState) = check_energy(
-    adapter.energies, size(adapter.ends, 1);
-    target_energy_var = adaptation_target(adapter.adaptation, alg)
-)
+function warmup_check(alg::MCLMC, adapter::PooledState)
+    problem = energy_problem(
+        energy_statistics(adapter.energies, size(adapter.ends, 1));
+        target_energy_var = adaptation_target(adapter.adaptation, alg)
+    )
+    isnothing(problem) ||
+        @warn "sampling at the warmup's step size may give biased draws: in its last phase, $problem"
+    return nothing
+end
 
 """
     KineticSamplers.warmup_done(adapter)

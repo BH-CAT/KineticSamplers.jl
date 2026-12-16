@@ -293,10 +293,10 @@ refit the inverse mass is fixed and only the step size adapts.
 
 A block is a fixed number of steps, set when the block run is compiled; by default the warmup
 has about 300 blocks. The step-size rules update once per block, so they need enough blocks; a
-longer block only makes each update less noisy. Refits must be at least `min_refit_blocks`
-blocks apart, and the last one as far from the end of the adaptation (10 by default), so that
-the step size settles after each;
-[`KineticSamplers.init`](@ref) throws otherwise.
+longer block only makes each update less noisy. Refits run at least `min_refit_blocks` blocks
+apart (10 by default), so that the step size settles after each. If the schedule puts them, or
+the last one and the end of the adaptation, closer together, the warmup warns that it is short,
+and some refits run later than scheduled or not at all.
 
 ## The inverse mass
 
@@ -371,9 +371,10 @@ steps, and the mean energy error. The warmup history holds them for every block.
 sampling steps, [`check_energy`](@ref)`(state)` throws when the variance of the last block
 exceeds 4 times the target or more than 1% of its steps diverge or are halved, so that a run
 whose step size is too large where the chains are stops instead of producing biased draws. The
-`step_warmup!` that ends an MCLMC warmup runs this check (see [`KineticSamplers.warmup_check`](@ref)) on the blocks of its last phase, which
-run at the adapted step size: the final phase if there is one, else the last window, else the
-adaptation blocks after the last refit. `init_adaptation(…; check = false)` turns it off.
+`step_warmup!` that ends an MCLMC warmup warns by the same limits (see
+[`KineticSamplers.warmup_check`](@ref)) about the blocks of its last phase, which run at the
+adapted step size: the final phase if there is one, else the last window, else the adaptation
+blocks after the last refit. `init_adaptation(…; check = false)` turns it off.
 
 The energy error variance cannot see a few stiff directions (see
 [Stiff modes in MCLMC](@ref)), so a run that passes the check can still be biased along them.

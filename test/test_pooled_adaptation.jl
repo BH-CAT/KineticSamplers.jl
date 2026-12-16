@@ -593,6 +593,17 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         @test 1 < length(fits) < length(adapt.refits)
     end
 
+    @testset "a warmup too short for its refits runs" begin
+        adapt = KineticSamplers.PooledAdaptation(1000; block = 10, window = 0)
+        _, _, history = @test_logs (:warn, r"the warmup is short for its refits") match_mode = :any pooled_warmup(
+            rngs(), ℓ, adapt, MCLMC(), Θ; check = false
+        )
+        @test last(history.steps) == 1000
+        fits = history.steps[history.refit]
+        @test !isempty(fits)
+        @test all(>=(adapt.min_refit_blocks * 10), diff(fits))
+    end
+
     @testset "a warmup without a refit warns once" begin
         adapt =
             KineticSamplers.PooledAdaptation(
@@ -643,11 +654,12 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
                 4000; block = 10, window, target_energy_var = 1.0e-9,
                 step_size_rule = KineticSamplers.EnergyNewton(; max_factor = 1.001)
             )
-            @test_throws "energy error variance per dimension" pooled_warmup(
+            warning = (:warn, r"may give biased draws.*energy error variance per dimension")
+            _, params, _ = @test_logs warning match_mode = :any pooled_warmup(
                 rngs(), ℓ, stuck, MCLMC(), Θ
             )
-            _, params, _ = pooled_warmup(rngs(), ℓ, stuck, MCLMC(), Θ; check = false)
-            @test params.step_size > 0
+            _, unchecked, _ = pooled_warmup(rngs(), ℓ, stuck, MCLMC(), Θ; check = false)
+            @test KineticSamplers.leaves(params) == KineticSamplers.leaves(unchecked)
         end
     end
 
@@ -675,15 +687,15 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             KineticSamplers.PooledAdaptation(100; block = 7),
             MCLMC()
         ) == 7
-        @test_throws "fewer than min_refit_blocks = 10, so the step size cannot settle" KineticSamplers.init(
+        @test_logs (:warn, r"7.5 blocks of 20 steps apart.*needs num_warmup = 4000") KineticSamplers.init(
             KineticSamplers.PooledAdaptation(3000; block = 20), MCLMC(), Θ
         )
-        @test_throws "fewer than min_refit_blocks = 10" KineticSamplers.init(
+        @test_logs (:warn, r"fewer than min_refit_blocks = 10") KineticSamplers.init(
             KineticSamplers.PooledAdaptation(3000; block = 10, refits = (0.5, 0.99)), MCLMC(), Θ
         )
-        @test KineticSamplers.init(
+        @test_logs KineticSamplers.init(
             KineticSamplers.PooledAdaptation(3000; block = 20, min_refit_blocks = 5), MCLMC(), Θ
-        ) isa KineticSamplers.PooledState
+        )
         @test_throws "min_refit_blocks must be a nonnegative integer" KineticSamplers.PooledAdaptation(
             6000; min_refit_blocks = 2.5
         )

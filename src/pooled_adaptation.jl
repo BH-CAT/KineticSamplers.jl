@@ -19,8 +19,9 @@ example [`MCLMC`](@ref) without step halvings). Every length and fraction of the
 `window`, `final`, `mass.num_warmup` and so `mass.stiff.from`) counts steps, calls of
 [`KineticSamplers.step!`](@ref) (for MAMS, transitions),
 whatever the number of gradients each one takes. By default `block` gives about 300 blocks per
-warmup. Consecutive refits, and the last refit and the end of the adaptation, must be at least
-`min_refit_blocks` blocks apart. After each block, the adaptation:
+warmup. If consecutive refits, or the last refit and the end of the adaptation, are fewer than
+`min_refit_blocks` blocks apart, the warmup warns and runs refits later than scheduled, or not
+at all. After each block, the adaptation:
 
 - finds the stuck chains: a chain is stuck once its position, compared at the start and end
   of each block, has stayed the same over consecutive blocks of at least 10 steps in all, one
@@ -304,18 +305,20 @@ The fewest and most steps of `alg` in a block of default length: `(1, 100)` by d
 block_range(alg) = (1, 100)
 block_range(::MCLMC) = (10, 1000)
 
-function check_refit_spacing(adapt::PooledAdaptation, alg)
+# Warns if the refits are scheduled too close together for `min_refit_blocks`. They then run
+# later than scheduled (see `refit_spaced`), and some may not run.
+function warn_refit_spacing(adapt::PooledAdaptation, alg)
     isempty(adapt.refits) && return nothing
-    blocks = adapt.num_warmup * minimum(diff([0; adapt.refits; 1])) / block_length(adapt, alg)
-    minimum_blocks = adapt.min_refit_blocks
-    blocks >= minimum_blocks || blocks ≈ minimum_blocks || throw(
-        ArgumentError(
-            "the closest refits, or the last one and the end of the adaptation, are about " *
-                "$(round(blocks; digits = 1)) blocks of $(block_length(adapt, alg)) apart, " *
-                "fewer than min_refit_blocks = $minimum_blocks, so the step size cannot " *
-                "settle; use a shorter block or refits further apart"
-        )
-    )
+    (; num_warmup, min_refit_blocks) = adapt
+    n = block_length(adapt, alg)
+    closest = minimum(diff([0; adapt.refits; 1]))
+    blocks = num_warmup * closest / n
+    blocks >= min_refit_blocks || blocks ≈ min_refit_blocks || @warn "the warmup is short " *
+        "for its refits of the inverse mass: the closest, or the last one and the end of the " *
+        "adaptation, are $(round(blocks; digits = 1)) blocks of $n steps apart, fewer than " *
+        "min_refit_blocks = $min_refit_blocks, so some refits run later than scheduled or not " *
+        "at all, and the step size may not settle after the last one; with blocks of $n steps " *
+        "this schedule needs num_warmup = $(ceil(Int, round(min_refit_blocks * n / closest; digits = 6)))"
     return nothing
 end
 
@@ -675,7 +678,8 @@ throws if more than a fraction `max_divergent` of the steps diverged, if more th
 `max_halved` were halved, or if the energy error variance per dimension exceeds `factor` times
 `target_energy_var`. Between blocks of sampling, it stops a run whose step size has become too
 large for where the chains are, instead of letting it continue with biased draws;
-the warmup of [`MCLMC`](@ref) applies it at its end (see [`KineticSamplers.warmup_check`](@ref)).
+the warmup of [`MCLMC`](@ref) warns at its end by the same limits (see
+[`KineticSamplers.warmup_check`](@ref)).
 
 Where the variance follows `h⁶`, `factor = 4` is a step size about 26% above the one that
 reaches the target, beyond the scatter of a block of a few hundred steps. A diverged step keeps
@@ -688,20 +692,27 @@ function check_energy(
         max_halved = 0.01
     )
     statistics = energy_statistics(trace, d)
-    (; energy_var, divergent, halved) = statistics
-    divergent <= max_divergent || error(
-        "a fraction $divergent of the steps diverged, above max_divergent = $max_divergent"
-    )
-    halved <= max_halved || error(
-        "a fraction $halved of the steps were halved, above max_halved = $max_halved: the " *
-            "step size is too large where the chains are"
-    )
-    energy_var <= factor * target_energy_var || error(
-        "the energy error variance per dimension is $energy_var, above factor × " *
-            "target_energy_var = $(factor * target_energy_var): the step size is too large " *
-            "where the chains are"
-    )
+    problem = energy_problem(statistics; target_energy_var, factor, max_divergent, max_halved)
+    isnothing(problem) || error(problem)
     return statistics
+end
+
+# What is wrong with the `energy_statistics` `statistics` by the limits of `check_energy`, or
+# `nothing`.
+function energy_problem(
+        statistics; target_energy_var, factor = 4, max_divergent = 0.01, max_halved = 0.01
+    )
+    (; energy_var, divergent, halved) = statistics
+    divergent <= max_divergent ||
+        return "a fraction $divergent of the steps diverged, above max_divergent = $max_divergent"
+    halved <= max_halved ||
+        return "a fraction $halved of the steps were halved, above max_halved = $max_halved: " *
+        "the step size is too large where the chains are"
+    energy_var <= factor * target_energy_var ||
+        return "the energy error variance per dimension is $energy_var, above factor × " *
+        "target_energy_var = $(factor * target_energy_var): the step size is too large where " *
+        "the chains are"
+    return nothing
 end
 
 block_energy(alg, trace, d) = haskey(trace, :energy_error) ? energy_statistics(trace, d) :
@@ -1153,7 +1164,7 @@ function init(
     adapt.curvature_cap === true && metropolis_adjusted(alg) &&
         throw(ArgumentError("the curvature cap limits the step size of MCLMC only, got $alg"))
     check_sampler_methods(adapt, alg)
-    check_refit_spacing(adapt, alg)
+    warn_refit_spacing(adapt, alg)
     something(adapt.refit_window, 0) > 0 && !(alg isa MCLMC) && throw(
         ArgumentError("refit_window sets the trajectory length of MCLMC during adaptation, got $alg")
     )
