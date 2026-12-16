@@ -98,15 +98,19 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         X = rotation * (sqrt.(λ) .* randn(Xoshiro(8), d6, steps6 * chains6))
         draws = reshape(X, d6, steps6, chains6)
         grads = reshape(-(rotation * Diagonal(1 ./ λ) * rotation') * X, d6, steps6, chains6)
-        previous = KineticSamplers.init_inverse_mass(mass, ones(d6), zeros(d6))
+        previous = KineticSamplers.init_inverse_mass(mass, ones(d6))
         fit(draws, grads) =
-            KineticSamplers.fit_inverse_mass(mass, nothing, (; draws, grads, steps = 500), previous)
+            KineticSamplers.fit_inverse_mass!!(mass, nothing, (; draws, grads), previous)
         spaced = KineticSamplers.fit_selection(steps6, mass.max_fit_draws ÷ chains6)
         full = fit(draws, grads)
         @test count(!isone, full.inverse_mass.vals) > 0
-        @test KineticSamplers.leaves(full) ==
-            KineticSamplers.leaves(fit(draws[:, spaced, :], grads[:, spaced, :]))
-        @test isnothing(fit(draws[:, 1:5, :], grads[:, 1:5, :]))
+        @test length(spaced) == 12 && extrema(spaced) == (1, 30)
+        low_rank, _ = KineticSamplers.fit_draws(
+            mass, draws[:, spaced, :], grads[:, spaced, :], previous.inverse_mass, 500, previous.stiff
+        )
+        @test KineticSamplers.leaves(full.inverse_mass) == KineticSamplers.leaves(low_rank)
+        @test all(r -> r.storage.discard == mass.discard, KineticSamplers.recorders(mass, MCLMC()))
+        @test fit(draws[:, 1:5, :], grads[:, 1:5, :]) === previous
         # Wrappers give the fit of the plain arrays; other axes than 1-based throw.
         for wrap in (x -> view(x, :, :, :), x -> PermutedDimsArray(permutedims(x, (1, 3, 2)), (1, 3, 2)))
             @test KineticSamplers.leaves(fit(wrap(draws), wrap(grads))) == KineticSamplers.leaves(full)
@@ -117,6 +121,38 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             draws, grads[:, 2:end, :]
         )
         @test_throws "fewer than one per chain for 30 chains" fit(zeros(d6, 2, 30), zeros(d6, 2, 30))
+    end
+
+    @testset "an InverseMassTuner fits what its recording holds" begin
+        target = CorrelatedGaussian(zeros(3), Diagonal([0.1, 1.0, 20.0]))
+        mass = KineticSamplers.HistoryMassAdaptation(; record_every = 10, min_draws = 12)
+        kernel = KineticSamplers.KineticKernel(
+            MCLMC(), KineticSamplers.IsokineticParams(0.3, 1.5, ones(3))
+        )
+        generators = Xoshiro.(1:2)
+        state = KineticSamplers.init(generators, target, kernel, randn(Xoshiro(3), 3, 2))
+        tuner = KineticSamplers.InverseMassTuner(mass, kernel)
+        start = KineticSamplers.init_inverse_mass(mass, ones(3))
+        mass_leaves(x) = KineticSamplers.leaves(x)
+        started = KineticSamplers.init_inverse_mass(kernel, tuner, target)
+        @test mass_leaves(started.params.inverse_mass) == mass_leaves(start.inverse_mass)
+        @test started.params.step_size == 0.3
+        run(n) = KineticSamplers.run!(
+            generators, target, kernel, state, n; record = (;), block = 10, tuner.recording
+        )
+        # The newer 5 of 10 steps of 2 chains are fewer than 12 draws.
+        run(100)
+        unfitted = KineticSamplers.fit_inverse_mass!!(kernel, tuner, target)
+        @test mass_leaves(unfitted.params.inverse_mass) == mass_leaves(start.inverse_mass)
+        run(900)
+        expected = KineticSamplers.fit_inverse_mass!!(
+            mass, target, KineticSamplers.recorded(tuner.recording), start
+        )
+        refit = KineticSamplers.fit_inverse_mass!!(kernel, tuner, target)
+        @test refit.alg === kernel.alg
+        @test refit.params.step_size == 0.3 && refit.params.trajectory_length == 1.5
+        fitted = refit.params.inverse_mass
+        @test mass_leaves(fitted) == mass_leaves(expected.inverse_mass) != mass_leaves(start.inverse_mass)
     end
 
     d, K = 8, 4
@@ -299,7 +335,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         )
     end
 
-    @testset "tune! follows the warmup's step sizes: $(nameof(typeof(alg)))" for (alg, params, kw) in [
+    @testset "tune!! follows the warmup's step sizes: $(nameof(typeof(alg)))" for (alg, params, kw) in [
             (WALNUTS(), WalnutsParams(0.3, ones(6)), (;)),
             (MCLMC(), KineticSamplers.IsokineticParams(0.3, sqrt(6), ones(6)), (; curvature_cap = false)),
         ]
@@ -324,10 +360,29 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             if b > 1 && history.burn_in[b - 1] && !history.burn_in[b]
                 tuner = KineticSamplers.StepSizeTuner(alg, history.step_size[b])
             end
-            KineticSamplers.tune!(tuner, map(x -> x[(b - 1) * n .+ (1:n), :], stats), state)
+            block_stats = map(x -> x[(b - 1) * n .+ (1:n), :], stats)
+            tuned = KineticSamplers.tune!!(kernel, tuner, block_stats)
+            @test tuned.params.inverse_mass === kernel.params.inverse_mass
+            tuned.params.step_size
         end
         @test replayed[begin:(end - 1)] == history.step_size[(begin + 1):end]
         @test KineticSamplers.adapted_step_size(tuner) == kernel.params.step_size
+        start = KineticSamplers.KineticKernel(alg, params)
+        adapted = KineticSamplers.adapted_step_size(start, tuner)
+        @test adapted.params.step_size == kernel.params.step_size
+        @test adapted.params.inverse_mass === params.inverse_mass
+    end
+
+    @testset "with_params replaces parameters of a struct and of a named tuple" begin
+        inverse_mass = LowRankInverseMass(ones(2), zeros(2, 1), ones(1))
+        for params in (WalnutsParams(0.1, ones(2)), (; step_size = 0.1, inverse_mass = ones(2)))
+            kernel = KineticSamplers.with_params(
+                KineticSamplers.KineticKernel(WALNUTS(), params), (; inverse_mass)
+            )
+            @test KineticSamplers.mass_dimension(kernel.params.inverse_mass) == 2
+            @test kernel.params.inverse_mass === inverse_mass && kernel.params.step_size == 0.1
+            @test nameof(typeof(kernel.params)) == nameof(typeof(params))
+        end
     end
 
     @testset "StepSizeTuner targets" begin
@@ -369,7 +424,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             window_rngs, target, window_kernel, window_state, window_steps; record, block = n
         )
         fit = KineticSamplers.fit_trajectory_length(
-            rule, alg, (; window_steps, spacing = 1, recorders = recorded), params
+            rule, alg, recorded, params
         )
         @test fit.trajectory_length == estimate
     end

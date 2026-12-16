@@ -10,76 +10,84 @@ with a step size and an inverse mass, and adapt the step size after every `block
 
 ## A diagonal inverse mass from growing windows
 
-As in Stan, each window but the first and last ends with a fit of the inverse mass from its
-draws. `windows` counts blocks:
+As in Stan, each window but the first and last ends with a fit of the inverse mass, the variances of
+its draws shrunk toward `1e-3`. The fit is a mass rule (see [Mass rules](@ref)): `recorders` names
+what it needs, here sums that stay on the chains' backend, and `fit_inverse_mass!!` gets their
+results.
 
 ```julia
-using ConstructionBase: setproperties
-using KineticSamplers: Host, KineticKernel, RecordPositions, RecordStats, StepSizeTuner,
-    adapted_step_size, getparams, run!, tune!
-using Statistics: var
+using KineticSamplers: KineticSamplers, RecordMoments
 
-function windowed_warmup!(rngs, target, kernel, state; block, windows = [15, 5, 10, 20, 40, 100, 10])
-    (; alg, params) = kernel
-    record = (; stats = RecordStats(), draws = RecordPositions(; storage = Host()))
-    Θ = Array(getparams(state))
-    d, K = size(Θ)
+struct VarianceMass end
+
+KineticSamplers.recorders(::VarianceMass, alg) = (; moments = RecordMoments())
+
+function KineticSamplers.fit_inverse_mass!!(::VarianceMass, target, recorded, previous)
+    (; sums, square_sums, steps) = recorded.moments    # d × K, d × K and K
+    n = sum(steps)
+    means = sum(sums; dims = 2) ./ n
+    variances = sum(square_sums; dims = 2) ./ n .- means .^ 2
+    return ((n .* variances .+ 5.0e-3) ./ (n + 5))[:, 1]
+end
+```
+
+A [`KineticSamplers.InverseMassTuner`](@ref) records what the rule needs over the blocks of a
+window, and [`KineticSamplers.fit_inverse_mass!!`](@ref) fits it. `windows` counts blocks:
+
+```julia
+using KineticSamplers: InverseMassTuner, RecordStats, StepSizeTuner, adapted_step_size,
+    fit_inverse_mass!!, run!, tune!!
+
+function windowed_warmup!(
+        rngs, target, kernel, state; block, windows = [15, 5, 10, 20, 40, 100, 10],
+        mass = VarianceMass(),
+    )
+    record = (; stats = RecordStats())
     for (i, blocks) in enumerate(windows)
-        tuner = StepSizeTuner(alg, params.step_size)
-        draws = similar(Θ, d, blocks * block, K)
-        for b in 1:blocks
-            out = run!(rngs, target, KineticKernel(alg, params), state, block; record)
-            params = setproperties(params; step_size = tune!(tuner, out.stats, state))
-            draws[:, ((b - 1) * block + 1):(b * block), :] = out.draws
+        steps = StepSizeTuner(kernel.alg, kernel.params.step_size)
+        masses = InverseMassTuner(mass, kernel)
+        for _ in 1:blocks
+            (; stats) = run!(rngs, target, kernel, state, block; record, masses.recording)
+            kernel = tune!!(kernel, steps, stats)
         end
-        params = setproperties(params; step_size = adapted_step_size(tuner))
+        kernel = adapted_step_size(kernel, steps)
         if 1 < i < length(windows)
-            params = setproperties(params; inverse_mass = vec(var(draws; dims = (2, 3))))
+            kernel = fit_inverse_mass!!(kernel, masses, target)
         end
     end
-    return KineticKernel(alg, params)
+    return kernel
 end
 ```
 
 ## Frequent low-rank fits
 
 As in nutpie, this fits a [`LowRankInverseMass`](@ref) often, after the blocks in `fits`, from the
-draws and gradients of the newer half of the blocks so far:
+draws and gradients at the ends of the newer half of the blocks so far. The rule's recorders ask
+for that half, so the tuner frees the older blocks:
 
 ```julia
-using KineticSamplers: HistoryMassAdaptation, RecordGradients, fit_inverse_mass, fitted_mass,
-    init_inverse_mass
+using KineticSamplers: HistoryMassAdaptation, init_inverse_mass
 
 function low_rank_warmup!(
         rngs, target, kernel, state; block, blocks = 200, fits = [10:2:60; 70:10:160],
-        mass = HistoryMassAdaptation(; max_rank = 100, max_wide = 80),
+        mass = HistoryMassAdaptation(; max_rank = 100, max_wide = 80, record_every = block),
     )
-    (; alg, params) = kernel
-    tuner = StepSizeTuner(alg, params.step_size)
-    record = (;
-        stats = RecordStats(), draws = RecordPositions(; storage = Host()),
-        grads = RecordGradients(; storage = Host()),
-    )
-    Θ = Array(getparams(state))
-    d, K = size(Θ)
-    draws, grads = similar(Θ, d, blocks * block, K), similar(Θ, d, blocks * block, K)
-    fit = init_inverse_mass(mass, params.inverse_mass, Θ[:, 1])
+    record = (; stats = RecordStats())
+    steps = StepSizeTuner(kernel.alg, kernel.params.step_size)
+    masses = InverseMassTuner(mass, kernel)
+    kernel = init_inverse_mass(kernel, masses, target)
     for b in 1:blocks
-        params = setproperties(params; inverse_mass = fitted_mass(fit))
-        out = run!(rngs, target, KineticKernel(alg, params), state, block; record)
-        params = setproperties(params; step_size = tune!(tuner, out.stats, state))
-        steps = b * block
-        draws[:, (steps - block + 1):steps, :] = out.draws
-        grads[:, (steps - block + 1):steps, :] = out.grads
+        (; stats) = run!(rngs, target, kernel, state, block; record, masses.recording)
+        kernel = tune!!(kernel, steps, stats)
         if b in fits
-            newer = (b ÷ 2 * block + 1):steps
-            recorded = (; draws = view(draws, :, newer, :), grads = view(grads, :, newer, :), steps)
-            fit = fit_inverse_mass(mass, target, recorded, fit)
+            kernel = fit_inverse_mass!!(kernel, masses, target)
         end
     end
-    return KineticKernel(alg, setproperties(params; step_size = adapted_step_size(tuner)))
+    return adapted_step_size(kernel, steps)
 end
 ```
+
+Either loop takes any mass rule. While a rule has too few draws, the inverse mass stays as it is.
 
 ## Running a loop
 
@@ -87,7 +95,7 @@ end
 gradients:
 
 ```julia
-using KineticSamplers: WALNUTS, WalnutsParams, init
+using KineticSamplers: KineticKernel, WALNUTS, WalnutsParams, init
 using Random: Xoshiro
 
 d, K = size(Θ)
@@ -113,4 +121,5 @@ With Reactant, pass a [`Target`](@ref) with the `AutoReactant` backend in place 
 
 Unlike [`PooledAdaptation`](@ref), these loops do not restart stuck chains, fit the trajectory
 length (see [Retuning after a run](@ref)) or limit the MCLMC step size by the curvature of the
-target, and they keep every draw they fit from in host memory.
+target. The low-rank loop holds the newer half of its records in host memory, which grows with the
+warmup, while `PooledAdaptation` holds at most `mass.capacity` draws.

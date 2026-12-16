@@ -86,6 +86,7 @@ LowRankMassAdaptation
 HistoryMassAdaptation
 HostMassAdaptation
 HostMassStore
+InverseMassTuner
 refit!
 StiffDirections
 ```
@@ -94,7 +95,7 @@ StiffDirections
 
 ```@docs
 StepSizeTuner
-tune!
+tune!!
 adapted_step_size
 DualAveraging
 walnutpie_step_size_rule
@@ -116,6 +117,7 @@ RecordPositions
 RecordGradients
 RecordStats
 RecordMoments
+Recording
 storage
 Device
 Host

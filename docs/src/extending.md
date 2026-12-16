@@ -105,38 +105,26 @@ default_final_length
 
 The `mass` of a [`PooledAdaptation`](@ref) is a rule that fits the inverse mass at each refit:
 [`HistoryMassAdaptation`](@ref) by default, or any value with a method of
-[`fit_inverse_mass`](@ref). The rule names what it needs with its own recorders (see
+[`fit_inverse_mass!!`](@ref). The rule names what it needs with its own recorders (see
 [`recorders`](@ref)), which record every step of the adaptation blocks since the end of the
-burn-in or the last fit, and reads their results as `recorded.recorders`.
-[`init_inverse_mass`](@ref) gives the fit the warmup starts from; every fit has its type and
-array sizes, so that the warmup's programs compile once. A rule that fits a diagonal inverse
-mass from the positions of the steps, pooled over the chains (`d × steps × K`, kept on the
-host):
+burn-in or the last fit, and reads their results under their names, as
+[`KineticSamplers.run!`](@ref) returns them. [`init_inverse_mass`](@ref) gives the fit the warmup
+starts from; every fit has its type and array sizes, so that the warmup's programs compile once.
+
+The `VarianceMass` of [Writing a warmup](@ref) is such a rule, and serves here too:
 
 ```julia
-using Statistics: var
-
-struct DiagonalMass end
-
-KineticSamplers.recorders(::DiagonalMass, alg) =
-    (; positions = RecordPositions(; storage = Host()))
-
-function KineticSamplers.fit_inverse_mass(::DiagonalMass, target, recorded, previous)
-    (; positions) = recorded.recorders
-    X = reshape(positions, size(positions, 1), :)
-    size(X, 2) < 2 && return nothing
-    return vec(var(X; dims = 2))
-end
-
-PooledAdaptation(5000; mass = DiagonalMass())
+PooledAdaptation(5000; mass = VarianceMass())
 ```
 
-A recorder with `Device()` storage, such as `RecordMoments()`, keeps running sums on the
-chains' backend instead of every step.
+It computes with running sums where the chains are. A rule that needs every step records it on the
+host, with `RecordPositions(; storage = Host())`, or only the newer half of the steps, with
+`Host(; discard = 0.5)`.
 
 ```@docs
 init_inverse_mass
-fit_inverse_mass
+fit_inverse_mass!!
+fitted_mass
 recorders
 ```
 
@@ -148,7 +136,7 @@ default, or any value with a method of [`fit_trajectory_length`](@ref). The rule
 (see [`recorders`](@ref)) are made at the start of each refit window and of the window stage,
 from the window's parameters and the chains' positions there, and record every step of the
 window (in the window stage, of all its windows); at the window's end the rule fits the
-trajectory length from their results, `recorded.recorders`. A rule that sets the MCLMC
+trajectory length from their results. A rule that sets the MCLMC
 trajectory length to the square root of the summed variances of the coordinates, the initial
 value of BlackJAX, from running sums on the chains' backend:
 
@@ -161,9 +149,9 @@ KineticSamplers.recorders(::SpreadTrajectory, alg, params, Θ) =
     (; moments = RecordMoments(; center = vec(mean(Θ; dims = 2))))
 
 function KineticSamplers.fit_trajectory_length(::SpreadTrajectory, alg, recorded, params)
-    (; moments) = recorded.recorders
+    (; moments) = recorded
     sums, squares = Array(moments.sums), Array(moments.square_sums)
-    N = recorded.window_steps * size(sums, 2)
+    N = sum(moments.steps)
     means = vec(sum(sums; dims = 2)) ./ N
     variances = vec(sum(squares; dims = 2)) ./ N .- means .^ 2
     return (; trajectory_length = sqrt(sum(variances)), variances)

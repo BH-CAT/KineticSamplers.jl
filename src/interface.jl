@@ -49,37 +49,11 @@ function init_adaptation(
     adapter.trace = init_buffer(BLOCK_STATS, state, info, n)
     adapter.unmoved_buffer = init_buffer(UnmovedChains(), state, info, n)
     adapter.record = settings_on(backend, record)
-    adapter.record_host = warmup_record_host(adapter.record, state, info, n)
-    adapter.mass_record = mass_rule_record(adapter, backend, Θ, state, n)
+    # Throws here for a recorder that no phase could keep.
+    recording_host(adapter.record, state, info, n)
+    adapter.mass_record = mass_recording(adapter, backend, Θ, state, n)
     compile_programs(rngs, target, adapter, state)
     return adapter
-end
-
-# Host arrays of the shapes of `state` and `info`, whose values are unspecified, that the host
-# results of the warmup recorders `record` for blocks of `n` steps are built from, with the
-# steps dimensions of their buffers.
-function warmup_record_host(record, state, info, n)
-    isempty(record) && return (; dims = (;))
-    state = rebuild_from(state, map(host_matrix, leaves(state)))
-    info = to_host(info)
-    dims = map(keys(record), values(record)) do name, recorder
-        host = map_settings(host_leaf, recorder)
-        one, two = (init_buffer(host, state, info, m) for m in (n, 2n))
-        warmup_steps_dimensions(storage(recorder), name, one, two)
-    end
-    return (; state, info, dims = NamedTuple{keys(record)}(dims))
-end
-
-warmup_steps_dimensions(::Host, name, one, two) = steps_dimensions(one, two, 2)
-warmup_steps_dimensions(::Batched, name, one, two) = nothing
-function warmup_steps_dimensions(::Device, name, one, two)
-    map(size, leaves(one)) == map(size, leaves(two)) || throw(
-        ArgumentError(
-            "the warmup recorder $name has Device() storage, which accumulates over each " *
-                "phase, but its buffer has a steps dimension: pass storage = Host()"
-        )
-    )
-    return nothing
 end
 
 # Compiles, without running them, the programs that the warmup blocks of `adapter` from
@@ -91,7 +65,7 @@ function compile_programs(rngs, target, adapter::PooledState, state)
     (; adaptation, alg) = adapter
     params = adapter.kernel.params
     n = block_length(adaptation, alg)
-    user = user_buffers(adapter, state, n)
+    user = user_recording(adapter, backend, state, n).buffers
     compile_block(
         rngs, state, target, KineticKernel(alg, params), block_record(adapter),
         block_buffers(adapter, user), n
@@ -99,11 +73,12 @@ function compile_programs(rngs, target, adapter::PooledState, state)
     compile_restart(rngs, target, alg, state, collect(axes(adapter.ends, 2)))
     if has_window(adaptation, alg)
         h, L = current_step_size(adapter), adapter.trajectory_length
-        record = window_rule_record(adapter, backend, h, L, state, n)
+        recording = window_recording(adapter, backend, h, L, state, n)
         window = window_parameters(alg, h, L, adapter.mass)
         compile_block(
             rngs, state, target, KineticKernel(alg, to_backend(backend, window)),
-            block_record(adapter, record.record), block_buffers(adapter, user, record.buffers), n
+            block_record(adapter, recording.recorders),
+            block_buffers(adapter, user, recording.buffers), n
         )
     end
     d, K = size(adapter.ends)
@@ -150,7 +125,7 @@ function step_warmup!(rngs, adapter::PooledState, state, ℓ)
     if !isnothing(adapter.window)
         if isnothing(adapter.window_record)
             (; h, L) = adapter.window
-            adapter.window_record = window_rule_record(adapter, backend, h, L, state, n)
+            adapter.window_record = window_recording(adapter, backend, h, L, state, n)
         end
         window_block!(adapter, rngs, target, state, n)
         phase, steps = :window, adapter.window.steps
@@ -183,20 +158,20 @@ end
 
 function adaptation_block!(adapter::PooledState, rngs, target, state, n)
     (; adaptation, alg) = adapter
-    user = phase_buffers!(adapter, :adaptation, state, n)
+    user = phase_recording!(adapter, :adaptation, target.backend, state, n)
     run_block!(
         rngs, state, target, KineticKernel(alg, adapter.kernel.params), block_record(adapter),
-        block_buffers(adapter, user), 0, n
+        block_buffers(adapter, user.buffers), 0, n
     )
-    keep_block!(adapter, :adaptation)
-    keep_rule_block!(adapter.mass_record, n)
+    keep_block!(user)
+    keep_block!(adapter.mass_record)
     burn_in = adapter.burn_in
     sources = observe_block!(
         adapter, adaptation, Array(adapter.unmoved_buffer.unmoved), state, adapter.trace; target,
-        mass_recorded = () -> rule_results(adapter.mass_record, n)
+        mass_recorded = () -> recorded(adapter.mass_record)
     )
     if last(adapter.history.refit) || burn_in && !adapter.burn_in
-        adapter.mass_record = mass_rule_record(
+        adapter.mass_record = mass_recording(
             adapter, target.backend, copyto!(adapter.ends, state.θ), state, n
         )
     end
@@ -211,36 +186,38 @@ end
 
 function window_block!(adapter::PooledState, rngs, target, state, n)
     (; alg, window, window_record) = adapter
-    user = phase_buffers!(adapter, :window, state, n)
+    user = phase_recording!(adapter, :window, target.backend, state, n)
     run_block!(
         rngs, state, target, KineticKernel(alg, adapter.kernel.params),
-        block_record(adapter, window_record.record),
-        block_buffers(adapter, user, window_record.buffers), 0, n
+        block_record(adapter, window_record.recorders),
+        block_buffers(adapter, user.buffers, window_record.buffers), 0, n
     )
-    keep_block!(adapter, :window)
-    keep_rule_block!(window_record, n)
+    keep_block!(user)
+    keep_block!(window_record)
     push!(window.energies, to_host(adapter.trace))
     window.steps += n
     return adapter
 end
 
-# The `RuleRecord` of the trajectory rule for a window at step size `h` and trajectory length
+# The recording of the trajectory rule for a window at step size `h` and trajectory length
 # `L`, from the chains of `state`.
-function window_rule_record(adapter::PooledState, backend, h, L, state, n)
+function window_recording(adapter::PooledState, backend, h, L, state, n)
     (; adaptation, alg) = adapter
     mass = host_mass(adapter)
     made = recorders(
         trajectory_rule(adaptation, alg), alg, window_parameters(alg, h, L, mass), Array(state.θ)
     )
-    return rule_record(made, adapter, backend, mass, state, n)
+    return rule_recording(made, adapter, backend, mass, state, n)
 end
 
-# The `RuleRecord` of the mass rule, from chains at the columns of the host matrix `Θ`.
-function mass_rule_record(adapter::PooledState, backend, Θ, state, n)
+# The recording of the mass rule, from chains at the columns of the host matrix `Θ`; empty for a
+# rule that fits the schedule's records.
+function mass_recording(adapter::PooledState, backend, Θ, state, n)
     (; adaptation, alg) = adapter
     mass = host_mass(adapter)
     params = current_parameters(adaptation, adapter, mass)
-    return rule_record(recorders(adaptation.mass, alg, params, Θ), adapter, backend, mass, state, n)
+    made = reads_records(adaptation.mass) ? (;) : recorders(adaptation.mass, alg, params, Θ)
+    return rule_recording(made, adapter, backend, mass, state, n)
 end
 
 # The recorders of a warmup block: the log densities and info of its steps, those of the
@@ -248,7 +225,7 @@ end
 # move, and the user's.
 const BLOCK_STATS = RecordStats(1, Host())
 block_record(adapter) = (;
-    stats = BLOCK_STATS, unmoved = UnmovedChains(), mass = adapter.mass_record.record,
+    stats = BLOCK_STATS, unmoved = UnmovedChains(), mass = adapter.mass_record.recorders,
     user = adapter.record,
 )
 block_record(adapter, window) = (; stats = BLOCK_STATS, window, user = adapter.record)
@@ -257,44 +234,12 @@ block_buffers(adapter, user) = (;
 )
 block_buffers(adapter, user, window) = (; stats = adapter.trace, window, user)
 
-"""
-    RuleRecord(record, host, buffers, blocks, steps)
-
-The recorders `record` of a fit rule, with their settings on the chains' backend, the host
-arrays their host results are built from (see `warmup_record_host`), their buffers for blocks
-of the warmup, the host copies of their blocks (see `phase_blocks`) and the steps per chain
-they have recorded.
-"""
-mutable struct RuleRecord{R, H, B, K}
-    const record::R
-    const host::H
-    const buffers::B
-    const blocks::K
-    steps::Int
-end
-
-# A `RuleRecord` of the rule's recorders `made` for blocks of `n` steps of `state`. Settings that
-# are arrays of `mass`, the inverse mass on the host, become those of `adapter.mass`, so that the
+# The recording of the rule's recorders `made` for blocks of `n` steps of `state`. Settings that are
+# arrays of `mass`, the inverse mass on the host, become those of `adapter.mass`, so that the
 # backend holds one copy.
-function rule_record(made, adapter::PooledState, backend, mass, state, n)
+function rule_recording(made, adapter::PooledState, backend, mass, state, n)
     record = map_settings(sharing(x -> to_backend(backend, x), mass, adapter.mass), made)
-    info = info_prototype(adapter.alg, state.θ)
-    buffers = map(r -> init_buffer(r, state, info, n), record)
-    blocks = map((r, b) -> phase_blocks(storage(r), b, n), record, buffers)
-    return RuleRecord(record, warmup_record_host(record, state, info, n), buffers, blocks, 0)
-end
-
-function keep_rule_block!(record::RuleRecord, n)
-    foreach(keep_host!, record.blocks, record.buffers)
-    record.steps += n
-    return record
-end
-
-# The results of the recorders of `record`: a `Device()` buffer as it is, and the kept blocks
-# of any other.
-rule_results(record::RuleRecord, n) =
-    map(record.record, record.buffers, record.blocks, record.host.dims) do r, buffer, kept, dims
-    isnothing(kept) ? buffer : phase_result(r, buffer, kept, dims, record.host, n)
+    return start_recording!(Recording(record), backend, adapter.alg, state, n)
 end
 
 # The function that maps each array of `from` to that at the same place in `to`, and any other
@@ -311,48 +256,25 @@ end
 host_mass(adapter::PooledState) = on_host(fitted_mass(adapter.fit))
 on_host(mass) = rebuild_from(mass, map(x -> convert(Array, x), leaves(mass)))
 
-rule_record_on(move, ::Nothing) = nothing
-rule_record_on(move, record::RuleRecord) = RuleRecord(
-    map_settings(move, record.record), record.host, move(record.buffers), record.blocks,
-    record.steps
-)
+user_recording(adapter::PooledState, backend, state, n) =
+    start_recording!(Recording(adapter.record), backend, adapter.alg, state, n)
 
-user_buffers(adapter::PooledState, state, n) =
-    init_buffers(adapter.record, state, adapter.alg, n)
-
-# The buffers of the user's recorders for the blocks of `phase`, made at its first block.
-function phase_buffers!(adapter::PooledState, phase, state, n)
-    haskey(adapter.recordings, phase) && return adapter.recordings[phase].buffers
-    buffers = user_buffers(adapter, state, n)
-    blocks = map((r, b) -> phase_blocks(storage(r), b, n), adapter.record, buffers)
-    adapter.recordings = merge(adapter.recordings, NamedTuple{(phase,)}(((; buffers, blocks),)))
-    return buffers
-end
-
-# What the warmup keeps on the host of the blocks of `buffer` (of `n` steps), by the recorder's
-# storage: nothing for `Device()`, copies for `Host()`, and batch means for `Batched()`.
-phase_blocks(::Device, buffer, n) = nothing
-phase_blocks(::Host, buffer, n) = typeof(to_host(buffer))[]
-phase_blocks(::Batched, buffer, n) = BatchMeans(n)
-
-keep_host!(::Nothing, buffer) = nothing
-keep_host!(kept::AbstractVector, buffer) = push!(kept, to_host(buffer))
-
-# Keeps on the host the blocks of the buffers of the user's recorders for `phase`.
-function keep_block!(adapter::PooledState, phase)
-    (; buffers, blocks) = adapter.recordings[phase]
-    foreach(keep_host!, blocks, buffers)
-    return adapter
+# The recording of the user's recorders for the blocks of `phase`, made at its first block.
+function phase_recording!(adapter::PooledState, phase, backend, state, n)
+    haskey(adapter.recordings, phase) && return adapter.recordings[phase]
+    recording = user_recording(adapter, backend, state, n)
+    adapter.recordings = merge(adapter.recordings, NamedTuple{(phase,)}((recording,)))
+    return recording
 end
 
 function final_block!(adapter::PooledState, rngs, target, state, d, n)
     (; adaptation, alg) = adapter
-    user = phase_buffers!(adapter, :final, state, n)
+    user = phase_recording!(adapter, :final, target.backend, state, n)
     run_block!(
         rngs, state, target, KineticKernel(alg, adapter.kernel.params), block_record(adapter),
-        block_buffers(adapter, user), 0, n
+        block_buffers(adapter, user.buffers), 0, n
     )
-    keep_block!(adapter, :final)
+    keep_block!(user)
     adapter.step_size, _ = update_block(
         adapter.step_size, alg, adapter.trace, d, adaptation_target(adaptation, alg)
     )
@@ -406,13 +328,8 @@ end
 function end_window!(adapter::PooledState)
     (; adaptation, alg, window_record, window) = adapter
     (; h, L) = window
-    n = block_length(adaptation, alg)
-    recorded = (;
-        window_steps = window_record.steps, spacing = 1,
-        recorders = rule_results(window_record, n),
-    )
     params = window_parameters(alg, h, L, host_mass(adapter))
-    fit = window_fit(trajectory_rule(adaptation, alg), alg, recorded, params)
+    fit = window_fit(trajectory_rule(adaptation, alg), alg, recorded(window_record), params)
     reported = Base.structdiff(fit, NamedTuple{(:trajectory_length,)})
     if adapter.stage === :adaptation
         estimate = fit.trajectory_length
@@ -566,24 +483,7 @@ so far, split by warmup phase, e.g. `recorded(adapter).adaptation.positions`. Ea
 has run (`:adaptation`, `:window`, `:final`, as in [`KineticSamplers.getstats`](@ref)) maps to
 a named tuple with the keys of `record`. The results are copies.
 """
-function recorded(adapter::PooledState)
-    (; record, record_host) = adapter
-    n = block_length(adapter.adaptation, adapter.alg)
-    return map(adapter.recordings) do recording
-        map(record, recording.buffers, recording.blocks, record_host.dims) do r, buffer, blocks, dims
-            phase_result(r, buffer, blocks, dims, record_host, n)
-        end
-    end
-end
-
-phase_result(recorder, buffer, ::Nothing, dims, host, n) =
-    rebuild_from(buffer, map(copy, leaves(buffer)))
-phase_result(recorder, buffer, blocks::BatchMeans, dims, host, n) = blocks
-function phase_result(recorder, buffer, blocks, dims, host, n)
-    result = init_buffer(map_settings(host_leaf, recorder), host.state, host.info, length(blocks) * n)
-    foreach((b, x) -> copy_block!(result, x, dims, b), eachindex(blocks), blocks)
-    return result
-end
+recorded(adapter::PooledState) = map(recorded, adapter.recordings)
 
 """
     KineticSamplers.to_host(adapter)
@@ -617,10 +517,10 @@ function on_backend(move, adapter::PooledState)
         fit = fitted_mass(fit) === fit ? on_host(fit) : fit, mass,
         kernel = kernel_on(move_shared, adapter.kernel), trace = move(adapter.trace),
         unmoved_buffer = move(adapter.unmoved_buffer),
-        window_record = rule_record_on(move_shared, adapter.window_record),
+        window_record = on_backend(move_shared, adapter.window_record),
         record = map_settings(move, adapter.record),
-        recordings = map(r -> (; buffers = move(r.buffers), r.blocks), adapter.recordings),
-        mass_record = rule_record_on(move_shared, adapter.mass_record),
+        recordings = map(r -> on_backend(move, r), adapter.recordings),
+        mass_record = on_backend(move_shared, adapter.mass_record),
     )
     values = map(fieldnames(PooledState)) do name
         haskey(moved, name) ? moved[name] : getfield(adapter, name)

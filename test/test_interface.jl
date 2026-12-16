@@ -51,13 +51,13 @@ KineticSamplers.recorders(::DiagonalFromMoments, alg) = (;
     positions = KineticSamplers.RecordPositions(; storage = KineticSamplers.Host()),
 )
 
-function KineticSamplers.fit_inverse_mass(rule::DiagonalFromMoments, target, recorded, previous)
-    (; moments, positions) = recorded.recorders
+function KineticSamplers.fit_inverse_mass!!(rule::DiagonalFromMoments, target, recorded, previous)
+    (; moments, positions) = recorded
     sums, square_sums = Array(moments.sums), Array(moments.square_sums)
     push!(rule.steps, size(positions, 2))
     push!(rule.agree, sums ≈ dropdims(sum(positions; dims = 2); dims = 2))
     n = length(positions) ÷ size(positions, 1)
-    n < 2 && return nothing
+    n < 2 && return previous
     mean = vec(sum(sums; dims = 2)) ./ n
     return vec(sum(square_sums; dims = 2)) ./ n .- mean .^ 2
 end
@@ -71,8 +71,20 @@ end
 
 KineticSamplers.recorders(::KeepNames, alg) = (; moments = KineticSamplers.RecordMoments())
 
-function KineticSamplers.fit_inverse_mass(rule::KeepNames, target, recorded, previous)
-    push!(rule.names, (Set(keys(recorded)), keys(recorded.recorders)))
+function KineticSamplers.fit_inverse_mass!!(rule::KeepNames, target, recorded, previous)
+    push!(rule.names, keys(recorded))
+    return previous
+end
+
+# A mass rule whose fits write over the one before.
+struct OverwrittenVariance end
+
+KineticSamplers.recorders(::OverwrittenVariance, alg) = (; moments = KineticSamplers.RecordMoments())
+
+function KineticSamplers.fit_inverse_mass!!(::OverwrittenVariance, target, recorded, previous)
+    (; sums, square_sums, steps) = recorded.moments
+    n = sum(steps)
+    previous .= vec(sum(square_sums; dims = 2)) ./ n .- (vec(sum(sums; dims = 2)) ./ n) .^ 2
     return previous
 end
 
@@ -91,16 +103,15 @@ KineticSamplers.recorders(::SpreadTrajectory, alg, params, Θ) = (;
 )
 
 function KineticSamplers.fit_trajectory_length(rule::SpreadTrajectory, alg, recorded, params)
-    (; window_steps, spacing) = recorded
-    (; moments, positions) = recorded.recorders
+    (; moments, positions) = recorded
     sums, squares = Array(moments.sums), Array(moments.square_sums)
-    N = window_steps * size(sums, 2)
+    N = sum(moments.steps)
     means = vec(sum(sums; dims = 2)) ./ N
     variances = vec(sum(squares; dims = 2)) ./ N .- means .^ 2
     X = reshape(positions, size(positions, 1), :)
     push!(
         rule.fits, (;
-            window_steps, spacing, steps = size(positions, 2), params.step_size,
+            steps = Array(moments.steps), counted = size(positions, 2), params.step_size,
             params.trajectory_length, agree = variances ≈ vec(var(X; dims = 2, corrected = false)),
         )
     )
@@ -259,7 +270,7 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         @test rule.steps == (refits .- since) .* adapt.block
         @test kernel.params.inverse_mass isa Vector{Float64}
         @test all(0.5 .< kernel.params.inverse_mass ./ variances .< 2)
-        @test_throws "mass must be a rule with a method of KineticSamplers.fit_inverse_mass" KineticSamplers.PooledAdaptation(
+        @test_throws "mass must be a rule with a method of KineticSamplers.fit_inverse_mass!!" KineticSamplers.PooledAdaptation(
             100; mass = NoMassFit()
         )
     end
@@ -279,11 +290,35 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
             KineticSamplers.step_warmup!(rngs, adapter, state, ℓ)
         end
         @test !isempty(rule.names)
-        @test all(==((Set([:recorders, :steps]), (:moments,))), rule.names)
+        @test all(==((:moments,)), rule.names)
+        @test length(rule.names) == count(adapter.history.refit)
         @test any(adapter.history.record) == curvature_cap
         @test isempty(adapter.store.positions) == !curvature_cap
         @test isempty(adapter.store.grads)
         @test isnothing(adapter.curvature) == !curvature_cap
+    end
+
+    @testset "fits that overwrite the one before leave the caller's inverse mass" begin
+        rule = OverwrittenVariance()
+        inverse_mass = ones(d)
+        kernel = KineticKernel(
+            MCLMC(), KineticSamplers.IsokineticParams(start_params(MCLMC(), d); inverse_mass)
+        )
+        rngs = Xoshiro.(1:K)
+        state = KineticSamplers.init(rngs, ℓ, kernel, Θ)
+        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, mass = rule)
+        adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, adapt, state; check = false)
+        warmed = KineticSamplers.warmup!(rngs, adapter, state, ℓ)
+        @test count(KineticSamplers.warmup_history(adapter).refit) > 1
+        @test warmed.params.inverse_mass != ones(d)
+
+        tuner = KineticSamplers.InverseMassTuner(rule, kernel)
+        fits = map(1:2) do _
+            KineticSamplers.run!(rngs, ℓ, warmed, state, 100; record = (;), tuner.recording)
+            KineticSamplers.fit_inverse_mass!!(kernel, tuner, ℓ).params.inverse_mass
+        end
+        @test fits[1] === fits[2] != ones(d)
+        @test inverse_mass == kernel.params.inverse_mass == ones(d)
     end
 
     @testset "a trajectory rule of the user's" begin
@@ -307,16 +342,16 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         @test !isempty(refit_windows) && length(windows) == 2
         fits = copy(rule.fits)
         @test length(fits) == length(refit_windows) + 2
-        @test all(f -> f.agree && f.spacing == 1 && f.steps == f.window_steps, fits)
+        @test all(f -> f.agree && all(==(f.counted), f.steps), fits)
         for (w, f) in zip(refit_windows, fits)
             @test w.estimate ≈ sqrt(sum(w.reported.variances))
-            @test f.window_steps == 100
+            @test f.counted == 100
             @test keys(w) == (:steps, :estimate, :trajectory_length, :reported)
         end
         first_window, second = windows
         @test keys(second) == (:steps, :trajectory_length, :reported)
         @test keys(second.reported) == (:variances,)
-        @test [f.window_steps for f in fits[(end - 1):end]] == [first_window.steps, second.steps]
+        @test [f.counted for f in fits[(end - 1):end]] == [first_window.steps, second.steps]
         @test second.steps == 2 * first_window.steps
         @test fits[end].trajectory_length == first_window.trajectory_length
         @test kernel.params.trajectory_length == second.trajectory_length ≈ sqrt(sum(second.reported.variances))
@@ -395,9 +430,9 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         )
     end
 
-    @testset "a Device() warmup recorder with a steps dimension throws" begin
+    @testset "a Device() recorder of a warmup with a steps dimension throws" begin
         adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
-        @test_throws "the warmup recorder positions has Device() storage" start(
+        @test_throws "the recorder positions has Device() storage" start(
             MCLMC(), adapt; record = (; positions = KineticSamplers.RecordPositions())
         )
         @test_throws "needs a steps dimension" start(

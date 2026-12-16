@@ -8,7 +8,7 @@ call's steps, and `run!` returns it as it is. See [`KineticSamplers.storage`](@r
 struct Device end
 
 """
-    KineticSamplers.Host()
+    KineticSamplers.Host(; discard = 0)
 
 The storage of a recorder whose buffer has room for one block: after each block,
 [`KineticSamplers.run!`](@ref) copies it into a host buffer of all the call's steps, made by
@@ -16,8 +16,24 @@ The storage of a recorder whose buffer has room for one block: after each block,
 each array that grows with the capacity, and returns the host buffer. Each array of the buffer
 must have such a dimension. [`KineticSamplers.start_buffer!`](@ref) runs at the start of every
 block. See [`KineticSamplers.storage`](@ref).
+
+Of `m` blocks, the oldest `⌊discard m⌋` are left out of the result. A
+[`KineticSamplers.Recording`](@ref) or a warmup phase frees them as it goes, so `discard = 0.5`
+keeps the newer half of the steps in about half the memory.
 """
-struct Host end
+struct Host
+    discard::Float64
+    function Host(discard)
+        0 <= discard < 1 || throw(ArgumentError("discard must be in [0, 1), got $discard"))
+        return new(discard)
+    end
+end
+
+Host(; discard = 0) = Host(discard)
+
+# How many of the oldest of `blocks` blocks a recorder's result leaves out, by its storage.
+discarded_blocks(storage, blocks) = 0
+discarded_blocks(storage::Host, blocks) = floor(Int, storage.discard * blocks)
 
 """
     KineticSamplers.storage(recorder)
@@ -195,9 +211,9 @@ end
 
 Records the sums over the steps of the chains' positions minus `center` (a vector of length
 `d`, or `nothing` for none) as `sums` and of their squares as `square_sums`: `d`, or `d × K`
-for `K` chains. A center near the chains keeps the square sums from losing precision to
-large means. The sums have no steps dimension, so the storage cannot be
-[`KineticSamplers.Host`](@ref)`()`.
+for `K` chains, with the number of steps summed as `steps`, one per chain. A center near the
+chains keeps the square sums from losing precision to large means. The sums have no steps
+dimension, so the storage cannot be [`KineticSamplers.Host`](@ref)`()`.
 """
 struct RecordMoments{C, S}
     center::C
@@ -206,10 +222,16 @@ end
 
 RecordMoments(; center = nothing, storage = Device()) = RecordMoments(center, storage)
 
-init_buffer(recorder::RecordMoments, state, info, capacity) = moments_buffer(similar(state.θ))
+init_buffer(recorder::RecordMoments, state, info, capacity) = (;
+    moments_buffer(similar(state.θ))...,
+    steps = fill!(similar(state.θ, Int, Base.tail(axes(state.θ))), 0),
+)
 
-record!(recorder::RecordMoments, buffer, i, state, info) =
+function record!(recorder::RecordMoments, buffer, i, state, info)
     add_moments!(buffer, centered(state.θ, recorder.center))
+    buffer.steps .+= 1
+    return nothing
+end
 
 moments_buffer(sums) = (; sums = fill!(sums, 0), square_sums = fill!(similar(sums), 0))
 
@@ -345,8 +367,9 @@ settings_on(backend, record) = map_settings(x -> to_backend(backend, x), record)
 """
     KineticSamplers.run!(rng, ℓ, kernel::KineticKernel, state, n;
                          record = (; positions = RecordPositions(), stats = RecordStats()),
-                         block = n)
-    KineticSamplers.run!(rngs::AbstractVector, ℓ, kernel::KineticKernel, state, n; record, block)
+                         block = n, recording = nothing)
+    KineticSamplers.run!(rngs::AbstractVector, ℓ, kernel::KineticKernel, state, n; record, block,
+                         recording)
 
 `n` transitions of [`KineticSamplers.step!`](@ref) from `state`, one chain or `K` chains as
 for `step!`, written into the memory of `state`. Returns a named tuple with the keys of
@@ -359,13 +382,15 @@ The steps run in blocks of `block`, which must divide `n`. `ℓ` is a log densit
 [`KineticSamplers.Target`](@ref); with a Reactant target each block is one program, compiled
 on its first call and kept in the target, `state` is on the device, and a recorder's buffer
 stays on the device or is copied to the host after each block, as its
-[`KineticSamplers.storage`](@ref) says. The recorders of a fit rule (see
-[`KineticSamplers.recorders`](@ref)) record here as in the warmup when `block` is the warmup's
-block length.
+[`KineticSamplers.storage`](@ref) says. A [`KineticSamplers.Recording`](@ref) passed as
+`recording` also records every step and keeps what it recorded in earlier calls. The recorders of a
+fit rule (see [`KineticSamplers.recorders`](@ref)) record here as in the warmup when `block` is the
+warmup's block length.
 """
 function run!(
         rngs, ℓ, kernel::KineticKernel, state, n::Integer;
-        record = (; positions = RecordPositions(), stats = RecordStats()), block = n
+        record = (; positions = RecordPositions(), stats = RecordStats()), block = n,
+        recording = nothing
     )
     block > 0 && n % block == 0 ||
         throw(ArgumentError("the steps $n are not a multiple of the block $block"))
@@ -377,11 +402,22 @@ function run!(
     info = info_prototype(kernel.alg, state.θ)
     blocks = n ÷ block
     buffers = map(r -> init_buffer(r, state, info, block_capacity(storage(r), n, block)), record)
-    host = map((r, b) -> host_buffer(storage(r), r, b, state, info, n, block), record, buffers)
-    dims = map((b, h) -> steps_dimensions(b, h, blocks), buffers, host)
+    discarded = map(r -> discarded_blocks(storage(r), blocks), record)
+    host = map(record, buffers, discarded) do r, b, m
+        host_buffer(storage(r), r, b, state, info, n - m * block, block)
+    end
+    dims = map((b, h, m) -> steps_dimensions(b, h, blocks - m), buffers, host, discarded)
+    kept = something(recording, Recording((;)))
+    start_recording!(kept, backend, kernel.alg, state, block)
     for b in 1:blocks
-        run_block!(rngs, state, target, kernel, record, buffers, (b - 1) * block, block)
-        foreach((x, h, k) -> copy_block!(h, x, k, b), buffers, host, dims)
+        run_block!(
+            rngs, state, target, kernel, (; record, kept = kept.recorders),
+            (; record = buffers, kept = kept.buffers), (b - 1) * block, block
+        )
+        foreach(buffers, host, dims, discarded) do x, h, k, m
+            b > m && copy_block!(h, x, k, b - m)
+        end
+        keep_block!(kept)
     end
     return map(run_result, buffers, host)
 end

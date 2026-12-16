@@ -110,6 +110,68 @@ end
         end
     end
 
+    @testset "a Recording holds what one run! records: $name" for (name, starts) in
+        (("one chain", randn(Xoshiro(2), 2)), ("several chains", randn(Xoshiro(2), 2, 3)))
+        target = DiagonalGaussian([1.0, 2.0])
+        mclmc = KineticSamplers.KineticKernel(MCLMC(), KineticSamplers.IsokineticParams(0.1, 0.5, ones(2)))
+        make() = (;
+            draws = KineticSamplers.RecordPositions(; thin = 5, storage = KineticSamplers.Host()),
+            stats = KineticSamplers.RecordStats(; storage = KineticSamplers.Host()),
+            moments = KineticSamplers.RecordMoments(; center = [0.5, -0.5]),
+        )
+        fresh() = starts isa AbstractVector ? Xoshiro(1) : Xoshiro.(1:3)
+        generators = fresh()
+        running = KineticSamplers.init(generators, target, mclmc, starts)
+        whole = KineticSamplers.run!(generators, target, mclmc, running, 40; record = make(), block = 10)
+        generators = fresh()
+        running = KineticSamplers.init(generators, target, mclmc, starts)
+        recording = KineticSamplers.Recording(make())
+        @test_throws "no run! has recorded into the recording" KineticSamplers.recorded(recording)
+        KineticSamplers.run!(generators, target, mclmc, running, 10; record = (;), recording)
+        first_block = KineticSamplers.recorded(recording)
+        sums = copy(first_block.moments.sums)
+        KineticSamplers.run!(generators, target, mclmc, running, 20; record = (;), recording, block = 10)
+        KineticSamplers.run!(generators, target, mclmc, running, 10; record = (;), recording)
+        result = KineticSamplers.recorded(recording)
+        @test keys(result) == keys(whole)
+        @test all(splat(==), zip(KineticSamplers.leaves(result), KineticSamplers.leaves(whole)))
+        @test all(==(40), result.moments.steps)
+        # Later calls do not write into results already read.
+        @test first_block.moments.sums == sums != result.moments.sums
+        @test_throws "the recording holds blocks of 10 steps, got 5" KineticSamplers.run!(
+            generators, target, mclmc, running, 5; recording
+        )
+        @test_throws "the recorder draws has Device() storage" KineticSamplers.run!(
+            generators, target, mclmc, running, 10;
+            recording = KineticSamplers.Recording((; draws = KineticSamplers.RecordPositions()))
+        )
+    end
+
+    @testset "Host(; discard) keeps the newer blocks" begin
+        @test_throws "discard must be in [0, 1), got 1" Host(; discard = 1)
+        target = DiagonalGaussian([1.0, 2.0])
+        mclmc = KineticSamplers.KineticKernel(MCLMC(), KineticSamplers.IsokineticParams(0.1, 0.5, ones(2)))
+        storage = Host(; discard = 0.5)
+        record = (; newer = RecordPositions(; thin = 2, storage), stats = RecordStats(; storage))
+        generators = Xoshiro.(1:3)
+        running = KineticSamplers.init(generators, target, mclmc, randn(Xoshiro(2), 2, 3))
+        recording = KineticSamplers.Recording(record)
+        blocks = map(1:7) do m
+            out = KineticSamplers.run!(generators, target, mclmc, running, 10; recording)
+            @test all(==(m - m ÷ 2) ∘ length, recording.blocks)
+            out
+        end
+        (; newer, stats) = KineticSamplers.recorded(recording)
+        # Blocks 1 to 3 of the 7 are gone.
+        positions = cat((out.positions for out in blocks)...; dims = 2)
+        @test newer == positions[:, 32:2:70, :]
+        @test stats.logp == vcat((out.stats.logp for out in blocks[4:7])...)
+        generators = Xoshiro.(1:3)
+        running = KineticSamplers.init(generators, target, mclmc, randn(Xoshiro(2), 2, 3))
+        whole = KineticSamplers.run!(generators, target, mclmc, running, 70; record, block = 10)
+        @test whole.newer == newer && whole.stats == stats
+    end
+
     @testset "UnmovedChains flags the chains a block leaves where they started" begin
         narrow = DiagonalGaussian([1.0e-6, 1.0e-6])
         # Steps from the mode are far longer than its width, so every proposal is rejected.

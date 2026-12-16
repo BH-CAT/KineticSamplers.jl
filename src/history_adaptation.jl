@@ -28,6 +28,10 @@ than from windows:
   draws thinned evenly (rounding half to even) to at most `max_fit_draws`. The inverse mass
   is fixed after the last fit.
 
+[`KineticSamplers.recorders`](@ref) records every `record_every`-th step on the host, less the
+share `discard` of the oldest, and [`KineticSamplers.fit_inverse_mass!!`](@ref) fits the recorded
+draws with the settings of the estimate, `min_draws` and `max_fit_draws`.
+
 The draws and gradients live in fixed-size buffers of `capacity` columns, `2 d capacity`
 numbers for `d` coordinates, so the estimate traces.
 

@@ -100,14 +100,11 @@ end
 # A mass rule whose fit, the variances of the steps since the last, stays on the device.
 struct DeviceVariance end
 
-KineticSamplers.recorders(::DeviceVariance, alg) = (;
-    moments = KineticSamplers.RecordMoments(),
-    stats = KineticSamplers.RecordStats(; storage = KineticSamplers.Host()),
-)
+KineticSamplers.recorders(::DeviceVariance, alg) = (; moments = KineticSamplers.RecordMoments())
 
-function KineticSamplers.fit_inverse_mass(::DeviceVariance, target, recorded, previous)
-    (; moments, stats) = recorded.recorders
-    n = length(stats.logp)
+function KineticSamplers.fit_inverse_mass!!(::DeviceVariance, target, recorded, previous)
+    (; moments) = recorded
+    n = sum(moments.steps)
     means = sum(moments.sums; dims = 2) ./ n
     variances = sum(moments.square_sums; dims = 2) ./ n .- means .^ 2
     # Broadcasting over `vec` of a device array gives a host array.
@@ -1227,6 +1224,35 @@ end
         end
     end
 
+    @testset "a compiled run! adds to a Recording: $name" for (name, Θ) in (
+            ("one chain", randn(Xoshiro(4), 2)), ("several chains", randn(Xoshiro(4), 2, 3)),
+        )
+        target = KineticSamplers.Target(EnzymeTarget(gaussian_logp([1.0, 2.0]), 2); backend = AutoReactant())
+        kernel = KineticSamplers.KineticKernel(
+            KineticSamplers.MCLMC(), KineticSamplers.IsokineticParams(0.1, 0.5, [1.0, 2.0])
+        )
+        rngs = Θ isa AbstractVector ? Xoshiro(1) : Xoshiro.(axes(Θ, 2))
+        state = KineticSamplers.init(rngs, target, kernel, Θ)
+        tuner = KineticSamplers.InverseMassTuner(DeviceVariance(), kernel)
+        (; inverse_mass) = KineticSamplers.init_inverse_mass(kernel, tuner, target).params
+        @test inverse_mass isa Reactant.ConcreteRArray && Array(inverse_mass) == [1.0, 2.0]
+        recording = KineticSamplers.Recording(
+            (;
+                moments = KineticSamplers.RecordMoments(; center = [0.5, -0.5]),
+                draws = KineticSamplers.RecordPositions(; storage = KineticSamplers.Host()),
+            )
+        )
+        outs = map(1:3) do _
+            (; positions) = KineticSamplers.run!(rngs, target, kernel, state, 4; recording)
+            Array(positions)
+        end
+        @test count(==(:block), first.(keys(target.programs))) == 1
+        (; moments, draws) = KineticSamplers.recorded(recording)
+        @test draws == cat(outs...; dims = 2)
+        @test Array(moments.sums) ≈ dropdims(sum(draws .- [0.5, -0.5]; dims = 2); dims = 2)
+        @test all(==(12), Array(moments.steps))
+    end
+
     @testset "a recorder's array can be the kernel's inverse mass or another" begin
         ℓ = EnzymeTarget(gaussian_logp([1.0, 2.0]), 2)
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
@@ -1274,7 +1300,7 @@ end
             kernel = KineticSamplers.step_warmup!(rngs, adapter, state, target)
             push!(shared, shares(kernel.params.inverse_mass))
             isnothing(adapter.window_record) ||
-                push!(shared, shares(adapter.window_record.record.rows.inverse_mass))
+                push!(shared, shares(adapter.window_record.recorders.rows.inverse_mass))
             if isnothing(saved) && count(adapter.history.refit) == 3
                 saved = map(KineticSamplers.to_host, (state, adapter))
                 saved = (copy.(rngs), saved...)
@@ -1496,7 +1522,7 @@ end
         history = KineticSamplers.warmup_history(adapter)
         @test !isempty(history.refit_windows) && length(history.windows) == 2
         @test length(rule.fits) == length(history.refit_windows) + 2
-        @test all(f -> f.agree && f.steps == f.window_steps, rule.fits)
+        @test all(f -> f.agree && all(==(f.counted), f.steps), rule.fits)
         second = last(history.windows)
         @test KineticSamplers.to_host(kernel.params).trajectory_length ≈
             sqrt(sum(second.reported.variances))

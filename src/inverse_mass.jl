@@ -33,6 +33,10 @@ LowRankInverseMass(stds, vecs, vals) =
 Base.copy(inv_mass::LowRankInverseMass) =
     LowRankInverseMass(copy(inv_mass.stds), copy(inv_mass.vecs), copy(inv_mass.vals))
 
+# The dimension of the positions that `inv_mass` is for.
+mass_dimension(inv_mass::AbstractVector) = length(inv_mass)
+mass_dimension(inv_mass::LowRankInverseMass) = length(inv_mass.stds)
+
 """
     mass_diagonal(inv_mass)
 

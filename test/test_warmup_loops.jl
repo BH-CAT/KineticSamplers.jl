@@ -83,6 +83,17 @@ end
         @test all(x -> 0.7 < x < 1.4, vec(var(positions; dims = (2, 3))) ./ diag(Σ))
     end
 
+    @testset "the low-rank loop runs where its first fits have too few draws" begin
+        Σ = loop_covariances(10).correlated
+        ℓ = CorrelatedGaussian(zeros(10), Matrix(Σ))
+        rngs = [Xoshiro(1)]
+        start = KineticSamplers.KineticKernel(WALNUTS(), start_params(WALNUTS(), 10))
+        state = KineticSamplers.init(rngs, ℓ, start, randn(Xoshiro(0), 10, 1))
+        (; params) = WarmupLoops.low_rank_warmup!(rngs, ℓ, start, state; block = 5)
+        ratios = eigvals(Symmetric(Matrix(Σ)), Symmetric(dense_inverse_mass(params.inverse_mass)))
+        @test all(x -> 0.2 < x < 5, ratios)
+    end
+
     @testset "retuning after a run: $(nameof(typeof(alg)))" for (alg, n) in (
             (KineticSamplers.MCLMC(), 10_000), (KineticSamplers.MAMS(), 2000),
         )

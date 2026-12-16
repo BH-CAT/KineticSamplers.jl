@@ -19,15 +19,16 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public WalnutsAdaptation, IsokineticAdaptation, PooledAdaptation
 @compat public TrajectoryRule, FixedTrajectory, AutocorrelationTrajectory
 @compat public DiagonalMassAdaptation, LowRankMassAdaptation, HistoryMassAdaptation,
-    init_inverse_mass, fit_inverse_mass, fit_trajectory_length, recorders,
+    init_inverse_mass, fit_inverse_mass!!, fitted_mass, fit_trajectory_length, recorders,
+    InverseMassTuner,
     HostMassAdaptation, HostMassStore, StiffDirections
-@compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton, StepSizeTuner, tune!, adapted_step_size
+@compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton, StepSizeTuner, tune!!, adapted_step_size
 @compat public WalnutsParams, IsokineticParams, LowRankInverseMass, KineticKernel
 @compat public WalnutsState, IsokineticState
 @compat public init, run, run!, parameters, warmup, refit!, replay_failure
 @compat public check_energy, energy_statistics, BiasCheck, measure_bias, tune_step_size
 @compat public init_buffer, init_buffers, record!, start_buffer!, storage, Device, Host, steps_buffer,
-    record_step!, RecordPositions, RecordGradients, RecordStats, RecordMoments
+    record_step!, RecordPositions, RecordGradients, RecordStats, RecordMoments, Recording
 @compat public metropolis_adjusted, stepping_style, OnePieceStep, LoopedStep,
     start_step, may_advance, advancing, advance_step, finish_step, info_vectors,
     draws_per_step, draw_momentum, draw_direction, draw_uniform
@@ -49,6 +50,7 @@ include("chains.jl")
 include("target.jl")
 include("batch_means.jl")
 include("recorders.jl")
+include("recording.jl")
 include("stiff_directions.jl")
 include("low_rank_adaptation.jl")
 include("history_adaptation.jl")

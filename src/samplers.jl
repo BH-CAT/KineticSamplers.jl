@@ -81,6 +81,14 @@ struct KineticKernel{A <: AbstractKineticAlgorithm, T}
     params::T
 end
 
+# `kernel` with the parameters named in `changes` replaced, which may change their types.
+with_params(kernel::KineticKernel, changes) =
+    KineticKernel(kernel.alg, replace_fields(kernel.params, changes))
+
+replace_fields(x::NamedTuple, changes) = merge(x, changes)
+replace_fields(x::T, changes) where {T} =
+    constructor(T)(map(name -> get(changes, name, getfield(x, name)), fieldnames(T))...)
+
 """
     KineticSamplers.kernel_params(alg, step_size, inverse_mass)
 
