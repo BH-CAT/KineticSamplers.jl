@@ -406,8 +406,28 @@ block_capacity(storage, n, block) = block
 block_step(::Device, offset, i) = offset + i
 block_step(storage, offset, i) = i
 
-start_block!(::Device, recorder, buffer) = nothing
-start_block!(storage, recorder, buffer) = start_buffer!(recorder, buffer)
+# Runs before the steps of a block; `finish_block!` gets what it returns after them.
+start_block!(::Device, recorder, buffer, state) = nothing
+start_block!(storage, recorder, buffer, state) = (start_buffer!(recorder, buffer); nothing)
+
+finish_block!(recorder, buffer, state, start) = nothing
+
+"""
+    UnmovedChains()
+
+Records in `unmoved` whether each chain's position at the end of a block equals its position
+at the block's start, so that the positions need not leave the chains' backend.
+"""
+struct UnmovedChains end
+
+init_buffer(::UnmovedChains, state, info, capacity) =
+    (; unmoved = similar(state.θ, Bool, (axes(state.θ, 2),)))
+record!(::UnmovedChains, buffer, i, state, info) = nothing
+# The positions stay a value of the block: as a buffer of a compiled program, which returns its
+# buffers, they would be new device memory at every block.
+start_block!(::Device, ::UnmovedChains, buffer, state) = copy(state.θ)
+finish_block!(::UnmovedChains, buffer, state, start) =
+    copyto!(buffer.unmoved, unmoved_chains(start, state.θ))
 
 # Where `run!` keeps on the host the blocks of a recorder's buffer `buffer` for `n` steps run in
 # blocks of `block`: nothing for `Device()`, a buffer of all the steps for `Host()` and batch means
@@ -456,20 +476,27 @@ run_block!(rngs, state, target::Target{<:Any, Nothing}, kernel, record, buffers,
     block_steps!(rngs, state, target.ℓ, kernel, record, buffers, offset, block)
 
 function block_steps!(rngs, state, ℓ, kernel, record, buffers, offset, block)
-    start_all!(record, buffers)
+    starts = start_all!(record, buffers, state)
     i = traced(0)
     @trace track_numbers = false while i < block
         i += 1
         info = step!(rngs, state, ℓ, kernel)
         record_all!(record, buffers, offset, i, state, info)
     end
+    finish_all!(record, buffers, state, starts)
     return nothing
 end
 
 # A named tuple in `record` is a set of recorders, recorded as one.
-start_all!(record, buffers) = foreach(start_one!, record, buffers)
-start_one!(r, b) = start_block!(storage(r), r, b)
-start_one!(r::NamedTuple, b) = start_all!(r, b)
+start_all!(record, buffers, state) =
+    map((r, b) -> start_one!(r, b, state), values(record), values(buffers))
+start_one!(r, b, state) = start_block!(storage(r), r, b, state)
+start_one!(r::NamedTuple, b, state) = start_all!(r, b, state)
+
+finish_all!(record, buffers, state, starts) =
+    foreach((r, b, s) -> finish_one!(r, b, state, s), record, buffers, starts)
+finish_one!(r, b, state, start) = finish_block!(r, b, state, start)
+finish_one!(r::NamedTuple, b, state, starts) = finish_all!(r, b, state, starts)
 
 record_all!(record, buffers, offset, i, state, info) =
     foreach((r, b) -> record_one!(r, b, offset, i, state, info), record, buffers)

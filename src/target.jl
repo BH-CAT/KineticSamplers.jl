@@ -170,8 +170,8 @@ init_state(rng, target::Target{<:Any, Nothing}, alg, Θ) = start_state(rng, targ
 
 reposition!(target::Target{<:Any, Nothing}, state, Θ) = reposition!(target.ℓ, state, Θ)
 
-restart_chains!(rngs, target::Target{<:Any, Nothing}, alg, state, Θ) =
-    restart_chains!(rngs, target.ℓ, alg, state, Θ)
+restart_chains!(rngs, target::Target{<:Any, Nothing}, alg, state, sources) =
+    restart_chains!(rngs, target.ℓ, alg, state, sources)
 
 # The log density `step!` runs: a log density as it is, or that of a host target; the Reactant
 # extension throws for its target.

@@ -15,22 +15,26 @@ draws. `windows` counts blocks:
 
 ```julia
 using ConstructionBase: setproperties
-using KineticSamplers: KineticKernel, StepSizeTuner, adapted_step_size, run!, tune!
+using KineticSamplers: Host, KineticKernel, RecordPositions, RecordStats, StepSizeTuner,
+    adapted_step_size, getparams, run!, tune!
 using Statistics: var
 
 function windowed_warmup!(rngs, target, kernel, state; block, windows = [15, 5, 10, 20, 40, 100, 10])
     (; alg, params) = kernel
+    record = (; stats = RecordStats(), draws = RecordPositions(; storage = Host()))
+    Θ = Array(getparams(state))
+    d, K = size(Θ)
     for (i, blocks) in enumerate(windows)
         tuner = StepSizeTuner(alg, params.step_size)
-        draws = []
-        for _ in 1:blocks
-            out = run!(rngs, target, KineticKernel(alg, params), state, block)
+        draws = similar(Θ, d, blocks * block, K)
+        for b in 1:blocks
+            out = run!(rngs, target, KineticKernel(alg, params), state, block; record)
             params = setproperties(params; step_size = tune!(tuner, out.stats, state))
-            push!(draws, Array(out.positions))    # d × block × K
+            draws[:, ((b - 1) * block + 1):(b * block), :] = out.draws
         end
         params = setproperties(params; step_size = adapted_step_size(tuner))
         if 1 < i < length(windows)
-            params = setproperties(params; inverse_mass = vec(var(stack(draws); dims = (2, 3, 4))))
+            params = setproperties(params; inverse_mass = vec(var(draws; dims = (2, 3))))
         end
     end
     return KineticKernel(alg, params)
@@ -43,8 +47,8 @@ As in nutpie, this fits a [`LowRankInverseMass`](@ref) often, after the blocks i
 draws and gradients of the newer half of the blocks so far:
 
 ```julia
-using KineticSamplers: HistoryMassAdaptation, RecordGradients, RecordPositions, RecordStats,
-    fit_inverse_mass, fitted_mass, getparams, init_inverse_mass
+using KineticSamplers: HistoryMassAdaptation, RecordGradients, fit_inverse_mass, fitted_mass,
+    init_inverse_mass
 
 function low_rank_warmup!(
         rngs, target, kernel, state; block, blocks = 200, fits = [10:2:60; 70:10:160],
@@ -52,20 +56,24 @@ function low_rank_warmup!(
     )
     (; alg, params) = kernel
     tuner = StepSizeTuner(alg, params.step_size)
-    fit = init_inverse_mass(mass, params.inverse_mass, Array(getparams(state))[:, 1])
-    record = (; stats = RecordStats(), draws = RecordPositions(), grads = RecordGradients())
-    draws, grads = [], []
+    record = (;
+        stats = RecordStats(), draws = RecordPositions(; storage = Host()),
+        grads = RecordGradients(; storage = Host()),
+    )
+    Θ = Array(getparams(state))
+    d, K = size(Θ)
+    draws, grads = similar(Θ, d, blocks * block, K), similar(Θ, d, blocks * block, K)
+    fit = init_inverse_mass(mass, params.inverse_mass, Θ[:, 1])
     for b in 1:blocks
         params = setproperties(params; inverse_mass = fitted_mass(fit))
         out = run!(rngs, target, KineticKernel(alg, params), state, block; record)
         params = setproperties(params; step_size = tune!(tuner, out.stats, state))
-        push!(draws, Array(out.draws))
-        push!(grads, Array(out.grads))
+        steps = b * block
+        draws[:, (steps - block + 1):steps, :] = out.draws
+        grads[:, (steps - block + 1):steps, :] = out.grads
         if b in fits
-            newer = (b ÷ 2 + 1):b
-            recorded = (;
-                draws = reduce(hcat, draws[newer]), grads = reduce(hcat, grads[newer]), steps = b * block,
-            )
+            newer = (b ÷ 2 * block + 1):steps
+            recorded = (; draws = view(draws, :, newer, :), grads = view(grads, :, newer, :), steps)
             fit = fit_inverse_mass(mass, target, recorded, fit)
         end
     end

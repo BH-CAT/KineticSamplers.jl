@@ -361,17 +361,16 @@ function fit_low_rank(
     T = promote_type(S, eltype(draws), Float64)
     d, _, K = size(draws)
     columns = step_columns(steps, draws, estimate_columns(la))
-    draws, grads = reshape(draws, d, :), reshape(grads, d, :)
     k = length(columns)
     weights = ifelse.(Base.OneTo(k) .<= count * K, one(T), zero(T))
     n = T(count * K)
-    held = stiff_draws(stiff, draws, grads, columns, count * K, T)
+    held = stiff_draws(stiff, reshape(draws, d, :), reshape(grads, d, :), columns, count * K, T)
     # Outside the span of the draws and gradients both covariances are the identity, so the
     # estimate there has eigenvalue 1 and the span is all that has to be resolved.
     full = full_space(la, d)
     if full
         raw_stds, draws_projected, grads_projected =
-            standardized(draws, grads, columns, weights, n, T)
+            standardized(reshape(draws, d, :), reshape(grads, d, :), columns, weights, n, T)
     else
         rows = min(d, FIT_BLOCK_ROWS)
         blocks = cld(d, rows)
@@ -504,10 +503,12 @@ block_rows(first_row, rows) = first_row .+ (0:(rows - 1))
 """
     row_block(x, first_row, rows)
 
-The `rows` rows of `x` from `first_row` on.
+The `rows` rows of `reshape(x, d, :)` (`x` is `d × n × K`) from `first_row` on.
 """
-row_block(x::AbstractVector, first_row, rows) = x[block_rows(first_row, rows)]
-row_block(x::AbstractMatrix, first_row, rows) = x[block_rows(first_row, rows), :]
+function row_block(x, first_row, rows)
+    # Indexed before the reshape: a lazy reshape of a view divides for every element it reads.
+    return reshape(x[block_rows(first_row, rows), :, :], rows, :)
+end
 
 """
     with_row_block(x, first_row, block)

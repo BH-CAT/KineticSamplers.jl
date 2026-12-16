@@ -191,7 +191,9 @@ adapter = KineticSamplers.to_backend(target, host_adapter)
 ```
 
 From the first record to the end of the adaptation, the adapter also holds the records for the
-inverse-mass fits: about `2 d` `mass.capacity` numbers of the `store_eltype` of `mass`.
+fits of a `HistoryMassAdaptation` `mass`: about `2 d` `mass.capacity` numbers of its
+`store_eltype`. With another `mass` rule it holds positions only, for the curvature cap, and
+nothing without the cap.
 
 ## Retuning after a run
 
@@ -443,8 +445,7 @@ reported in the history and do not count toward `num_warmup`.
 Besides the records store, which holds room for `mass.capacity` positions and as many
 gradients from the first record to the end of the adaptation (``2 d \times`` `mass.capacity`
 numbers, of the `store_eltype` of `mass`), the cap gathers its at most `curvature_positions`
-positions and as many starting vectors into two ``d \times`` `curvature_positions` matrices on
-the host, and holds the Lanczos basis of `K` positions, ``d \times`` `curvature_iterations`
+positions into a ``d \times`` `curvature_positions` matrix on the host, and holds the Lanczos basis of `K` positions, ``d \times`` `curvature_iterations`
 ``\times K`` numbers, where the products run.
 
 The positions come from the warmup's records, which can under-sample the tails of the target, so

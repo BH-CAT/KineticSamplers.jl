@@ -176,10 +176,10 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             params = KineticSamplers.current_parameters(adapt, pstate)
             from = Array(chains.θ)
             chains, trace = run_chains(r, ℓ, alg, params, chains, 10)
-            restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
+            restart = KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, trace)
             @test isnothing(restart) == !last(pstate.history.refit)
             if last(pstate.history.refit)
-                @test restart == chains.θ
+                @test restart == axes(Θ, 2)
                 @test size(KineticSamplers.fitted_mass(pstate.fit).vecs) == columns
                 @test length(pstate.step_size.log_step_sizes) == 1
             end
@@ -199,7 +199,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
                 params = KineticSamplers.current_parameters(adapt, pstate)
                 from = Array(chains.θ)
                 chains, trace = run_chains(r, ℓ, alg, params, chains, n)
-                KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
+                KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, trace)
             end
             final = KineticSamplers.adapted_step_size(pstate.step_size)
             @test all(x -> abs(x / final - 1) < 0.25, pstate.history.step_size[15:end])
@@ -436,8 +436,8 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         pooled, _ =
             KineticSamplers.update_block(pstate.step_size, alg, stuck_trace, d, target)
         @test last(pooled.log_step_sizes) < last(expected.log_step_sizes)
-        restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, stuck_trace)
-        @test restart == chains.θ[:, [1, 1, 3, 4]]
+        restart = KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, stuck_trace)
+        @test restart == [1, 1, 3, 4]
         @test pstate.step_size.log_step_sizes == expected.log_step_sizes
         @test pstate.history.restarted == [1]
         @test only(pstate.history.divergent) == 0.25
@@ -446,27 +446,29 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
         pstate.burn_in = false
         pstate.since_record = Inf
-        restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, stuck_trace)
-        @test restart == chains.θ[:, [1, 1, 3, 4]]
+        restart = KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, stuck_trace)
+        @test restart == [1, 1, 3, 4]
         @test pstate.history.record == [false]
         @test isempty(pstate.store.records)
-        KineticSamplers.observe_block!(pstate, adapt, chains.θ .+ 1, chains, trace)
+        KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(chains.θ .+ 1, chains.θ), chains, trace)
         @test pstate.history.record == [false, true]
         @test length(pstate.store.records) == 1
-        @test KineticSamplers.held_records(pstate.store).draws[:, 1, :] == chains.θ
+        # Without refits only the curvature cap reads the records, and it reads the positions.
+        @test KineticSamplers.record_positions(pstate.store, K) == chains.θ
+        @test isempty(pstate.store.grads)
 
         # With every chain stuck, the step size shrinks by `stuck_shrink`, no chain restarts,
         # and the burn-in goes on past its limit.
         pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
         pstate.steps = 10 * KineticSamplers.burn_in_limit(adapt)
         restart = KineticSamplers.observe_block!(
-            pstate, adapt, chains.θ, chains, merge(trace, (; diverged = trues(10, K)))
+            pstate, adapt, trues(K), chains, merge(trace, (; diverged = trues(10, K)))
         )
         @test isnothing(restart)
         @test last(pstate.step_size.log_step_sizes) ≈ first(pstate.step_size.log_step_sizes) - log(4)
         @test pstate.history.restarted == [0]
         @test pstate.burn_in && isempty(pstate.burn_in_logp)
-        KineticSamplers.observe_block!(pstate, adapt, chains.θ .+ 1, chains, trace)
+        KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(chains.θ .+ 1, chains.θ), chains, trace)
         @test !pstate.burn_in
 
         # Over blocks of 4 steps, a chain is stuck once it has not moved for 12.
@@ -478,11 +480,11 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         )
         from = copy(chains.θ)
         from[:, [1, 3, 4]] .+= 1
-        @test isnothing(KineticSamplers.observe_block!(pstate, adapt, from, chains, trace))
-        @test isnothing(KineticSamplers.observe_block!(pstate, adapt, from, chains, trace))
+        @test isnothing(KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, trace))
+        @test isnothing(KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, trace))
         @test pstate.unmoved == [0, 8, 0, 0]
-        restart = KineticSamplers.observe_block!(pstate, adapt, from, chains, trace)
-        @test restart == chains.θ[:, [1, 1, 3, 4]]
+        restart = KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, trace)
+        @test restart == [1, 1, 3, 4]
         @test pstate.history.restarted == [0, 0, 1]
         @test pstate.unmoved == zeros(Int, K)
     end

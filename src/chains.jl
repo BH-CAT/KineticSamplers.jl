@@ -74,10 +74,10 @@ function reposition!(ℓ, state, Θ)
     return state
 end
 
-# Writes chains started at the columns of `Θ`, with fresh velocities from `rngs`, into the
-# memory of `state`.
-function restart_chains!(rngs, ℓ, alg, state, Θ)
-    fresh = start_state(rngs, ℓ, alg, Θ)
+# Restarts each chain `k` of `state` at the position of chain `sources[k]`, with a fresh velocity
+# from `rngs`, in the memory of `state`.
+function restart_chains!(rngs, ℓ, alg, state, sources)
+    fresh = start_state(rngs, ℓ, alg, state.θ[:, sources])
     foreach(copyto!, leaves(state), leaves(fresh))
     return state
 end

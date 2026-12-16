@@ -64,6 +64,18 @@ end
 
 struct NoMassFit end
 
+# A mass rule that keeps the names of what each fit gets, and the inverse mass as it is.
+struct KeepNames
+    names::Vector{Any}
+end
+
+KineticSamplers.recorders(::KeepNames, alg) = (; moments = KineticSamplers.RecordMoments())
+
+function KineticSamplers.fit_inverse_mass(rule::KeepNames, target, recorded, previous)
+    push!(rule.names, (Set(keys(recorded)), keys(recorded.recorders)))
+    return previous
+end
+
 # A trajectory rule setting the trajectory length to the square root of the summed variances of
 # the coordinates, from a Device() moments recorder, checked against a Host() positions
 # recorder; it keeps what each fit saw.
@@ -250,6 +262,28 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         @test_throws "mass must be a rule with a method of KineticSamplers.fit_inverse_mass" KineticSamplers.PooledAdaptation(
             100; mass = NoMassFit()
         )
+    end
+
+    @testset "the warmup stores only the records it reads: curvature_cap = $curvature_cap" for
+        curvature_cap in (true, false)
+
+        rule = KeepNames([])
+        adapt = KineticSamplers.PooledAdaptation(
+            3000; block = 10, mass = rule, window = 0, curvature_cap
+        )
+        kernel = KineticKernel(MCLMC(), start_params(MCLMC(), d))
+        rngs = Xoshiro.(1:K)
+        state = KineticSamplers.init(rngs, ℓ, kernel, Θ)
+        adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, adapt, state; check = false)
+        while adapter.steps < 1500
+            KineticSamplers.step_warmup!(rngs, adapter, state, ℓ)
+        end
+        @test !isempty(rule.names)
+        @test all(==((Set([:recorders, :steps]), (:moments,))), rule.names)
+        @test any(adapter.history.record) == curvature_cap
+        @test isempty(adapter.store.positions) == !curvature_cap
+        @test isempty(adapter.store.grads)
+        @test isnothing(adapter.curvature) == !curvature_cap
     end
 
     @testset "a trajectory rule of the user's" begin

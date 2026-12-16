@@ -2,7 +2,7 @@ module KineticSamplersReactantExt
 
 using ADTypes: AutoReactant
 using LogDensityProblems: logdensity_and_gradient
-using Random: AbstractRNG
+using Random: AbstractRNG, Xoshiro
 using Reactant: Reactant, Enzyme, ReactantRNG, TracedRArray, TracedRNumber, @allowscalar,
     @compile, @trace
 using KineticSamplers: KineticSamplers, batch_chains
@@ -361,22 +361,22 @@ function KineticSamplers.reposition!(target::ReactantTarget, state, Θ)
 end
 
 function KineticSamplers.restart_chains!(
-        rngs, target::ReactantTarget, alg, state, Θ
+        rngs, target::ReactantTarget, alg, state, sources
     )
-    args = (KineticSamplers.backend_rngs(target.backend, rngs), state, device(Θ))
+    args = (KineticSamplers.backend_rngs(target.backend, rngs), state, device(sources))
     restart_program(target, alg, args)(args...)
     return state
 end
 
-KineticSamplers.compile_restart(rngs, target::ReactantTarget, alg, chains, Θ) =
-    restart_program(target, alg, (compile_rngs(target.backend, rngs), chains, device(Θ)))
+KineticSamplers.compile_restart(rngs, target::ReactantTarget, alg, chains, sources) =
+    restart_program(target, alg, (compile_rngs(target.backend, rngs), chains, device(sources)))
 
 function restart_program(target, alg, args)
     key = (:restart, alg, map(signature, args)...)
     return compiled!(target, key) do
         ℓ = target.ℓ
-        function restart!(rngs, state, Θ)
-            KineticSamplers.restart_chains!(rngs, ℓ, alg, state, Θ)
+        function restart!(rngs, state, sources)
+            KineticSamplers.restart_chains!(rngs, ℓ, alg, state, sources)
             return nothing
         end
         @compile restart!(args...)
@@ -428,23 +428,26 @@ end
 KineticSamplers.to_backend(::AutoReactant, x) = device(x)
 
 function KineticSamplers.curvature_coefficients(
-        target::ReactantTarget, inverse_mass, X, start, iterations
+        target::ReactantTarget, inverse_mass, X, rng, iterations
     )
-    args = (device(X), device(start), device(inverse_mass))
+    args = (device(X), rng, device(inverse_mass))
     return map(host_array, curvature_program(target, iterations, args)(args...))
 end
 
-KineticSamplers.compile_curvature(target::ReactantTarget, inverse_mass, X, start, iterations) =
-    curvature_program(target, iterations, (device(X), device(start), device(inverse_mass)))
+KineticSamplers.compile_curvature(target::ReactantTarget, inverse_mass, X, iterations) =
+    curvature_program(target, iterations, (device(X), device_rng(Xoshiro(1)), device(inverse_mass)))
 
 function curvature_program(target, iterations, args)
     key = (:curvature, iterations, map(signature, args)...)
     return compiled!(target, key) do
         ℓ = target.ℓ
         mode = KineticSamplers.forward_mode(target.backend)
-        coefficients(X, start, inverse_mass) = KineticSamplers.lanczos_coefficients(
-            whitened_hessian(ℓ, mode, inverse_mass, X), start, iterations
-        )
+        function coefficients(X, rng, inverse_mass)
+            start = randn(rng, float(Reactant.unwrapped_eltype(X)), size(X)...)
+            return KineticSamplers.lanczos_coefficients(
+                whitened_hessian(ℓ, mode, inverse_mass, X), start, iterations
+            )
+        end
         @compile coefficients(args...)
     end
 end

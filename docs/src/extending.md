@@ -105,11 +105,9 @@ default_final_length
 
 The `mass` of a [`PooledAdaptation`](@ref) is a rule that fits the inverse mass at each refit:
 [`HistoryMassAdaptation`](@ref) by default, or any value with a method of
-[`fit_inverse_mass`](@ref). The rule reads the chains' positions and gradients that the schedule
-records at the ends of blocks, as `recorded.draws` and `recorded.grads` (`d × n × K`, as
-[`RecordPositions`](@ref) and [`RecordGradients`](@ref) record them), and the results of its
-own recorders (see [`recorders`](@ref)) as `recorded.recorders`, which record every step of
-the adaptation blocks since the end of the burn-in or the last fit.
+[`fit_inverse_mass`](@ref). The rule names what it needs with its own recorders (see
+[`recorders`](@ref)), which record every step of the adaptation blocks since the end of the
+burn-in or the last fit, and reads their results as `recorded.recorders`.
 [`init_inverse_mass`](@ref) gives the fit the warmup starts from; every fit has its type and
 array sizes, so that the warmup's programs compile once. A rule that fits a diagonal inverse
 mass from the positions of the steps, pooled over the chains (`d × steps × K`, kept on the

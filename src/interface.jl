@@ -41,17 +41,16 @@ function init_adaptation(
         trajectory_length = host_trajectory_length(start)
     )
     adapter.check = check
-    mass = to_backend(backend, fitted_mass(adapter.fit))
-    params = to_backend(backend, current_parameters(adaptation, adapter, mass))
+    adapter.mass = to_backend(backend, fitted_mass(adapter.fit))
+    params = to_backend(backend, current_parameters(adaptation, adapter))
     adapter.kernel = KineticKernel(kernel.alg, params)
     info = info_prototype(alg, state.θ)
     n = block_length(adaptation, alg)
     adapter.trace = init_buffer(BLOCK_STATS, state, info, n)
+    adapter.unmoved_buffer = init_buffer(UnmovedChains(), state, info, n)
     adapter.record = settings_on(backend, record)
     adapter.record_host = warmup_record_host(adapter.record, state, info, n)
-    adapter.mass_record = rule_record(
-        adaptation.mass, alg, backend, current_parameters(adaptation, adapter), Θ, state, n
-    )
+    adapter.mass_record = mass_rule_record(adapter, backend, Θ, state, n)
     compile_programs(rngs, target, adapter, state)
     return adapter
 end
@@ -97,14 +96,11 @@ function compile_programs(rngs, target, adapter::PooledState, state)
         rngs, state, target, KineticKernel(alg, params), block_record(adapter),
         block_buffers(adapter, user), n
     )
-    compile_restart(rngs, target, alg, state, adapter.ends)
+    compile_restart(rngs, target, alg, state, collect(axes(adapter.ends, 2)))
     if has_window(adaptation, alg)
-        window = window_parameters(
-            alg, current_step_size(adapter), adapter.trajectory_length, fitted_mass(adapter.fit)
-        )
-        record = rule_record(
-            trajectory_rule(adaptation, alg), alg, backend, window, Array(state.θ), state, n
-        )
+        h, L = current_step_size(adapter), adapter.trajectory_length
+        record = window_rule_record(adapter, backend, h, L, state, n)
+        window = window_parameters(alg, h, L, adapter.mass)
         compile_block(
             rngs, state, target, KineticKernel(alg, to_backend(backend, window)),
             block_record(adapter, record.record), block_buffers(adapter, user, record.buffers), n
@@ -113,8 +109,7 @@ function compile_programs(rngs, target, adapter::PooledState, state)
     d, K = size(adapter.ends)
     S = position_eltype(adapter.store)
     curvature_capped(adaptation, alg) && compile_curvature(
-        target, params.inverse_mass, zeros(S, d, K), zeros(float(S), d, K),
-        adaptation.curvature_iterations
+        target, adapter.mass, zeros(S, d, K), adaptation.curvature_iterations
     )
     stiff = rule_stiff(adaptation.mass)
     stiff isa StiffDirections{Nothing} &&
@@ -153,8 +148,10 @@ function step_warmup!(rngs, adapter::PooledState, state, ℓ)
     rngs = backend_rngs(backend, rngs)
     d = size(state.θ, 1)
     if !isnothing(adapter.window)
-        isnothing(adapter.window_record) &&
-            (adapter.window_record = window_record(adapter, backend, state, n))
+        if isnothing(adapter.window_record)
+            (; h, L) = adapter.window
+            adapter.window_record = window_rule_record(adapter, backend, h, L, state, n)
+        end
         window_block!(adapter, rngs, target, state, n)
         phase, steps = :window, adapter.window.steps
     elseif adapter.stage === :adaptation
@@ -164,9 +161,7 @@ function step_warmup!(rngs, adapter::PooledState, state, ℓ)
         final_block!(adapter, rngs, target, state, d, n)
         phase, steps = :final, adapter.final_steps
     end
-    mass = phase === :adaptation && last(adapter.history.refit) ?
-        to_backend(backend, fitted_mass(adapter.fit)) : adapter.kernel.params.inverse_mass
-    params = next_parameters!(adapter, target, d, phase, mass)
+    params = next_parameters!(adapter, target, d, phase)
     adapter.kernel = KineticKernel(adapter.kernel.alg, to_backend(backend, params))
     adapter.phase, adapter.block, adapter.phase_steps = phase, adapter.block + 1, steps
     return adapter.kernel
@@ -188,7 +183,6 @@ end
 
 function adaptation_block!(adapter::PooledState, rngs, target, state, n)
     (; adaptation, alg) = adapter
-    copyto!(adapter.from, state.θ)
     user = phase_buffers!(adapter, :adaptation, state, n)
     run_block!(
         rngs, state, target, KineticKernel(alg, adapter.kernel.params), block_record(adapter),
@@ -197,18 +191,16 @@ function adaptation_block!(adapter::PooledState, rngs, target, state, n)
     keep_block!(adapter, :adaptation)
     keep_rule_block!(adapter.mass_record, n)
     burn_in = adapter.burn_in
-    restart = observe_block!(
-        adapter, adaptation, adapter.from, state, adapter.trace; target,
-        positions = copyto!(adapter.ends, state.θ), adapter.grads,
+    sources = observe_block!(
+        adapter, adaptation, Array(adapter.unmoved_buffer.unmoved), state, adapter.trace; target,
         mass_recorded = () -> rule_results(adapter.mass_record, n)
     )
     if last(adapter.history.refit) || burn_in && !adapter.burn_in
-        adapter.mass_record = rule_record(
-            adaptation.mass, alg, target.backend, current_parameters(adaptation, adapter),
-            adapter.ends, state, n
+        adapter.mass_record = mass_rule_record(
+            adapter, target.backend, copyto!(adapter.ends, state.θ), state, n
         )
     end
-    isnothing(restart) || restart_chains!(rngs, target, alg, state, restart)
+    isnothing(sources) || restart_chains!(rngs, target, alg, state, sources)
     if last(adapter.history.refit)
         empty!(adapter.energies)
     else
@@ -232,20 +224,37 @@ function window_block!(adapter::PooledState, rngs, target, state, n)
     return adapter
 end
 
-# The `RuleRecord` of the trajectory rule for the window in progress, from the chains of `state`.
-function window_record(adapter::PooledState, backend, state, n)
-    (; adaptation, alg, window) = adapter
-    params = window_parameters(alg, window.h, window.L, fitted_mass(adapter.fit))
-    rule = trajectory_rule(adaptation, alg)
-    return rule_record(rule, alg, backend, params, Array(state.θ), state, n)
+# The `RuleRecord` of the trajectory rule for a window at step size `h` and trajectory length
+# `L`, from the chains of `state`.
+function window_rule_record(adapter::PooledState, backend, h, L, state, n)
+    (; adaptation, alg) = adapter
+    mass = host_mass(adapter)
+    made = recorders(
+        trajectory_rule(adaptation, alg), alg, window_parameters(alg, h, L, mass), Array(state.θ)
+    )
+    return rule_record(made, adapter, backend, mass, state, n)
 end
 
-# The recorders of a warmup block: the log densities and info of its steps, those of the mass
-# rule (outside windows) or of the trajectory rule (in windows), and the user's.
+# The `RuleRecord` of the mass rule, from chains at the columns of the host matrix `Θ`.
+function mass_rule_record(adapter::PooledState, backend, Θ, state, n)
+    (; adaptation, alg) = adapter
+    mass = host_mass(adapter)
+    params = current_parameters(adaptation, adapter, mass)
+    return rule_record(recorders(adaptation.mass, alg, params, Θ), adapter, backend, mass, state, n)
+end
+
+# The recorders of a warmup block: the log densities and info of its steps, those of the
+# trajectory rule in windows, and outside them those of the mass rule and which chains did not
+# move, and the user's.
 const BLOCK_STATS = RecordStats(1, Host())
-block_record(adapter) = (; stats = BLOCK_STATS, mass = adapter.mass_record.record, user = adapter.record)
+block_record(adapter) = (;
+    stats = BLOCK_STATS, unmoved = UnmovedChains(), mass = adapter.mass_record.record,
+    user = adapter.record,
+)
 block_record(adapter, window) = (; stats = BLOCK_STATS, window, user = adapter.record)
-block_buffers(adapter, user) = (; stats = adapter.trace, mass = adapter.mass_record.buffers, user)
+block_buffers(adapter, user) = (;
+    stats = adapter.trace, unmoved = adapter.unmoved_buffer, mass = adapter.mass_record.buffers, user,
+)
 block_buffers(adapter, user, window) = (; stats = adapter.trace, window, user)
 
 """
@@ -264,11 +273,12 @@ mutable struct RuleRecord{R, H, B, K}
     steps::Int
 end
 
-# A `RuleRecord` of the recorders of `rule` for blocks of `n` steps of `state` run with the
-# host parameters `params`, from chains at the columns of the host matrix `Θ`.
-function rule_record(rule, alg, backend, params, Θ, state, n)
-    record = settings_on(backend, recorders(rule, alg, params, Θ))
-    info = info_prototype(alg, state.θ)
+# A `RuleRecord` of the rule's recorders `made` for blocks of `n` steps of `state`. Settings that
+# are arrays of `mass`, the inverse mass on the host, become those of `adapter.mass`, so that the
+# backend holds one copy.
+function rule_record(made, adapter::PooledState, backend, mass, state, n)
+    record = map_settings(sharing(x -> to_backend(backend, x), mass, adapter.mass), made)
+    info = info_prototype(adapter.alg, state.θ)
     buffers = map(r -> init_buffer(r, state, info, n), record)
     blocks = map((r, b) -> phase_blocks(storage(r), b, n), record, buffers)
     return RuleRecord(record, warmup_record_host(record, state, info, n), buffers, blocks, 0)
@@ -286,6 +296,20 @@ rule_results(record::RuleRecord, n) =
     map(record.record, record.buffers, record.blocks, record.host.dims) do r, buffer, kept, dims
     isnothing(kept) ? buffer : phase_result(r, buffer, kept, dims, record.host, n)
 end
+
+# The function that maps each array of `from` to that at the same place in `to`, and any other
+# `x` to `move(x)`.
+function sharing(move, from, to)
+    pairs = map(=>, leaves(from), leaves(to))
+    return function (x)
+        i = findfirst(pair -> first(pair) === x, pairs)
+        return isnothing(i) ? move(x) : last(pairs[i])
+    end
+end
+
+# The inverse mass of the fit on the host, without a copy if it is there.
+host_mass(adapter::PooledState) = on_host(fitted_mass(adapter.fit))
+on_host(mass) = rebuild_from(mass, map(x -> convert(Array, x), leaves(mass)))
 
 rule_record_on(move, ::Nothing) = nothing
 rule_record_on(move, record::RuleRecord) = RuleRecord(
@@ -339,42 +363,42 @@ function final_block!(adapter::PooledState, rngs, target, state, d, n)
 end
 
 # Moves the schedule past the block of `phase` just run and returns the parameters of the next
-# block, with the inverse mass `mass` on the backend. Work that reads the chains' positions
-# (the trajectory rule's recorders) waits for the next `step_warmup!`, so that it follows the caller's
-# `setparams!!`.
-function next_parameters!(adapter::PooledState, target, d, phase, mass)
+# block. Work that reads the chains' positions (the trajectory rule's recorders) waits for the
+# next `step_warmup!`, so that it follows the caller's `setparams!!`.
+function next_parameters!(adapter::PooledState, target, d, phase)
     (; adaptation, alg, window) = adapter
     if !isnothing(window)
-        window.steps < window.length && return window_parameters(alg, window.h, window.L, mass)
+        window.steps < window.length &&
+            return window_parameters(alg, window.h, window.L, adapter.mass)
         end_window!(adapter)
     end
     if adapter.stage === :adaptation
         refit_window = refit_window_length(adaptation, alg)
         if phase === :adaptation && last(adapter.history.refit) && refit_window > 0
-            return start_window!(adapter, current_step_size(adapter), adapter.trajectory_length, refit_window, mass)
+            return start_window!(adapter, current_step_size(adapter), adapter.trajectory_length, refit_window)
         end
-        adapter.steps < adaptation.num_warmup && return current_parameters(adaptation, adapter, mass)
+        adapter.steps < adaptation.num_warmup && return current_parameters(adaptation, adapter)
         end_adaptation!(adapter, target)
-        has_window(adaptation, alg) || return end_warmup!(adapter, mass)
+        has_window(adaptation, alg) || return end_warmup!(adapter)
         adapter.stage = :window
-        return start_window!(adapter, capped_step_size(adapter), adapter.trajectory_length, window_length(adaptation), mass)
+        return start_window!(adapter, capped_step_size(adapter), adapter.trajectory_length, window_length(adaptation))
     end
     windows = adapter.windows
     if adapter.stage === :window
         if length(windows) < adaptation.window_iterations
             L = last(windows).trajectory_length
-            return start_window!(adapter, capped_step_size(adapter), L, window_length(adaptation), mass)
+            return start_window!(adapter, capped_step_size(adapter), L, window_length(adaptation))
         end
         end_windows!(adapter)
     end
     adapter.final_steps < final_length(adaptation, alg) &&
-        return current_parameters(adaptation, adapter, mass)
-    return end_warmup!(adapter, mass)
+        return current_parameters(adaptation, adapter)
+    return end_warmup!(adapter)
 end
 
-function start_window!(adapter::PooledState, h, L, len, mass)
+function start_window!(adapter::PooledState, h, L, len)
     adapter.window = WindowRun(h, L, len)
-    return window_parameters(adapter.alg, adapter.window.h, adapter.window.L, mass)
+    return window_parameters(adapter.alg, adapter.window.h, adapter.window.L, adapter.mass)
 end
 
 # The end of a refit window in the adaptation, or of a window of the window stage, whose
@@ -387,7 +411,7 @@ function end_window!(adapter::PooledState)
         window_steps = window_record.steps, spacing = 1,
         recorders = rule_results(window_record, n),
     )
-    params = window_parameters(alg, h, L, fitted_mass(adapter.fit))
+    params = window_parameters(alg, h, L, host_mass(adapter))
     fit = window_fit(trajectory_rule(adaptation, alg), alg, recorded, params)
     reported = Base.structdiff(fit, NamedTuple{(:trajectory_length,)})
     if adapter.stage === :adaptation
@@ -444,12 +468,12 @@ function end_adaptation!(adapter::PooledState, target)
 end
 
 # Ends the warmup and returns the parameters reached.
-function end_warmup!(adapter::PooledState, mass)
+function end_warmup!(adapter::PooledState)
     (; adaptation, alg) = adapter
     warn_restarts(adapter.history)
     adapter.check && warmup_check(alg, adapter)
     adapter.done = true
-    return sampler_parameters(adaptation, adapter, capped_step_size(adapter), mass)
+    return sampler_parameters(adaptation, adapter, capped_step_size(adapter), adapter.mass)
 end
 
 """
@@ -584,13 +608,19 @@ to_backend(target::Target, adapter::PooledState) =
     on_backend(x -> to_backend(target.backend, x), to_host(adapter))
 
 # A copy of `adapter` that shares its host values and holds its device values moved by `move`.
+# A fit that is the inverse mass itself may be on the device, and moves to the host.
 function on_backend(move, adapter::PooledState)
+    (; fit) = adapter
+    mass = move(adapter.mass)
+    move_shared = sharing(move, adapter.mass, mass)
     moved = (;
-        kernel = kernel_on(move, adapter.kernel), trace = move(adapter.trace),
-        window_record = rule_record_on(move, adapter.window_record),
+        fit = fitted_mass(fit) === fit ? on_host(fit) : fit, mass,
+        kernel = kernel_on(move_shared, adapter.kernel), trace = move(adapter.trace),
+        unmoved_buffer = move(adapter.unmoved_buffer),
+        window_record = rule_record_on(move_shared, adapter.window_record),
         record = map_settings(move, adapter.record),
         recordings = map(r -> (; buffers = move(r.buffers), r.blocks), adapter.recordings),
-        mass_record = rule_record_on(move, adapter.mass_record),
+        mass_record = rule_record_on(move_shared, adapter.mass_record),
     )
     values = map(fieldnames(PooledState)) do name
         haskey(moved, name) ? moved[name] : getfield(adapter, name)
@@ -599,4 +629,5 @@ function on_backend(move, adapter::PooledState)
 end
 
 kernel_on(move, ::Nothing) = nothing
-kernel_on(move, kernel::KineticKernel) = KineticKernel(kernel.alg, move(kernel.params))
+kernel_on(move, kernel::KineticKernel) =
+    KineticKernel(kernel.alg, rebuild_from(kernel.params, map(move, leaves(kernel.params))))

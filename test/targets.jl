@@ -188,8 +188,7 @@ end
 
 A target for the pooled warmup that runs `target`, records in `starts` the positions of every
 start and restart of the chains, and keeps chain 2 where it was in the first `frozen`
-blocks: on the host by restoring its state, and on a device by restarting all chains with chain
-2 at its position before the block.
+blocks, by restoring its position, log density and gradient.
 """
 struct FreezingTarget{T}
     target::T
@@ -214,11 +213,11 @@ function KineticSamplers.init_state(
 end
 
 function KineticSamplers.restart_chains!(
-        rngs, target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg, state, Θ
+        rngs, target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg, state, sources
     )
     f = target.ℓ
-    push!(f.starts, Array(Θ))
-    return KineticSamplers.restart_chains!(rngs, f.target, alg, state, Θ)
+    push!(f.starts, Array(state.θ)[:, sources])
+    return KineticSamplers.restart_chains!(rngs, f.target, alg, state, sources)
 end
 
 function KineticSamplers.run_block!(
@@ -229,21 +228,23 @@ function KineticSamplers.run_block!(
     f.blocks[] += 1
     before = copy(state)
     KineticSamplers.run_block!(rngs, state, f.target, kernel, record, buffers, offset, n)
-    f.blocks[] <= f.frozen && freeze_second_chain!(rngs, f.target, kernel.alg, state, before)
+    f.blocks[] <= f.frozen || return nothing
+    freeze_second_chain!(state, before)
+    if haskey(buffers, :unmoved)
+        unmoved = Array(buffers.unmoved.unmoved)
+        unmoved[2] = true
+        copyto!(buffers.unmoved.unmoved, unmoved)
+    end
     return nothing
 end
 
-function freeze_second_chain!(rngs, target, alg, state, before)
-    if state.θ isa Array
-        state.θ[:, 2] = before.θ[:, 2]
-        state.grad[:, 2] = before.grad[:, 2]
-        state.logp[2] = before.logp[2]
-        return
+function freeze_second_chain!(state, before)
+    for name in (:θ, :logp, :grad)
+        after, kept = Array(getfield(state, name)), Array(getfield(before, name))
+        selectdim(after, ndims(after), 2) .= selectdim(kept, ndims(kept), 2)
+        copyto!(getfield(state, name), after)
     end
-    after = Array(state.θ)
-    after[:, 2] = Array(before.θ)[:, 2]
-    KineticSamplers.restart_chains!(rngs, target, alg, state, after)
-    return
+    return nothing
 end
 
 """

@@ -110,6 +110,24 @@ end
         end
     end
 
+    @testset "UnmovedChains flags the chains a block leaves where they started" begin
+        narrow = DiagonalGaussian([1.0e-6, 1.0e-6])
+        # Steps from the mode are far longer than its width, so every proposal is rejected.
+        starts = [1.0e3 0.0 -1.0e3; 1.0e3 0.0 1.0e3]
+        mams = KineticSamplers.KineticKernel(
+            KineticSamplers.MAMS(), KineticSamplers.IsokineticParams(0.1, 0.5, ones(2))
+        )
+        generators = Xoshiro.(1:3)
+        moving = KineticSamplers.init(generators, narrow, mams, starts)
+        flags = (; unmoved = KineticSamplers.UnmovedChains())
+        for _ in 1:2
+            start = copy(moving.θ)
+            (; unmoved) = KineticSamplers.run!(generators, narrow, mams, moving, 10; record = flags)
+            @test vec(all(moving.θ .== start; dims = 1)) == [false, true, false]
+            @test unmoved.unmoved == [false, true, false]
+        end
+    end
+
     @testset "steps, blocks and thinning must divide" begin
         @test_throws "the steps 20 are not a multiple of the block 6" run(rngs(), chains(); block = 6)
         @test_throws "the steps 20 are not a multiple of the thinning 3" run(

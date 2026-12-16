@@ -97,6 +97,23 @@ function holds_device(x, seen = IdDict{Any, Nothing}())
     return any(i -> isdefined(x, i) && holds_device(getfield(x, i), seen), 1:nfields(x))
 end
 
+# A mass rule whose fit, the variances of the steps since the last, stays on the device.
+struct DeviceVariance end
+
+KineticSamplers.recorders(::DeviceVariance, alg) = (;
+    moments = KineticSamplers.RecordMoments(),
+    stats = KineticSamplers.RecordStats(; storage = KineticSamplers.Host()),
+)
+
+function KineticSamplers.fit_inverse_mass(::DeviceVariance, target, recorded, previous)
+    (; moments, stats) = recorded.recorders
+    n = length(stats.logp)
+    means = sum(moments.sums; dims = 2) ./ n
+    variances = sum(moments.square_sums; dims = 2) ./ n .- means .^ 2
+    # Broadcasting over `vec` of a device array gives a host array.
+    return variances[:, 1]
+end
+
 @testset "KineticSamplers under Reactant" begin
     targets = [
         (
@@ -1040,7 +1057,19 @@ end
         @test λ ≈ [eigmax(whitened_hessian(x)) for x in eachcol(X)] rtol = 1.0e-10
         @test num_products == d * 2 * 2
         @test first(only(keys(target.programs))) === :curvature
-        # The host Lanczos on the same starts and exact products agrees.
+        # Too few steps to converge, so the estimates depend on the starts, which come from `rng`:
+        # each group of columns draws its own.
+        short(rng) = first(
+            KineticSamplers.largest_curvatures(
+                target, M, X[:, [1, 1, 1, 1]]; iterations = 2, width = 2, rng
+            )
+        )
+        estimates = short(Xoshiro(1))
+        @test estimates == short(Xoshiro(1))
+        @test estimates != short(Xoshiro(2))
+        @test allunique(estimates)
+        @test all(<=(first(λ) * (1 + 1.0e-10)), estimates)
+        # The host Lanczos on exact products agrees.
         host_λ, _ =
             KineticSamplers.largest_curvatures(QuarticProducts(Quartic(A)), M, X; iterations = d)
         @test λ ≈ host_λ rtol = 1.0e-10
@@ -1178,6 +1207,26 @@ end
         @test sort(collect(first.(keys(freezing.target.programs)))) == [:block, :restart, :start]
     end
 
+    @testset "a compiled block flags the chains it leaves where they started" begin
+        target = KineticSamplers.Target(
+            EnzymeTarget(gaussian_logp([1.0e-6, 1.0e-6]), 2); backend = AutoReactant()
+        )
+        # Steps from the mode are far longer than its width, so every proposal is rejected.
+        starts = [1.0e3 0.0 -1.0e3; 1.0e3 0.0 1.0e3]
+        kernel = KineticSamplers.KineticKernel(
+            KineticSamplers.MAMS(), KineticSamplers.IsokineticParams(0.1, 0.5, ones(2))
+        )
+        rngs = Xoshiro.(1:3)
+        state = KineticSamplers.init(rngs, target, kernel, starts)
+        record = (; unmoved = KineticSamplers.UnmovedChains())
+        for _ in 1:2
+            start = Array(state.θ)
+            (; unmoved) = KineticSamplers.run!(rngs, target, kernel, state, 10; record)
+            @test vec(all(Array(state.θ) .== start; dims = 1)) == [false, true, false]
+            @test Array(unmoved.unmoved) == [false, true, false]
+        end
+    end
+
     @testset "a recorder's array can be the kernel's inverse mass or another" begin
         ℓ = EnzymeTarget(gaussian_logp([1.0, 2.0]), 2)
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
@@ -1198,6 +1247,52 @@ end
             @test Array(moments.sums) ≈ dropdims(sum(Array(positions) .- value; dims = 2); dims = 2)
             @test Array(center) == value
         end
+    end
+
+    @testset "a compiled warmup holds one device copy of the inverse mass: $name" for (name, mass) in
+        (
+            ("host fit", KineticSamplers.HistoryMassAdaptation(; max_rank = 4, max_wide = 2, min_draws = 4)),
+            ("device fit", DeviceVariance()),
+        )
+        d, K = 6, 2
+        scales = collect(range(0.5, 2.0; length = d))
+        target = KineticSamplers.Target(EnzymeTarget(gaussian_logp(scales), d); backend = AutoReactant())
+        alg = KineticSamplers.MCLMC()
+        adapt = KineticSamplers.PooledAdaptation(
+            4000; block = 20, mass, window = 200, refit_window = 60,
+            trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all)
+        )
+        rngs = Xoshiro.(1:K)
+        kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
+        state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(1), d, K))
+        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state)
+        compiled = Set(keys(target.programs))
+        shares(x) = all(map(===, KineticSamplers.leaves(x), KineticSamplers.leaves(adapter.mass)))
+        shared = Bool[]
+        saved = nothing
+        while !KineticSamplers.warmup_done(adapter)
+            kernel = KineticSamplers.step_warmup!(rngs, adapter, state, target)
+            push!(shared, shares(kernel.params.inverse_mass))
+            isnothing(adapter.window_record) ||
+                push!(shared, shares(adapter.window_record.record.rows.inverse_mass))
+            if isnothing(saved) && count(adapter.history.refit) == 3
+                saved = map(KineticSamplers.to_host, (state, adapter))
+                saved = (copy.(rngs), saved...)
+            end
+        end
+        @test all(shared)
+        @test Set(keys(target.programs)) == compiled
+        @test any(adapter.history.refit)
+        @test holds_device(adapter.fit) == (mass isa DeviceVariance)
+        history = KineticSamplers.warmup_history(adapter)
+
+        saved_rngs, saved_state, saved_adapter = saved
+        @test !holds_device(saved_adapter)
+        resumed = KineticSamplers.to_backend(target, saved_adapter)
+        resumed_state = KineticSamplers.to_backend(target, saved_state)
+        KineticSamplers.warmup!(saved_rngs, resumed, resumed_state, target)
+        @test Set(keys(target.programs)) == compiled
+        @test isequal(KineticSamplers.warmup_history(resumed), history)
     end
 
     @testset "compiled warmup blocks reuse the state's memory: $name" for (name, window) in
