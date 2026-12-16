@@ -1178,6 +1178,28 @@ end
         @test sort(collect(first.(keys(freezing.target.programs)))) == [:block, :restart, :start]
     end
 
+    @testset "a recorder's array can be the kernel's inverse mass or another" begin
+        ℓ = EnzymeTarget(gaussian_logp([1.0, 2.0]), 2)
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        K, n = 3, 4
+        mass = Reactant.to_rarray([1.0, 2.0])
+        kernel = KineticSamplers.KineticKernel(
+            KineticSamplers.MCLMC(), KineticSamplers.IsokineticParams(0.1, 0.5, mass)
+        )
+        rngs = Xoshiro.(1:K)
+        state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(4), 2, K))
+        other = Reactant.to_rarray([100.0, 200.0])
+        for (center, value) in ((mass, [1.0, 2.0]), (other, [100.0, 200.0]), (mass, [1.0, 2.0]))
+            record = (;
+                moments = KineticSamplers.RecordMoments(; center),
+                positions = KineticSamplers.RecordPositions(),
+            )
+            (; moments, positions) = KineticSamplers.run!(rngs, target, kernel, state, n; record)
+            @test Array(moments.sums) ≈ dropdims(sum(Array(positions) .- value; dims = 2); dims = 2)
+            @test Array(center) == value
+        end
+    end
+
     @testset "compiled warmup blocks reuse the state's memory: $name" for (name, window) in
         (("no window", (; window = 0)), ("windows", (; window = 200, window_iterations = 2, refit_window = 60, trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all))))
         d, K, n = 6, 2, 20

@@ -271,6 +271,13 @@ signature(x) = (typeof(x), map(size, KineticSamplers.leaves(x)))
 # the target.
 compiled!(compile, target, key) = get!(compile, target.programs, key)
 
+# Which of the arrays of `x` are the same array, as the index of the first equal one. A program
+# compiled with one array in two arguments reads and writes both as one, so its key includes this.
+function shared_arrays(x)
+    arrays = KineticSamplers.leaves(x)
+    return map(a -> findfirst(b -> b === a, arrays), arrays)
+end
+
 KineticSamplers.backend_rngs(::AutoReactant, rngs) = map(device_rng, rngs)
 
 function device_rng(rng::ReactantRNG)
@@ -403,7 +410,8 @@ block_args(rngs, state, kernel, record, buffers, offset) = (
 
 function block_program(target, alg, block, record, args)
     settings = KineticSamplers.settings_skeleton(record)
-    key = (:block, alg, block, settings, map(signature, args)...)
+    _, _, params, arrays = args
+    key = (:block, alg, block, settings, shared_arrays((params, arrays)), map(signature, args)...)
     return compiled!(target, key) do
         ℓ = target.ℓ
         function run_block!(rngs, state, params, arrays, buffers, offset)
