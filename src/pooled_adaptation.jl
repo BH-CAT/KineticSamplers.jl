@@ -1045,6 +1045,41 @@ function release_records!(store::PooledMassStore)
 end
 
 """
+    Segment(phase, length)
+
+A part of the warmup's schedule: blocks of `phase` (`:adaptation`, `:refit_window`, `:window`
+or `:final`) for at least `length` steps per chain, the steps per chain run so far and the
+energy errors of its blocks that [`KineticSamplers.warmup_check`](@ref) reads (for the
+adaptation, those since the last refit, and none for an adjusted algorithm).
+"""
+mutable struct Segment
+    const phase::Symbol
+    const length::Int
+    steps::Int
+    energies::Vector{Any}
+end
+
+Segment(phase, length) = Segment(phase, length, 0, [])
+
+finished(segment::Segment) = segment.steps >= segment.length
+in_window(segment::Segment) = segment.phase === :refit_window || segment.phase === :window
+# The phase reported by `getstats` and `recorded`: a refit window is a window.
+reported_phase(segment::Segment) = in_window(segment) ? :window : segment.phase
+
+# The segments of the warmup of `alg`: the adaptation, then, with windows, the windows of the
+# window stage and the final phase. Refit windows join the schedule after their refits.
+function warmup_schedule(adapt::PooledAdaptation, alg)
+    schedule = [Segment(:adaptation, adapt.num_warmup)]
+    has_window(adapt, alg) || return schedule
+    for _ in 1:adapt.window_iterations
+        push!(schedule, Segment(:window, window_length(adapt)))
+    end
+    final = final_length(adapt, alg)
+    final > 0 && push!(schedule, Segment(:final, final))
+    return schedule
+end
+
+"""
     PooledState
 
 The state of a [`PooledAdaptation`](@ref), which [`KineticSamplers.init_adaptation`](@ref)
@@ -1071,12 +1106,10 @@ It also holds the adaptation, whether the warmup ends with
 its parameters on the target's backend; `nothing` before `init_adaptation`), the inverse mass of
 the fit on that backend, the log densities and info of the steps of the last block, whether each
 chain ended it where it started, host buffers for the chains' positions and gradients at the end
-of a block, the energy errors of the blocks of the last phase, the stage of the schedule
-(`:adaptation`, `:window` or `:final`), the phase of the last block, the blocks taken and the
-steps per chain of the phase (see [`KineticSamplers.getstats`](@ref)), the
+of a block, the `Segment`s of the schedule still to run (the warmup is done when there are
+none), the segment of the last block, the blocks taken, the
 [`KineticSamplers.Recording`](@ref) of the trajectory rule's recorders (`nothing` until the
-first block of a window makes it from the chains' positions), the window in progress, the
-windows completed, the steps per chain of the final stage, whether the warmup is done, the
+first block of a window makes it from the chains' positions), the windows completed, the
 user's recorders (see [`KineticSamplers.recorded`](@ref)), their recording for each phase run,
 and that of the mass rule's recorders (see [`KineticSamplers.recorders`](@ref)) since the last
 fit. It holds no chains.
@@ -1120,16 +1153,11 @@ mutable struct PooledState{G, A, M, T, P, H}
     unmoved_buffer::Any
     ends::H
     grads::H
-    energies::Vector{Any}
-    stage::Symbol
-    phase::Symbol
+    schedule::Vector{Segment}
+    segment::Segment
     block::Int
-    phase_steps::Int
     window_record::Any
-    window::Any
     windows::Vector{Any}
-    final_steps::Int
-    done::Bool
     record::Any
     recordings::Any
     mass_record::Any
@@ -1173,6 +1201,7 @@ function init(
     h = float(isnothing(step_size) ? default_step_size(alg, d) : step_size)
     fit = init_inverse_mass(adapt.mass, something(inverse_mass, ones(eltype(Θ), d)))
     T = typeof(h)
+    schedule = warmup_schedule(adapt, alg)
     return PooledState(
         alg, block_adapter(rule, h), fit,
         PooledMassStore(Θ, store_eltype(records, eltype(Θ))), zeros(Int, K),
@@ -1186,8 +1215,8 @@ function init(
             mean_energy_error = T[], logp = T[], steps = Int[], gradients = Int[],
             burn_in = Bool[], record = Bool[], refit = Bool[], restarted = Int[],
         ),
-        adapt, true, nothing, fitted_mass(fit), nothing, nothing, similar(Θ), similar(Θ), Any[],
-        :adaptation, :adaptation, 0, 0, nothing, nothing, Any[], 0, false, (;), (;), Recording((;))
+        adapt, true, nothing, fitted_mass(fit), nothing, nothing, similar(Θ), similar(Θ),
+        schedule, first(schedule), 0, nothing, Any[], (;), (;), Recording((;))
     )
 end
 
@@ -1828,22 +1857,6 @@ has_window(adapt::PooledAdaptation, alg::AbstractIsokinetic) =
 
 # A host matrix of the size and element type of the device or host matrix `x`.
 host_matrix(x) = Array{eltype(x)}(undef, size(x))
-
-"""
-    WindowRun(h, L, length)
-
-A window in progress, run at step size `h` and trajectory length `L` for at least `length`
-steps per chain: the steps per chain so far and the energy errors of its blocks.
-"""
-mutable struct WindowRun{T}
-    const h::T
-    const L::T
-    const length::Int
-    steps::Int
-    energies::Vector{Any}
-end
-
-WindowRun(h, L, len) = WindowRun(promote(h, L)..., len, 0, [])
 
 """
     KineticSamplers.saved_generator(rng)

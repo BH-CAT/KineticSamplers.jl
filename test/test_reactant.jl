@@ -1539,7 +1539,7 @@ end
         while !KineticSamplers.warmup_done(adapter)
             kernel = KineticSamplers.step_warmup!(rngs, adapter, state, target)
             # Halfway through the first window of the window stage.
-            adapter.stage === :window && isempty(adapter.windows) &&
+            adapter.segment.phase === :window && isempty(adapter.windows) &&
                 KineticSamplers.getstats(adapter).steps == 100 && (
                 saved = (
                     copy.(rngs), KineticSamplers.to_host(state), KineticSamplers.to_host(adapter),

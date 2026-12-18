@@ -407,8 +407,9 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         adapter = KineticSamplers.init_adaptation(generators, target, kernel, adapt, state)
         saved = nothing
         while !KineticSamplers.warmup_done(adapter)
-            if isnothing(saved) && !isnothing(adapter.window)
-                saved = (copy.(generators), copy(state), kernel, adapter.window.length)
+            next = first(adapter.schedule)
+            if isnothing(saved) && KineticSamplers.in_window(next)
+                saved = (copy.(generators), copy(state), kernel, next.length)
             end
             kernel = KineticSamplers.step_warmup!(generators, adapter, state, target)
         end
@@ -1721,7 +1722,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             @test (; stats.phase, stats.block, stats.steps) == positions[block]
             # The records are released when the adaptation ends.
             store = adapter.store
-            if adapter.stage === :adaptation
+            if any(segment -> segment.phase === :adaptation, adapter.schedule)
                 @test isempty(store.records) == flags[block].burn_in
             else
                 @test isempty(store.records) && isempty(store.slots)

@@ -36,6 +36,9 @@ KineticSamplers.info_vectors(::MALA, θ, indices) = (;
     accepted = similar(θ, Bool, indices),
 )
 KineticSamplers.kernel_params(::MALA, step_size, inverse_mass) = (; step_size, inverse_mass)
+const MALA_CHECK_THROWS = Ref(false)
+KineticSamplers.warmup_check(::MALA, adapter) =
+    MALA_CHECK_THROWS[] ? error("the MALA warmup check failed") : nothing
 
 # A mass rule fitting the diagonal of the inverse mass from a Device() moments recorder,
 # checked against a Host() positions recorder; it keeps the steps per chain each fit saw.
@@ -334,7 +337,7 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
             kernel = KineticSamplers.step_warmup!(rngs, adapter, state, ℓ)
             stats = KineticSamplers.getstats(adapter)
             # Halfway through the first window of the window stage.
-            adapter.stage === :window && isempty(adapter.windows) && stats.steps == 100 &&
+            adapter.segment.phase === :window && isempty(adapter.windows) && stats.steps == 100 &&
                 (saved = (copy.(rngs), deepcopy(state), KineticSamplers.to_host(adapter)))
         end
         history = KineticSamplers.warmup_history(adapter)
@@ -501,5 +504,21 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         @test_throws "no default step-size target for MALA: set target_accept" KineticSamplers.init_adaptation(
             rngs, ℓ, kernel, KineticSamplers.PooledAdaptation(2000), state
         )
+    end
+
+    @testset "a warmup check that throws leaves the warmup not done" begin
+        adapt = KineticSamplers.PooledAdaptation(200; block = 10, window = 0, target_accept = 0.57)
+        rngs = Xoshiro.(1:K)
+        kernel = KineticKernel(MALA(), (; step_size = 0.5, inverse_mass = ones(d)))
+        state = KineticSamplers.init(rngs, ℓ, kernel, Θ)
+        adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, adapt, state)
+        MALA_CHECK_THROWS[] = true
+        try
+            @test_throws "the MALA warmup check failed" KineticSamplers.warmup!(rngs, adapter, state, ℓ)
+        finally
+            MALA_CHECK_THROWS[] = false
+        end
+        @test !KineticSamplers.warmup_done(adapter)
+        @test KineticSamplers.getstats(adapter).steps == 200
     end
 end
