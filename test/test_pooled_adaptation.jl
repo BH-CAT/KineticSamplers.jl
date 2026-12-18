@@ -890,7 +890,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         (dropdims(sum(block; dims = 2); dims = 2), dropdims(sum(abs2, block; dims = 2); dims = 2))
     end
     function streamed(blocks, n)
-        batches = KineticSamplers.BatchMeans(n)
+        batches = KineticSamplers.BatchMeans(n, first(first(blocks)))
         foreach(((sums, squares),) -> KineticSamplers.add_block!(batches, sums, squares), blocks)
         return batches
     end
@@ -929,8 +929,13 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         )
         one_chain = streamed(trace_blocks(x[:, 1:n, 1:1], n), n)
         @test_throws "at least 2 batches" KineticSamplers.batch_times(one_chain)
-        @test_throws "at least 2 batches" KineticSamplers.batch_times(KineticSamplers.BatchMeans(n))
-        @test_throws "steps per block must be positive" KineticSamplers.BatchMeans(0)
+        @test_throws "at least 2 batches" KineticSamplers.batch_times(
+            KineticSamplers.BatchMeans(n, zeros(length(φ), chains))
+        )
+        @test_throws "steps per block must be positive" KineticSamplers.BatchMeans(0, zeros(2, 2))
+        sums, squares = first(trace_blocks(x, n))
+        @inferred KineticSamplers.add_block!(KineticSamplers.BatchMeans(n, sums), sums, squares)
+        @inferred KineticSamplers.batch_times(batches)
     end
 
     @testset "batch means keep the spread between chains" begin

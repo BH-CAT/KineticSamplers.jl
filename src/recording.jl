@@ -84,7 +84,7 @@ end
 # storage: nothing for `Device()`, copies for `Host()`, and batch means for `Batched()`.
 host_blocks(::Device, buffer, n) = nothing
 host_blocks(::Host, buffer, n) = typeof(to_host(buffer))[]
-host_blocks(::Batched, buffer, n) = BatchMeans(n)
+host_blocks(::Batched, buffer, n) = BatchMeans(n, Array{Float64}(buffer.sums))
 
 keep_host!(::Nothing, buffer) = nothing
 keep_host!(kept::AbstractVector, buffer) = push!(kept, to_host(buffer))

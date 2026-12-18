@@ -1,31 +1,36 @@
 """
-    BatchMeans(n)
+    BatchMeans(n, sums)
 
 Integrated autocorrelation times of the rows of `K` chains, estimated from the sums and
 square sums over consecutive blocks of `n` steps (see `add_block!` and `batch_times`), by
 batch means at the batch sizes `n, 2n, 4n, …` (the blocking method of Flyvbjerg and Petersen
-1989). Level `ℓ` holds, for each row and chain, the sum of the steps of its incomplete batch
-of `2^ℓ` blocks, and for each row the sums over the completed batches of all chains of the
-batch means and of their squares. The memory grows with the logarithm of the number of
-blocks, not with the steps.
+1989). `sums` is an array like the sums of a block (rows × chains), whose axes and array type
+the batches take; its values are not used. Level `ℓ` holds, for each row and chain, the sum of
+the steps of its incomplete batch of `2^ℓ` blocks, and for each row the sums over the
+completed batches of all chains of the batch means and of their squares. The memory grows with
+the logarithm of the number of blocks, not with the steps.
 """
-mutable struct BatchMeans
+mutable struct BatchMeans{M <: AbstractMatrix{Float64}, V <: AbstractVector{Float64}}
     const n::Int
     blocks::Int
     # Rows × chains: the sums and square sums over all steps.
-    sums::Any
-    squares::Any
+    const sums::M
+    const squares::M
     # Entry ℓ, for level ℓ ≥ 1: the sums of the incomplete batches (rows × chains).
-    partial::Vector{Any}
+    const partial::Vector{M}
     # Entry ℓ + 1, for level ℓ ≥ 0: the sums over the completed batches of the batch means and
     # of their squares (rows).
-    means::Vector{Any}
-    mean_squares::Vector{Any}
+    const means::Vector{V}
+    const mean_squares::Vector{V}
 end
 
-function BatchMeans(n::Integer)
+function BatchMeans(n::Integer, sums)
     n > 0 || throw(ArgumentError("the steps per block must be positive, got $n"))
-    return BatchMeans(n, 0, nothing, nothing, [], [], [])
+    totals = zero_float(sums)
+    row_sums = zero_float(similar(totals, (axes(totals, 1),)))
+    return BatchMeans(
+        n, 0, totals, zero(totals), typeof(totals)[], typeof(row_sums)[], typeof(row_sums)[]
+    )
 end
 
 """
@@ -38,10 +43,6 @@ function add_block!(batches::BatchMeans, sums, squares)
     axes(sums) == axes(squares) || throw(
         DimensionMismatch("block sums $(axes(sums)) and square sums $(axes(squares)) differ")
     )
-    if batches.blocks == 0
-        batches.sums = zero_float(sums)
-        batches.squares = zero_float(sums)
-    end
     axes(sums) == axes(batches.sums) || throw(
         DimensionMismatch("block sums $(axes(sums)) for batches of $(axes(batches.sums))")
     )
@@ -52,7 +53,7 @@ function add_block!(batches::BatchMeans, sums, squares)
     batch, ℓ = sums, 0
     while true
         if ℓ > 0
-            ℓ > length(batches.partial) && push!(batches.partial, zero_float(sums))
+            ℓ > length(batches.partial) && push!(batches.partial, zero(batches.sums))
             partial = batches.partial[ℓ]
             partial .+= batch
             batches.blocks % 2^ℓ == 0 || break
@@ -60,7 +61,7 @@ function add_block!(batches::BatchMeans, sums, squares)
             fill!(partial, 0)
         end
         if ℓ + 1 > length(batches.means)
-            push!(batches.means, zero_float(similar(sums, (axes(sums, 1),))))
+            push!(batches.means, zero_float(similar(batches.sums, (axes(batches.sums, 1),))))
             push!(batches.mean_squares, zero(last(batches.means)))
         end
         m = batch ./ (batches.n * 2^ℓ)

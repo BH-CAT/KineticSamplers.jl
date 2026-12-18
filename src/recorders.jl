@@ -473,7 +473,8 @@ finish_block!(::UnmovedChains, buffer, state, start) =
 host_buffer(storage, recorder, buffer, state, info, n, block) = nothing
 host_buffer(::Host, recorder, buffer, state, info, n, block) =
     init_buffer(map_settings(host_leaf, recorder), to_host(state), to_host(info), n)
-host_buffer(::Batched, recorder, buffer, state, info, n, block) = BatchMeans(block)
+host_buffer(::Batched, recorder, buffer, state, info, n, block) =
+    host_blocks(Batched(), buffer, block)
 
 steps_dimensions(buffer, ::Union{Nothing, BatchMeans}, blocks) = nothing
 steps_dimensions(buffer, host, blocks) =
