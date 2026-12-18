@@ -20,7 +20,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public TrajectoryRule, FixedTrajectory, AutocorrelationTrajectory
 @compat public DiagonalMassAdaptation, LowRankMassAdaptation, HistoryMassAdaptation,
     init_inverse_mass, fit_inverse_mass!!, fitted_mass, fit_trajectory_length, recorders,
-    InverseMassTuner,
+    InverseMassTuner, TrajectoryTuner, fit_trajectory_length!!,
     HostMassAdaptation, HostMassStore, StiffDirections
 @compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton, StepSizeTuner, tune!!, adapted_step_size
 @compat public WalnutsParams, IsokineticParams, LowRankInverseMass, KineticKernel

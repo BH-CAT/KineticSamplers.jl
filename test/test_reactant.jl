@@ -1253,6 +1253,34 @@ end
         @test all(==(12), Array(moments.steps))
     end
 
+    @testset "a compiled run! feeds the recordings of a mass and a trajectory tuner" begin
+        d = 6
+        target = KineticSamplers.Target(
+            EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d);
+            backend = AutoReactant()
+        )
+        kernel = KineticSamplers.KineticKernel(
+            KineticSamplers.MCLMC(), KineticSamplers.IsokineticParams(0.5, 2.0, ones(d))
+        )
+        rngs = Xoshiro.(1:3)
+        state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(4), d, 3))
+        masses = KineticSamplers.InverseMassTuner(DeviceVariance(), kernel)
+        lengths = KineticSamplers.TrajectoryTuner(
+            KineticSamplers.AutocorrelationTrajectory(), kernel, state
+        )
+        for _ in 1:4
+            KineticSamplers.run!(
+                rngs, target, kernel, state, 100; record = (;), block = 50,
+                recording = (masses.recording, lengths.recording)
+            )
+        end
+        @test count(==(:block), first.(keys(target.programs))) == 1
+        @test all(==(400), Array(KineticSamplers.recorded(masses.recording).moments.steps))
+        fitted = KineticSamplers.fit_trajectory_length!!(kernel, lengths)
+        @test fitted.params.trajectory_length > 0 && length(lengths.reported) == 1
+        @test fitted.params.inverse_mass === kernel.params.inverse_mass
+    end
+
     @testset "a recorder's array can be the kernel's inverse mass or another" begin
         ℓ = EnzymeTarget(gaussian_logp([1.0, 2.0]), 2)
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())

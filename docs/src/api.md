@@ -75,6 +75,8 @@ IsokineticAdaptation
 TrajectoryRule
 FixedTrajectory
 AutocorrelationTrajectory
+TrajectoryTuner
+fit_trajectory_length!!
 PooledAdaptation
 ```
 

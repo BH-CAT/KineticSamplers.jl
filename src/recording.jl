@@ -27,6 +27,15 @@ end
 
 Recording(recorders::NamedTuple) = Recording(recorders, 0, 0, (;), (;), (;))
 
+# The recordings that `run!` is given as its `recording`.
+as_recordings(::Nothing) = ()
+as_recordings(recording::Recording) = (recording,)
+function as_recordings(recordings::Tuple{Vararg{Recording}})
+    allunique(map(objectid, recordings)) ||
+        throw(ArgumentError("a recording appears more than once in recording"))
+    return recordings
+end
+
 # Makes the buffers of `recording` for blocks of `n` steps of `alg` from `state`, unless it has
 # them.
 function start_recording!(recording::Recording, backend, alg, state, n)

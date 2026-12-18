@@ -147,6 +147,27 @@ end
         )
     end
 
+    @testset "run! records into each of a tuple of recordings" begin
+        target = DiagonalGaussian([1.0, 2.0])
+        mclmc = KineticSamplers.KineticKernel(MCLMC(), KineticSamplers.IsokineticParams(0.1, 0.5, ones(2)))
+        record = (;
+            draws = RecordPositions(; storage = Host()), moments = KineticSamplers.RecordMoments(),
+        )
+        generators = Xoshiro.(1:3)
+        running = KineticSamplers.init(generators, target, mclmc, randn(Xoshiro(2), 2, 3))
+        both = KineticSamplers.Recording(record), KineticSamplers.Recording((; stats = RecordStats(; storage = Host())))
+        whole = KineticSamplers.run!(
+            generators, target, mclmc, running, 20; record = (; record..., stats = RecordStats()),
+            block = 10, recording = both
+        )
+        draws_moments, stats = map(KineticSamplers.recorded, both)
+        @test draws_moments.draws == whole.draws && draws_moments.moments == whole.moments
+        @test stats.stats == whole.stats
+        @test_throws "a recording appears more than once in recording" KineticSamplers.run!(
+            generators, target, mclmc, running, 10; recording = (first(both), first(both))
+        )
+    end
+
     @testset "Host(; discard) keeps the newer blocks" begin
         @test_throws "discard must be in [0, 1), got 1" Host(; discard = 1)
         target = DiagonalGaussian([1.0, 2.0])

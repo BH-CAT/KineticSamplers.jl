@@ -383,9 +383,9 @@ The steps run in blocks of `block`, which must divide `n`. `ℓ` is a log densit
 on its first call and kept in the target, `state` is on the device, and a recorder's buffer
 stays on the device or is copied to the host after each block, as its
 [`KineticSamplers.storage`](@ref) says. A [`KineticSamplers.Recording`](@ref) passed as
-`recording` also records every step and keeps what it recorded in earlier calls. The recorders of a
-fit rule (see [`KineticSamplers.recorders`](@ref)) record here as in the warmup when `block` is the
-warmup's block length.
+`recording`, or each of a tuple of them, also records every step and keeps what it recorded in
+earlier calls. The recorders of a fit rule (see [`KineticSamplers.recorders`](@ref)) record here as
+in the warmup when `block` is the warmup's block length.
 """
 function run!(
         rngs, ℓ, kernel::KineticKernel, state, n::Integer;
@@ -407,17 +407,19 @@ function run!(
         host_buffer(storage(r), r, b, state, info, n - m * block, block)
     end
     dims = map((b, h, m) -> steps_dimensions(b, h, blocks - m), buffers, host, discarded)
-    kept = something(recording, Recording((;)))
-    start_recording!(kept, backend, kernel.alg, state, block)
+    recordings = as_recordings(recording)
+    foreach(r -> start_recording!(r, backend, kernel.alg, state, block), recordings)
+    kept = map(r -> r.recorders, recordings)
+    kept_buffers = map(r -> r.buffers, recordings)
     for b in 1:blocks
         run_block!(
-            rngs, state, target, kernel, (; record, kept = kept.recorders),
-            (; record = buffers, kept = kept.buffers), (b - 1) * block, block
+            rngs, state, target, kernel, (; record, kept), (; record = buffers, kept = kept_buffers),
+            (b - 1) * block, block
         )
         foreach(buffers, host, dims, discarded) do x, h, k, m
             b > m && copy_block!(h, x, k, b - m)
         end
-        keep_block!(kept)
+        foreach(keep_block!, recordings)
     end
     return map(run_result, buffers, host)
 end
@@ -523,22 +525,22 @@ function block_steps!(rngs, state, ℓ, kernel, record, buffers, offset, block)
     return nothing
 end
 
-# A named tuple in `record` is a set of recorders, recorded as one.
+# A tuple or named tuple in `record` is a set of recorders, recorded as one.
 start_all!(record, buffers, state) =
     map((r, b) -> start_one!(r, b, state), values(record), values(buffers))
 start_one!(r, b, state) = start_block!(storage(r), r, b, state)
-start_one!(r::NamedTuple, b, state) = start_all!(r, b, state)
+start_one!(r::Union{Tuple, NamedTuple}, b, state) = start_all!(r, b, state)
 
 finish_all!(record, buffers, state, starts) =
     foreach((r, b, s) -> finish_one!(r, b, state, s), record, buffers, starts)
 finish_one!(r, b, state, start) = finish_block!(r, b, state, start)
-finish_one!(r::NamedTuple, b, state, starts) = finish_all!(r, b, state, starts)
+finish_one!(r::Union{Tuple, NamedTuple}, b, state, starts) = finish_all!(r, b, state, starts)
 
 record_all!(record, buffers, offset, i, state, info) =
     foreach((r, b) -> record_one!(r, b, offset, i, state, info), record, buffers)
 record_one!(r, b, offset, i, state, info) =
     record!(r, b, block_step(storage(r), offset, i), state, info)
-record_one!(r::NamedTuple, b, offset, i, state, info) =
+record_one!(r::Union{Tuple, NamedTuple}, b, offset, i, state, info) =
     record_all!(r, b, offset, i, state, info)
 
 """

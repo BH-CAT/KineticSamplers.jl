@@ -89,6 +89,35 @@ end
 
 Either loop takes any mass rule. While a rule has too few draws, the inverse mass stays as it is.
 
+## Fitting the trajectory length
+
+An [`MCLMC`](@ref) kernel also has a trajectory length. After the low-rank loop, a
+[`KineticSamplers.TrajectoryTuner`](@ref) records a window of blocks at the adapted step size and
+inverse mass, and [`KineticSamplers.fit_trajectory_length!!`](@ref) fits the trajectory length
+from it by a trajectory rule (see [`AutocorrelationTrajectory`](@ref)):
+
+```julia
+using KineticSamplers: AutocorrelationTrajectory, TrajectoryTuner, fit_trajectory_length!!
+
+function mclmc_warmup!(
+        rngs, target, kernel, state; block, window_blocks = 30,
+        trajectory = AutocorrelationTrajectory(),
+    )
+    kernel = low_rank_warmup!(rngs, target, kernel, state; block)
+    lengths = TrajectoryTuner(trajectory, kernel, state)
+    for _ in 1:window_blocks
+        run!(rngs, target, kernel, state, block; record = (;), lengths.recording)
+    end
+    return fit_trajectory_length!!(kernel, lengths)
+end
+```
+
+The step size of MCLMC does not depend on the trajectory length. That of [`MAMS`](@ref) does, so
+a MAMS loop adapts the step size again after the fit.
+
+`run!` also takes a tuple of recordings, `recording = (masses.recording, lengths.recording)`, to
+feed two rules from the same blocks.
+
 ## Running a loop
 
 `Θ` is `d × K`, one starting position per column, and `ℓ` a LogDensityProblems log density with
@@ -114,12 +143,12 @@ using KineticSamplers: IsokineticParams, MCLMC
 
 kernel = KineticKernel(MCLMC(), IsokineticParams(sqrt(d) / 4, sqrt(d), ones(d)))
 state = init(rngs, ℓ, kernel, Θ)
-kernel = low_rank_warmup!(rngs, ℓ, kernel, state; block = 50)
+kernel = mclmc_warmup!(rngs, ℓ, kernel, state; block = 50)
 ```
 
 With Reactant, pass a [`Target`](@ref) with the `AutoReactant` backend in place of `ℓ`.
 
-Unlike [`PooledAdaptation`](@ref), these loops do not restart stuck chains, fit the trajectory
-length (see [Retuning after a run](@ref)) or limit the MCLMC step size by the curvature of the
-target. The low-rank loop holds the newer half of its records in host memory, which grows with the
-warmup, while `PooledAdaptation` holds at most `mass.capacity` draws.
+Unlike [`PooledAdaptation`](@ref), these loops do not restart stuck chains or limit the MCLMC
+step size by the curvature of the target. The low-rank loop holds the newer half of its records in
+host memory, which grows with the warmup, while `PooledAdaptation` holds at most `mass.capacity`
+draws.

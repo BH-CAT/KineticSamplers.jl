@@ -784,7 +784,8 @@ The recorders (see [`KineticSamplers.run!`](@ref)) of the mass or trajectory rul
 afresh, for blocks run with the parameters `params` (on the host) from chains at the columns of
 the host matrix `Θ`. By default the two-argument method, which by default gives none. In a
 warmup written as a loop an [`KineticSamplers.InverseMassTuner`](@ref) holds those of a mass rule
-in a [`KineticSamplers.Recording`](@ref). In a `PooledAdaptation`, a mass rule's
+in a [`KineticSamplers.Recording`](@ref), and a [`KineticSamplers.TrajectoryTuner`](@ref) those of a
+trajectory rule. In a `PooledAdaptation`, a mass rule's
 recorders record every step of the adaptation blocks after the burn-in and start afresh at the
 end of the burn-in and after each fit (see [`KineticSamplers.fit_inverse_mass!!`](@ref)); a
 trajectory rule's record every step of a window and start afresh at each refit window and at the
@@ -1937,4 +1938,44 @@ function window_fit(rule, alg, recorded, params)
         ArgumentError("fit_trajectory_length of $rule returned the trajectory length $L")
     )
     return fit
+end
+
+"""
+    KineticSamplers.TrajectoryTuner(rule, kernel::KineticKernel, state)
+
+Fits the trajectory length of `kernel` by the trajectory rule `rule` in a warmup written as a loop.
+Its `recording`, a [`KineticSamplers.Recording`](@ref) of the rule's recorders (see
+[`KineticSamplers.recorders`](@ref)) made for the parameters of `kernel` and the chains of `state`
+at their current positions, is passed to [`KineticSamplers.run!`](@ref) for blocks run with
+`kernel`; [`KineticSamplers.fit_trajectory_length!!`](@ref) fits what it holds. The recording grows
+from fit to fit; to start it afresh, as after a change of the inverse mass, build a new tuner.
+`reported` holds, for each fit, the fields the rule reported besides the trajectory length.
+"""
+struct TrajectoryTuner{R}
+    rule::R
+    recording::Recording
+    reported::Vector{NamedTuple}
+end
+
+function TrajectoryTuner(rule, kernel::KineticKernel, state)
+    hasproperty(kernel.params, :trajectory_length) || throw(
+        ArgumentError("the parameters of $(nameof(typeof(kernel.alg))) have no trajectory length")
+    )
+    made = recorders(rule, kernel.alg, to_host(kernel.params), Array(getparams(state)))
+    return TrajectoryTuner(rule, Recording(made), NamedTuple[])
+end
+
+"""
+    KineticSamplers.fit_trajectory_length!!(kernel::KineticKernel, tuner::TrajectoryTuner)
+
+`kernel` with the trajectory length that the rule of `tuner` fits (see
+[`KineticSamplers.fit_trajectory_length`](@ref)) from what `tuner.recording` holds, with the
+parameters of `kernel`, which must be those the recorded blocks ran with. Appends the fields the
+rule reported besides the trajectory length to `tuner.reported`.
+"""
+function fit_trajectory_length!!(kernel::KineticKernel, tuner::TrajectoryTuner)
+    (; rule, recording) = tuner
+    fit = window_fit(rule, kernel.alg, recorded(recording), to_host(kernel.params))
+    push!(tuner.reported, Base.structdiff(fit, NamedTuple{(:trajectory_length,)}))
+    return with_params(kernel, (; fit.trajectory_length))
 end

@@ -417,6 +417,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         estimate = alg isa MCLMC ? first(history.refit_windows).estimate :
             first(history.windows).trajectory_length
         window_rngs, window_state, window_kernel, window_steps = saved
+        tuner_rngs, tuner_state = copy.(window_rngs), copy(window_state)
         rule = KineticSamplers.trajectory_rule(adapt, alg)
         params = KineticSamplers.to_host(window_kernel).params
         record = KineticSamplers.recorders(rule, alg, params, Array(window_state.θ))
@@ -427,6 +428,24 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             rule, alg, recorded, params
         )
         @test fit.trajectory_length == estimate
+        tuner = KineticSamplers.TrajectoryTuner(rule, window_kernel, tuner_state)
+        KineticSamplers.run!(
+            tuner_rngs, target, window_kernel, tuner_state, window_steps;
+            record = (;), tuner.recording, block = n
+        )
+        fitted = KineticSamplers.fit_trajectory_length!!(window_kernel, tuner)
+        @test fitted.params.trajectory_length == estimate
+        @test fitted.params.step_size == window_kernel.params.step_size
+        @test only(tuner.reported) == Base.structdiff(fit, NamedTuple{(:trajectory_length,)})
+    end
+
+    @testset "a TrajectoryTuner needs a trajectory length" begin
+        target = DiagonalGaussian([1.0, 2.0])
+        kernel = KineticSamplers.KineticKernel(WALNUTS(), WalnutsParams(0.3, ones(2)))
+        state = KineticSamplers.init([Xoshiro(1)], target, kernel, randn(Xoshiro(2), 2, 1))
+        @test_throws "the parameters of WALNUTS have no trajectory length" KineticSamplers.TrajectoryTuner(
+            KineticSamplers.AutocorrelationTrajectory(), kernel, state
+        )
     end
 
     @testset "records follow every block until the first fit, then are a record length apart: $(nameof(typeof(alg)))" for (alg, block, length, steps) in [
