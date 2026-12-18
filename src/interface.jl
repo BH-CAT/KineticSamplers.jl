@@ -50,7 +50,7 @@ function init_adaptation(
     adapter.unmoved_buffer = init_buffer(UnmovedChains(), state, info, n)
     adapter.record = settings_on(backend, record)
     # Throws here for a recorder that no phase could keep.
-    recording_host(adapter.record, state, info, n)
+    recording_dimensions(adapter.record, state, info, n)
     adapter.mass_record = mass_recording(adapter, backend, Θ, state, n)
     compile_programs(rngs, target, adapter, state)
     return adapter

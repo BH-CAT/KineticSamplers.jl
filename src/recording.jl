@@ -18,9 +18,9 @@ mutable struct Recording
     # The steps of a block (0 until started) and the steps per chain recorded.
     block::Int
     steps::Int
-    # The host arrays the results are built from (see `recording_host`), the recorders' buffers
+    # The steps dimensions of the recorders' buffers (see `recording_dimensions`), their buffers
     # for a block and the host copies of their blocks (see `host_blocks`).
-    host::Any
+    dims::Any
     buffers::Any
     blocks::Any
 end
@@ -42,7 +42,7 @@ function start_recording!(recording::Recording, backend, alg, state, n)
     if recording.block == 0
         record = settings_on(backend, recording.recorders)
         info = info_prototype(alg, state.θ)
-        recording.host = recording_host(record, state, info, n)
+        recording.dims = recording_dimensions(record, state, info, n)
         recording.buffers = map(r -> init_buffer(r, state, info, n), record)
         recording.blocks = map((r, b) -> host_blocks(storage(r), b, n), record, recording.buffers)
         recording.recorders, recording.block = record, n
@@ -53,24 +53,23 @@ function start_recording!(recording::Recording, backend, alg, state, n)
     return recording
 end
 
-# Host arrays of the shapes of `state` and `info`, whose values are unspecified, that the host
-# results of the recorders `record` for blocks of `n` steps are built from, with the steps
-# dimensions of their buffers.
-function recording_host(record, state, info, n)
-    isempty(record) && return (; dims = (;))
+# The steps dimension of each array of the buffers of the recorders `record` for blocks of `n`
+# steps of `state`.
+function recording_dimensions(record, state, info, n)
+    isempty(record) && return (;)
     state = rebuild_from(state, map(host_matrix, leaves(state)))
     info = to_host(info)
     dims = map(keys(record), values(record)) do name, recorder
         host = map_settings(host_leaf, recorder)
         one, two = (init_buffer(host, state, info, m) for m in (n, 2n))
-        recording_dimensions(storage(recorder), name, one, two)
+        storage_dimensions(storage(recorder), name, one, two)
     end
-    return (; state, info, dims = NamedTuple{keys(record)}(dims))
+    return NamedTuple{keys(record)}(dims)
 end
 
-recording_dimensions(::Host, name, one, two) = steps_dimensions(one, two, 2)
-recording_dimensions(::Batched, name, one, two) = nothing
-function recording_dimensions(::Device, name, one, two)
+storage_dimensions(::Host, name, one, two) = steps_dimensions(one, two, 2)
+storage_dimensions(::Batched, name, one, two) = nothing
+function storage_dimensions(::Device, name, one, two)
     map(size, leaves(one)) == map(size, leaves(two)) || throw(
         ArgumentError(
             "the recorder $name has Device() storage, which accumulates over the blocks of a " *
@@ -120,7 +119,7 @@ function recorded(recording::Recording)
     recording.steps > 0 || throw(ArgumentError("no run! has recorded into the recording"))
     return map(
         (r, buffer, kept, dims) -> recording_result(r, buffer, kept, dims, recording),
-        recording.recorders, recording.buffers, recording.blocks, recording.host.dims
+        recording.recorders, recording.buffers, recording.blocks, recording.dims
     )
 end
 
@@ -128,17 +127,20 @@ recording_result(recorder, buffer, ::Nothing, dims, recording) =
     rebuild_from(buffer, map(copy, leaves(buffer)))
 recording_result(recorder, buffer, kept::BatchMeans, dims, recording) = kept
 function recording_result(recorder, buffer, kept, dims, recording)
-    (; host, block) = recording
-    result = init_buffer(
-        map_settings(host_leaf, recorder), host.state, host.info, length(kept) * block
-    )
+    arrays = map((x, k) -> blocks_array(x, k, length(kept)), leaves(buffer), dims)
+    result = rebuild_from(buffer, arrays)
     foreach((b, x) -> copy_block!(result, x, dims, b), eachindex(kept), kept)
     return result
 end
 
+# A host array for `blocks` blocks of the array `x` along its steps dimension `k`.
+blocks_array(x, ::Nothing, blocks) = Array{eltype(x)}(undef, size(x))
+blocks_array(x, k, blocks) =
+    Array{eltype(x)}(undef, ntuple(j -> j == k ? blocks * size(x, j) : size(x, j), ndims(x)))
+
 # A recording that holds the host values of `recording` and its device values moved by `move`.
 on_backend(move, ::Nothing) = nothing
 on_backend(move, recording::Recording) = Recording(
-    map_settings(move, recording.recorders), recording.block, recording.steps, recording.host,
+    map_settings(move, recording.recorders), recording.block, recording.steps, recording.dims,
     move(recording.buffers), recording.blocks
 )
