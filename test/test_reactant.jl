@@ -1329,14 +1329,14 @@ end
             push!(shared, shares(kernel.params.inverse_mass))
             isnothing(adapter.window_record) ||
                 push!(shared, shares(adapter.window_record.recorders.rows.inverse_mass))
-            if isnothing(saved) && count(adapter.history.refit) == 3
+            if isnothing(saved) && count(record -> record.refit, adapter.history) == 3
                 saved = map(KineticSamplers.to_host, (state, adapter))
                 saved = (copy.(rngs), saved...)
             end
         end
         @test all(shared)
         @test Set(keys(target.programs)) == compiled
-        @test any(adapter.history.refit)
+        @test any(record -> record.refit, adapter.history)
         @test holds_device(adapter.fit) == (mass isa DeviceVariance)
         history = KineticSamplers.warmup_history(adapter)
 

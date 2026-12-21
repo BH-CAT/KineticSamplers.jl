@@ -161,6 +161,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
     ℓ = CorrelatedGaussian(zeros(d), Σ)
     Θ = randn(Xoshiro(5), d, K)
     rngs() = [Xoshiro(100 + k) for k in 1:K]
+    chains_at(alg, Θ) = KineticSamplers.init_state(rngs(), ℓ, alg, Θ)
 
     @testset "warmup fits the covariance and reaches the target: $name" for (name, alg, steps) in [
             ("MCLMC", MCLMC(), 10_000), ("MAMS", MAMS(), 1000),
@@ -204,23 +205,40 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         @test length(counting.starts) == 1 + count(history.refit)
         @test history.windows == ()
 
-        pstate = KineticSamplers.init(adapt, alg, Θ)
-        columns = size(KineticSamplers.fitted_mass(pstate.fit).vecs)
         r = rngs()
         chains = KineticSamplers.init_state(r, ℓ, alg, Θ)
+        pstate = KineticSamplers.init(adapt, alg, chains)
+        columns = size(KineticSamplers.fitted_mass(pstate.fit).vecs)
         while pstate.steps < adapt.num_warmup
             params = KineticSamplers.current_parameters(adapt, pstate)
             from = Array(chains.θ)
             chains, trace = run_chains(r, ℓ, alg, params, chains, 10)
             restart = KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, trace)
-            @test isnothing(restart) == !last(pstate.history.refit)
-            if last(pstate.history.refit)
+            @test isnothing(restart) == !last(pstate.history).refit
+            if last(pstate.history).refit
                 @test restart == axes(Θ, 2)
                 @test size(KineticSamplers.fitted_mass(pstate.fit).vecs) == columns
                 @test length(pstate.step_size.log_step_sizes) == 1
             end
         end
-        @test count(pstate.history.refit) == length(adapt.refits)
+        @test count(record -> record.refit, pstate.history) == length(adapt.refits)
+    end
+
+    @testset "init_adaptation fixes the adapter's types: $name" for (name, alg) in
+        (("MCLMC", MCLMC()), ("MAMS", MAMS()))
+        r = rngs()
+        kernel = KineticSamplers.KineticKernel(alg, KineticSamplers.IsokineticParams(0.5, sqrt(d), ones(d)))
+        state = KineticSamplers.init(r, ℓ, kernel, Θ)
+        adapt = KineticSamplers.PooledAdaptation(1000; block = 10, window = 100)
+        adapter = KineticSamplers.init_adaptation(r, ℓ, kernel, adapt, state)
+        T = typeof(adapter)
+        @test [name for name in fieldnames(T) if !isconcretetype(fieldtype(T, name))] ==
+            [:fit, :last_fit, :window_record]
+        @test @inferred(KineticSamplers.step_warmup!(r, adapter, state, ℓ)) === adapter.kernel
+        @test @inferred(KineticSamplers.getstats(adapter)).block == 1
+        KineticSamplers.warmup!(r, adapter, state, ℓ)
+        @test any(KineticSamplers.warmup_history(adapter).refit)
+        @test typeof(KineticSamplers.to_host(adapter)) == typeof(adapter)
     end
 
     @testset "EnergyNewton reaches the target from any start" begin
@@ -228,9 +246,9 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         adapt = KineticSamplers.PooledAdaptation(1000; refits = ())
         n = 50
         adapted = map((0.05, 20.0)) do h
-            pstate = KineticSamplers.init(adapt, alg, Θ; step_size = h)
             r = rngs()
             chains = KineticSamplers.init_state(r, ℓ, alg, Θ)
+            pstate = KineticSamplers.init(adapt, alg, chains; step_size = h)
             for _ in 1:60
                 params = KineticSamplers.current_parameters(adapt, pstate)
                 from = Array(chains.θ)
@@ -238,8 +256,9 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
                 KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, trace)
             end
             final = KineticSamplers.adapted_step_size(pstate.step_size)
-            @test all(x -> abs(x / final - 1) < 0.25, pstate.history.step_size[15:end])
-            @test abs(mean(filter(isfinite, pstate.history.error[31:end]))) < 0.5
+            history = KineticSamplers.warmup_history(pstate)
+            @test all(x -> abs(x / final - 1) < 0.25, history.step_size[15:end])
+            @test abs(mean(filter(isfinite, history.error[31:end]))) < 0.5
             final
         end
         @test adapted[1] ≈ adapted[2] rtol = 0.1
@@ -325,7 +344,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
                 1000; refits = (),
                 step_size_rule = KineticSamplers.EnergyNewton()
             ),
-            MAMS(), Θ
+            MAMS(), chains_at(MAMS(), Θ)
         )
         @test_throws "max_factor must be greater than 1" KineticSamplers.EnergyNewton(;
             max_factor = 1
@@ -493,7 +512,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         adapt = KineticSamplers.PooledAdaptation(1000; refits = ())
         r = rngs()
         chains = KineticSamplers.init_state(r, ℓ, alg, Θ)
-        pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
+        pstate = KineticSamplers.init(adapt, alg, chains; step_size = 0.05)
         chains, trace =
             run_chains(
             r, ℓ, alg, KineticSamplers.current_parameters(adapt, pstate),
@@ -514,19 +533,19 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         restart = KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, stuck_trace)
         @test restart == [1, 1, 3, 4]
         @test pstate.step_size.log_step_sizes == expected.log_step_sizes
-        @test pstate.history.restarted == [1]
-        @test only(pstate.history.divergent) == 0.25
+        @test KineticSamplers.warmup_history(pstate).restarted == [1]
+        @test only(KineticSamplers.warmup_history(pstate).divergent) == 0.25
 
         # A block after which stuck chains restart stores no record.
-        pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
+        pstate = KineticSamplers.init(adapt, alg, chains; step_size = 0.05)
         pstate.burn_in = false
         pstate.since_record = Inf
         restart = KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, stuck_trace)
         @test restart == [1, 1, 3, 4]
-        @test pstate.history.record == [false]
+        @test KineticSamplers.warmup_history(pstate).record == [false]
         @test isempty(pstate.store.records)
         KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(chains.θ .+ 1, chains.θ), chains, trace)
-        @test pstate.history.record == [false, true]
+        @test KineticSamplers.warmup_history(pstate).record == [false, true]
         @test length(pstate.store.records) == 1
         # Without refits only the curvature cap reads the records, and it reads the positions.
         @test KineticSamplers.record_positions(pstate.store, K) == chains.θ
@@ -534,20 +553,20 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
 
         # With every chain stuck, the step size shrinks by `stuck_shrink`, no chain restarts,
         # and the burn-in goes on past its limit.
-        pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
+        pstate = KineticSamplers.init(adapt, alg, chains; step_size = 0.05)
         pstate.steps = 10 * KineticSamplers.burn_in_limit(adapt)
         restart = KineticSamplers.observe_block!(
             pstate, adapt, trues(K), chains, merge(trace, (; diverged = trues(10, K)))
         )
         @test isnothing(restart)
         @test last(pstate.step_size.log_step_sizes) ≈ first(pstate.step_size.log_step_sizes) - log(4)
-        @test pstate.history.restarted == [0]
+        @test KineticSamplers.warmup_history(pstate).restarted == [0]
         @test pstate.burn_in && isempty(pstate.burn_in_logp)
         KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(chains.θ .+ 1, chains.θ), chains, trace)
         @test !pstate.burn_in
 
         # Over blocks of 4 steps, a chain is stuck once it has not moved for 12.
-        pstate = KineticSamplers.init(adapt, alg, Θ; step_size = 0.05)
+        pstate = KineticSamplers.init(adapt, alg, chains; step_size = 0.05)
         chains, trace =
             run_chains(
             r, ℓ, alg, KineticSamplers.current_parameters(adapt, pstate),
@@ -560,7 +579,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         @test pstate.unmoved == [0, 8, 0, 0]
         restart = KineticSamplers.observe_block!(pstate, adapt, KineticSamplers.unmoved_chains(from, chains.θ), chains, trace)
         @test restart == [1, 1, 3, 4]
-        @test pstate.history.restarted == [0, 0, 1]
+        @test KineticSamplers.warmup_history(pstate).restarted == [0, 0, 1]
         @test pstate.unmoved == zeros(Int, K)
     end
 
@@ -708,13 +727,15 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             MCLMC()
         ) == 7
         @test_logs (:warn, r"7.5 blocks of 20 steps apart.*needs num_warmup = 4000") KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(3000; block = 20), MCLMC(), Θ
+            KineticSamplers.PooledAdaptation(3000; block = 20), MCLMC(), chains_at(MCLMC(), Θ)
         )
         @test_logs (:warn, r"fewer than min_refit_blocks = 10") KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(3000; block = 10, refits = (0.5, 0.99)), MCLMC(), Θ
+            KineticSamplers.PooledAdaptation(3000; block = 10, refits = (0.5, 0.99)), MCLMC(),
+            chains_at(MCLMC(), Θ)
         )
         @test_logs KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(3000; block = 20, min_refit_blocks = 5), MCLMC(), Θ
+            KineticSamplers.PooledAdaptation(3000; block = 20, min_refit_blocks = 5), MCLMC(),
+            chains_at(MCLMC(), Θ)
         )
         @test_throws "min_refit_blocks must be a nonnegative integer" KineticSamplers.PooledAdaptation(
             6000; min_refit_blocks = 2.5
@@ -1144,10 +1165,10 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             KineticSamplers.PooledAdaptation(100; target_accept = 0.5, burn_in_accept = 0.6), MAMS()
         ) == 0.5
         @test_throws "target_accept sets the acceptance target of MAMS and WALNUTS" KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(1000; target_accept = 0.8), MCLMC(), zeros(3, 4)
+            KineticSamplers.PooledAdaptation(1000; target_accept = 0.8), MCLMC(), (; θ = zeros(3, 4))
         )
         @test_throws "target_energy_var sets the energy error target of MCLMC; MAMS aims" KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(1000; target_energy_var = 1.0e-4), MAMS(), zeros(3, 4)
+            KineticSamplers.PooledAdaptation(1000; target_energy_var = 1.0e-4), MAMS(), (; θ = zeros(3, 4))
         )
         @test_throws "target_accept must be in (0, 1)" KineticSamplers.PooledAdaptation(
             1000; target_accept = 1.5
@@ -1336,7 +1357,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         @test all(i -> on.step_size[i] <= in_force(i), (b + 1):length(on.step_size))
         @test params_on.step_size <= step_size_cap
         @test_throws "the curvature cap limits the step size of MCLMC only" KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(1000; curvature_cap = true), MAMS(), Θ
+            KineticSamplers.PooledAdaptation(1000; curvature_cap = true), MAMS(), (; θ = Θ)
         )
     end
 
@@ -1377,7 +1398,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         @test KineticSamplers.window_trajectory_length(q, MCLMC(), times, 0.5, 1.0) ≈
             0.5 * quantile([10.0, 20.0, 30.0, 400.0], 0.9)
         @test_throws "the quantile of AutocorrelationTrajectory sets the trajectory length of MCLMC" KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(1000; trajectory = q), MAMS(), Θ
+            KineticSamplers.PooledAdaptation(1000; trajectory = q), MAMS(), (; θ = Θ)
         )
         @test_throws "quantile must be in [0, 1], :mean or nothing" KineticSamplers.AutocorrelationTrajectory(; quantile = 1.5)
         @test_throws "quantile must be in [0, 1], :mean or nothing" KineticSamplers.AutocorrelationTrajectory(; quantile = :median)
@@ -1422,7 +1443,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         ) == 0
         @test KineticSamplers.refit_window_length(adapt, MAMS()) == 0
         @test_throws "refit_window sets the trajectory length of MCLMC during adaptation" KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(1000; refit_window = 10), MAMS(), Θ
+            KineticSamplers.PooledAdaptation(1000; refit_window = 10), MAMS(), (; θ = Θ)
         )
         @test_throws "refit_window must be nonnegative" KineticSamplers.PooledAdaptation(
             1000; refit_window = -1
@@ -1519,10 +1540,10 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         adapt = KineticSamplers.PooledAdaptation(1000)
         start = zeros(3, 4)
         @test_throws "the window needs a method of KineticSamplers.window_parameters for WindowedTestSampler" KineticSamplers.init(
-            adapt, WindowedTestSampler(), start
+            adapt, WindowedTestSampler(), (; θ = start)
         )
         @test_throws "the curvature cap needs a method of KineticSamplers.default_mode_phase for CappedTestSampler" KineticSamplers.init(
-            adapt, CappedTestSampler(), start
+            adapt, CappedTestSampler(), (; θ = start)
         )
         for given in (
                 KineticSamplers.PooledAdaptation(1000; curvature_cap = false),
@@ -1531,17 +1552,17 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             @test isnothing(KineticSamplers.check_sampler_methods(given, CappedTestSampler()))
         end
         @test_throws "burn_in_accept sets the burn-in acceptance target of MAMS and WALNUTS; MCLMC uses burn_in_factor" KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(1000; burn_in_accept = 0.6), MCLMC(), start
+            KineticSamplers.PooledAdaptation(1000; burn_in_accept = 0.6), MCLMC(), (; θ = start)
         )
         @test_throws "MAMS uses burn_in_accept" KineticSamplers.init(
-            KineticSamplers.PooledAdaptation(1000; burn_in_factor = 5), MAMS(), start
+            KineticSamplers.PooledAdaptation(1000; burn_in_factor = 5), MAMS(), (; θ = start)
         )
         for (alg, kw) in (
                 (MCLMC(), (; window = 0)), (MAMS(), (; trajectory = KineticSamplers.FixedTrajectory())),
                 (WALNUTS(), (;)),
             )
             @test_throws "the final phase follows the windows and this warmup runs none" KineticSamplers.init(
-                KineticSamplers.PooledAdaptation(1000; final = 100, kw...), alg, start
+                KineticSamplers.PooledAdaptation(1000; final = 100, kw...), alg, (; θ = start)
             )
         end
     end
@@ -1629,7 +1650,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             KineticSamplers.PooledAdaptation(
                 100; mass = KineticSamplers.HistoryMassAdaptation(; max_fit_draws = 12)
             ),
-            MCLMC(), zeros(3, 13)
+            MCLMC(), (; θ = zeros(3, 13))
         )
     end
 
@@ -1670,7 +1691,7 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
             push!(saved, take!(io))
             stats = KineticSamplers.getstats(adapter)
             push!(positions, (; stats.phase, stats.block, stats.steps))
-            push!(flags, (; adapter.burn_in, refit = stats.phase === :adaptation && last(adapter.history.refit)))
+            push!(flags, (; adapter.burn_in, refit = stats.phase === :adaptation && last(adapter.history).refit))
         end
         expected, expected_adapter = state, adapter
         chains, params, history = pooled_warmup(rngs(), ℓ, adapt, alg, Θ)

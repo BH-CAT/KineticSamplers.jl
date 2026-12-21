@@ -94,6 +94,8 @@ block_time
 has_window
 sampler_parameters
 PooledState
+BlockRecord
+CurvatureCap
 window_parameters
 window_factor
 window_trajectory_length

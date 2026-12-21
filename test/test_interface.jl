@@ -294,11 +294,12 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         end
         @test !isempty(rule.names)
         @test all(==((:moments,)), rule.names)
-        @test length(rule.names) == count(adapter.history.refit)
-        @test any(adapter.history.record) == curvature_cap
+        history = KineticSamplers.warmup_history(adapter)
+        @test length(rule.names) == count(history.refit)
+        @test any(history.record) == curvature_cap
         @test isempty(adapter.store.positions) == !curvature_cap
         @test isempty(adapter.store.grads)
-        @test isnothing(adapter.curvature) == !curvature_cap
+        @test isnothing(history.curvature) == !curvature_cap
     end
 
     @testset "fits that overwrite the one before leave the caller's inverse mass" begin

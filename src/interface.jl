@@ -34,24 +34,10 @@ function init_adaptation(
         ArgumentError("the warmup_alg $alg does not have the type of the kernel's algorithm $(kernel.alg)")
     )
     start = to_host(kernel.params)
-    Θ = host_matrix(state.θ)
-    copyto!(Θ, state.θ)
     adapter = init(
-        adaptation, alg, Θ; start.step_size, start.inverse_mass,
-        trajectory_length = host_trajectory_length(start)
+        adaptation, alg, state; backend, kernel_alg = kernel.alg, start.step_size,
+        start.inverse_mass, trajectory_length = host_trajectory_length(start), check, record
     )
-    adapter.check = check
-    adapter.mass = to_backend(backend, fitted_mass(adapter.fit))
-    params = to_backend(backend, current_parameters(adaptation, adapter))
-    adapter.kernel = KineticKernel(kernel.alg, params)
-    info = info_prototype(alg, state.θ)
-    n = block_length(adaptation, alg)
-    adapter.trace = init_buffer(BLOCK_STATS, state, info, n)
-    adapter.unmoved_buffer = init_buffer(UnmovedChains(), state, info, n)
-    adapter.record = settings_on(backend, record)
-    # Throws here for a recorder that no phase could keep.
-    recording_dimensions(adapter.record, state, info, n)
-    adapter.mass_record = mass_recording(adapter, backend, Θ, state, n)
     compile_programs(rngs, target, adapter, state)
     return adapter
 end
@@ -170,19 +156,22 @@ function observe_adaptation_block!(adapter::PooledState, segment, rngs, target, 
         adapter, adaptation, Array(adapter.unmoved_buffer.unmoved), state, adapter.trace; target,
         mass_recorded = () -> recorded(adapter.mass_record)
     )
-    if last(adapter.history.refit) || burn_in && !adapter.burn_in
+    if refit_ended(adapter) || burn_in && !adapter.burn_in
         adapter.mass_record = mass_recording(
             adapter, target.backend, copyto!(adapter.ends, state.θ), state, n
         )
     end
     isnothing(sources) || restart_chains!(rngs, target, alg, state, sources)
-    if last(adapter.history.refit)
+    if refit_ended(adapter)
         empty!(segment.energies)
     else
         metropolis_adjusted(alg) || push!(segment.energies, to_host(adapter.trace))
     end
     return adapter
 end
+
+# Whether a refit followed the last adaptation block.
+refit_ended(adapter::PooledState) = !isempty(adapter.history) && last(adapter.history).refit
 
 function observe_final_block!(adapter::PooledState, segment)
     (; adaptation, alg) = adapter
@@ -279,9 +268,10 @@ user_recording(adapter::PooledState, backend, state, n) =
 
 # The recording of the user's recorders for the blocks of `phase`, made at its first block.
 function phase_recording!(adapter::PooledState, phase, backend, state, n)
-    haskey(adapter.recordings, phase) && return adapter.recordings[phase]
+    recording = adapter.recordings[phase]
+    isnothing(recording) || return recording
     recording = user_recording(adapter, backend, state, n)
-    adapter.recordings = merge(adapter.recordings, NamedTuple{(phase,)}((recording,)))
+    adapter.recordings = Base.setindex(adapter.recordings, recording, phase)
     return recording
 end
 
@@ -291,8 +281,8 @@ end
 function next_parameters!(adapter::PooledState, target, segment)
     (; adaptation, alg, schedule) = adapter
     refit_window = refit_window_length(adaptation, alg)
-    segment.phase === :adaptation && last(adapter.history.refit) && refit_window > 0 &&
-        pushfirst!(schedule, Segment(:refit_window, refit_window))
+    segment.phase === :adaptation && refit_ended(adapter) && refit_window > 0 &&
+        pushfirst!(schedule, eltype(schedule)(:refit_window, refit_window))
     while finished(first(schedule))
         end_segment!(adapter, target)
         length(schedule) == 1 && return end_warmup!(adapter)
@@ -361,7 +351,7 @@ function end_adaptation!(adapter::PooledState, target)
     if curvature_capped(adaptation, alg) && isnothing(adapter.last_fit)
         if !isempty(adapter.store.records)
             cap_step_size!(adapter, adaptation, target)
-        elseif isnothing(adapter.curvature)
+        elseif isempty(adapter.caps)
             @warn "the step size has no curvature cap: the adaptation stored no records"
         end
     end
@@ -453,9 +443,11 @@ block_mean(f, trace, name, h) = mean_of(f.(Array(getfield(trace, name))))
 """
     KineticSamplers.warmup_history(adapter)
 
-The history of the warmup of `adapter` so far: the history per block (see `PooledState`), the
-curvature cap `curvature` (`nothing` without one), the caps, the refit windows, the trajectory
-length of the kernel (`nothing` for an algorithm without one) and the windows completed. A window
+The history of the warmup of `adapter` so far: a column for each field of the
+[`KineticSamplers.BlockRecord`](@ref)s of its adaptation blocks, the curvature cap in force
+`curvature` (the fields of a [`KineticSamplers.CurvatureCap`](@ref) as a named tuple, `nothing`
+without one), `caps`, the steps per chain and step-size cap of every cap computed, the refit
+windows, the trajectory length of the kernel (`nothing` for an algorithm without one) and the windows completed. A window
 holds its `trajectory_length`, what the trajectory rule `reported` besides it (see
 [`KineticSamplers.fit_trajectory_length`](@ref)) and `steps`: for a window of the window stage, the
 steps per chain it recorded, and for a refit window, the steps per chain of the adaptation at its
@@ -463,12 +455,16 @@ refit. A refit window also holds its `estimate`, the trajectory length the rule 
 `trajectory_length` moves toward.
 """
 warmup_history(adapter::PooledState) = merge(
-    adapter.history, (;
-        adapter.curvature, caps = copy(adapter.caps), refit_windows = Tuple(adapter.refit_windows),
+    history_columns(adapter.history), (;
+        curvature = isempty(adapter.caps) ? nothing : fields_of(last(adapter.caps)),
+        caps = [(cap.steps, cap.step_size_cap) for cap in adapter.caps],
+        refit_windows = Tuple(adapter.refit_windows),
         trajectory_length = host_trajectory_length(adapter.kernel.params),
         windows = Tuple(adapter.windows),
     )
 )
+
+fields_of(x) = NamedTuple{fieldnames(typeof(x))}(ntuple(i -> getfield(x, i), fieldcount(typeof(x))))
 
 """
     KineticSamplers.recorded(adapter)
@@ -478,7 +474,10 @@ so far, split by warmup phase, e.g. `recorded(adapter).adaptation.positions`. Ea
 has run (`:adaptation`, `:window`, `:final`, as in [`KineticSamplers.getstats`](@ref)) maps to
 a named tuple with the keys of `record`. The results are copies.
 """
-recorded(adapter::PooledState) = map(recorded, adapter.recordings)
+function recorded(adapter::PooledState)
+    ran = filter(phase -> !isnothing(adapter.recordings[phase]), keys(adapter.recordings))
+    return NamedTuple{ran}(map(phase -> recorded(adapter.recordings[phase]), ran))
+end
 
 """
     KineticSamplers.to_host(adapter)
@@ -514,13 +513,10 @@ function on_backend(move, adapter::PooledState)
         unmoved_buffer = move(adapter.unmoved_buffer),
         window_record = on_backend(move_shared, adapter.window_record),
         record = map_settings(move, adapter.record),
-        recordings = map(r -> on_backend(move, r), adapter.recordings),
+        recordings = PhaseRecordings(map(r -> on_backend(move, r), adapter.recordings)),
         mass_record = on_backend(move_shared, adapter.mass_record),
     )
-    values = map(fieldnames(PooledState)) do name
-        haskey(moved, name) ? moved[name] : getfield(adapter, name)
-    end
-    return PooledState(values...)
+    return rebuilt(adapter, moved)
 end
 
 kernel_on(move, ::Nothing) = nothing

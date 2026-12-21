@@ -1045,39 +1045,99 @@ function release_records!(store::PooledMassStore)
 end
 
 """
-    Segment(phase, length)
+    Segment{E}(phase, length)
 
 A part of the warmup's schedule: blocks of `phase` (`:adaptation`, `:refit_window`, `:window`
 or `:final`) for at least `length` steps per chain, the steps per chain run so far and the
-energy errors of its blocks that [`KineticSamplers.warmup_check`](@ref) reads (for the
-adaptation, those since the last refit, and none for an adjusted algorithm).
+host copies, of type `E`, of the block statistics that [`KineticSamplers.warmup_check`](@ref)
+reads (for the adaptation, those since the last refit, and none for an adjusted algorithm).
 """
-mutable struct Segment
+mutable struct Segment{E}
     const phase::Symbol
     const length::Int
     steps::Int
-    energies::Vector{Any}
+    const energies::Vector{E}
 end
 
-Segment(phase, length) = Segment(phase, length, 0, [])
+Segment{E}(phase, length) where {E} = Segment{E}(phase, length, 0, E[])
 
 finished(segment::Segment) = segment.steps >= segment.length
 in_window(segment::Segment) = segment.phase === :refit_window || segment.phase === :window
 # The phase reported by `getstats` and `recorded`: a refit window is a window.
 reported_phase(segment::Segment) = in_window(segment) ? :window : segment.phase
 
-# The segments of the warmup of `alg`: the adaptation, then, with windows, the windows of the
-# window stage and the final phase. Refit windows join the schedule after their refits.
-function warmup_schedule(adapt::PooledAdaptation, alg)
-    schedule = [Segment(:adaptation, adapt.num_warmup)]
+# The segments of the warmup of `alg`, keeping block statistics of type `E`: the adaptation,
+# then, with windows, the windows of the window stage and the final phase. Refit windows join
+# the schedule after their refits.
+function warmup_schedule(adapt::PooledAdaptation, alg, E)
+    schedule = [Segment{E}(:adaptation, adapt.num_warmup)]
     has_window(adapt, alg) || return schedule
     for _ in 1:adapt.window_iterations
-        push!(schedule, Segment(:window, window_length(adapt)))
+        push!(schedule, Segment{E}(:window, window_length(adapt)))
     end
     final = final_length(adapt, alg)
-    final > 0 && push!(schedule, Segment(:final, final))
+    final > 0 && push!(schedule, Segment{E}(:final, final))
     return schedule
 end
+
+"""
+    BlockRecord{T}
+
+What a `PooledState` keeps of an adaptation block: the step size it ran with, its statistic
+for the step-size rule (see `update_block`), its [`energy_statistics`](@ref) (`NaN` for
+WALNUTS), its mean log density over the steps of all chains, the steps and gradients per chain after it,
+whether it was part of the burn-in, whether a record was stored and a refit followed after it,
+and the number of stuck chains restarted after it.
+"""
+struct BlockRecord{T}
+    step_size::T
+    error::T
+    energy_var::T
+    divergent::T
+    halved::T
+    mean_energy_error::T
+    logp::T
+    steps::Int
+    gradients::Int
+    burn_in::Bool
+    record::Bool
+    refit::Bool
+    restarted::Int
+end
+
+# The records of `history` as a named tuple of columns.
+history_columns(history::Vector{BlockRecord{T}}) where {T} = NamedTuple{fieldnames(BlockRecord{T})}(
+    map(fieldnames(BlockRecord{T})) do name
+        collect(fieldtype(BlockRecord{T}, name), (getfield(record, name) for record in history))
+    end
+)
+
+"""
+    CurvatureCap{T}
+
+A curvature cap of the step size (see `cap_step_size!`): the steps per chain when it was
+computed, the adapted step size before it, the cap, the curvature `λ_q` it is from, the median,
+0.9 and 0.99 quantiles and the maximum of the curvatures `λ_max`, the number of positions, the
+gradients per chain it cost, and `λ_max` at each position.
+"""
+struct CurvatureCap{T}
+    steps::Int
+    step_size::T
+    step_size_cap::T
+    curvature::T
+    median::T
+    p90::T
+    p99::T
+    max::T
+    positions::Int
+    gradients::Int
+    curvatures::Vector{T}
+end
+
+# The recordings of the user's recorders for each phase that has run.
+const PhaseRecordings = NamedTuple{
+    (:adaptation, :window, :final), NTuple{3, Union{Nothing, Recording}},
+}
 
 """
     PooledState
@@ -1085,108 +1145,98 @@ end
 The state of a [`PooledAdaptation`](@ref), which [`KineticSamplers.init_adaptation`](@ref)
 returns as the adapter of a warmup and [`KineticSamplers.step_warmup!`](@ref) updates: the
 algorithm the warmup blocks run, the step-size adapter, the fit of the mass rule (see
-[`KineticSamplers.init_inverse_mass`](@ref)),
-the store of records, the steps over which each chain's position has not changed (counted in whole blocks), the trajectory length (for MCLMC, and for MAMS once it no
-longer follows the step size), whether the MAMS trajectory length follows the step size, the
-steps per chain so far (see [`PooledAdaptation`](@ref)), the gradients per chain so far, which
-no schedule uses, the record length and the time the dynamics have advanced since the last
-record, the most steps between records before the first fit (0 for no limit) and the steps since
-the last record, the index of the next refit, the steps per chain at the last fit (`nothing`
-before the first), whether the burn-in is on, the mean log densities of its blocks, the
-curvature cap in force (see `cap_step_size!`; `nothing` until one is computed), the steps per
-chain and step-size cap of every cap computed, the refit windows with the
-trajectory length each gave, and the history of the blocks: the step size each ran with, its
-statistic for the step-size rule (see `update_block`), its [`energy_statistics`](@ref) (`NaN`
-for WALNUTS), its mean log density over the steps of all chains, the steps and gradients per
-chain after it, whether it was part of the burn-in, whether a record was stored and a refit
-followed after it, and the number of stuck chains restarted after it.
+[`KineticSamplers.init_inverse_mass`](@ref)), the store of records, the steps over which each
+chain's position has not changed (counted in whole blocks), the trajectory length (for MCLMC,
+and for MAMS once it no longer follows the step size), whether the MAMS trajectory length
+follows the step size, the steps per chain so far (see [`PooledAdaptation`](@ref)), the
+gradients per chain so far, which no schedule uses, the record length and the time the dynamics
+have advanced since the last record, the most steps between records before the first fit (0
+for no limit) and the steps since the last record, the index of the next refit, the steps per
+chain at the last fit (`nothing` before the first), whether the burn-in is on, the mean log densities
+of its blocks, the curvature caps computed, the last of which is in force (see
+`cap_step_size!`), the refit windows with the trajectory length each gave, and a
+[`KineticSamplers.BlockRecord`](@ref) for each adaptation block.
 
 It also holds the adaptation, whether the warmup ends with
 [`KineticSamplers.warmup_check`](@ref), the kernel of the next block (the kernel's algorithm and
-its parameters on the target's backend; `nothing` before `init_adaptation`), the inverse mass of
-the fit on that backend, the log densities and info of the steps of the last block, whether each
-chain ended it where it started, host buffers for the chains' positions and gradients at the end
-of a block, the `Segment`s of the schedule still to run (the warmup is done when there are
-none), the segment of the last block, the blocks taken, the
-[`KineticSamplers.Recording`](@ref) of the trajectory rule's recorders (`nothing` until the
-first block of a window makes it from the chains' positions), the windows completed, the
-user's recorders (see [`KineticSamplers.recorded`](@ref)), their recording for each phase run,
-and that of the mass rule's recorders (see [`KineticSamplers.recorders`](@ref)) since the last
-fit. It holds no chains.
+its parameters on the target's backend), the inverse mass of the fit on that backend, the log
+densities and info of the steps of the last block, whether each chain ended it where it
+started, host buffers for the chains' positions and gradients at the end of a block, the
+`Segment`s of the schedule still to run (the warmup is done when there are none), the segment
+of the last block, the blocks taken, the [`KineticSamplers.Recording`](@ref) of the trajectory
+rule's recorders (`nothing` until the first block of a window makes it from the chains'
+positions), the windows completed, the user's recorders (see
+[`KineticSamplers.recorded`](@ref)), their recording for each phase run, and that of the mass
+rule's recorders (see [`KineticSamplers.recorders`](@ref)) since the last fit. It holds no
+chains.
 """
-mutable struct PooledState{G, A, M, T, P, H}
-    alg::G
+mutable struct PooledState{G, A, M, T, P, K, I, B, U, H, E, R}
+    const alg::G
     step_size::A
+    # Not of one type: a rule may start from a host array and fit on the device, or the reverse.
     fit::Any
-    store::M
+    const store::M
     unmoved::Vector{Int}
     trajectory_length::T
     tied::Bool
     steps::Int
     gradients::Int
-    record_length::T
+    const record_length::T
     since_record::T
-    record_steps::Int
+    const record_steps::Int
     steps_since_record::Int
     next_refit::Int
     last_fit::Union{Int, Nothing}
     burn_in::Bool
-    burn_in_logp::Vector{T}
-    curvature::Union{NamedTuple, Nothing}
-    caps::Vector{Tuple{Int, T}}
-    refit_windows::Vector{Any}
-    history::NamedTuple{
-        (
-            :step_size, :error, :energy_var, :divergent, :halved, :mean_energy_error, :logp,
-            :steps, :gradients, :burn_in, :record, :refit, :restarted,
-        ),
-        Tuple{
-            Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{T}, Vector{T},
-            Vector{Int}, Vector{Int}, Vector{Bool}, Vector{Bool}, Vector{Bool}, Vector{Int},
-        },
-    }
-    adaptation::P
-    check::Bool
-    kernel::Any
-    mass::Any
-    trace::Any
-    unmoved_buffer::Any
-    ends::H
-    grads::H
-    schedule::Vector{Segment}
-    segment::Segment
+    const burn_in_logp::Vector{T}
+    const caps::Vector{CurvatureCap{T}}
+    const refit_windows::Vector{Any}
+    const history::Vector{BlockRecord{T}}
+    const adaptation::P
+    const check::Bool
+    kernel::K
+    mass::I
+    const trace::B
+    const unmoved_buffer::U
+    const ends::H
+    const grads::H
+    const schedule::Vector{Segment{E}}
+    segment::Segment{E}
     block::Int
-    window_record::Any
-    windows::Vector{Any}
-    record::Any
-    recordings::Any
-    mass_record::Any
+    window_record::Union{Nothing, Recording}
+    const windows::Vector{Any}
+    const record::R
+    recordings::PhaseRecordings
+    mass_record::Recording
+end
+
+# A copy of `pstate` sharing its values but those of `replaced`.
+function rebuilt(pstate::PooledState, replaced::NamedTuple)
+    values = map(fieldnames(PooledState)) do name
+        haskey(replaced, name) ? replaced[name] : getfield(pstate, name)
+    end
+    return PooledState(values...)
 end
 
 """
-    KineticSamplers.init(adapt::PooledAdaptation, alg, Θ; step_size=nothing, inverse_mass=nothing,
-                         trajectory_length=nothing)
+    KineticSamplers.init(adapt::PooledAdaptation, alg, state; backend=nothing, kernel_alg=alg,
+                         step_size=nothing, inverse_mass=nothing, trajectory_length=nothing,
+                         check=true, record=(;))
 
-The adaptation state for chains at the columns of `Θ` (on the host), starting from
-`step_size` (by default `√d / 5` for MAMS, `√d / 4` for MCLMC and 1 for WALNUTS),
-`inverse_mass` (ones by default, or a vector holding the diagonal, or a
-[`LowRankInverseMass`](@ref) of the rank of the fits) and `trajectory_length` (`√d` by
-default), in the burn-in.
+The adaptation state for the chains of `state` on `backend`, starting from `step_size` (by
+default `√d / 5` for MAMS, `√d / 4` for MCLMC and 1 for WALNUTS), `inverse_mass` (ones by
+default, or a vector holding the diagonal, or a [`LowRankInverseMass`](@ref) of the rank of the
+fits) and `trajectory_length` (`√d` by default), in the burn-in, with the kernel of its first
+block for `kernel_alg`. `check` and `record` are those of
+[`KineticSamplers.init_adaptation`](@ref).
 """
 function init(
-        adapt::PooledAdaptation, alg::AbstractKineticAlgorithm, Θ::AbstractMatrix;
-        step_size = nothing, inverse_mass = nothing, trajectory_length = nothing
+        adapt::PooledAdaptation, alg::AbstractKineticAlgorithm, state; backend = nothing,
+        kernel_alg = alg, step_size = nothing, inverse_mass = nothing,
+        trajectory_length = nothing, check = true, record = (;)
     )
     check_targets(adapt, alg)
     adaptation_target(adapt, alg)
-    d, K = size(Θ)
-    records = record_settings(adapt.mass)
-    K <= records.max_fit_draws || throw(
-        ArgumentError(
-            "the fits hold at most mass.max_fit_draws = $(records.max_fit_draws) draws, " *
-                "fewer than one per chain for $K chains"
-        )
-    )
     rule = step_size_rule(adapt, alg)
     rule isa EnergyNewton && metropolis_adjusted(alg) &&
         throw(ArgumentError("EnergyNewton adapts the step size of MCLMC only, got $alg"))
@@ -1198,26 +1248,42 @@ function init(
         ArgumentError("refit_window sets the trajectory length of MCLMC during adaptation, got $alg")
     )
     check_trajectory_rule(trajectory_rule(adapt, alg), alg)
+    Θ = host_matrix(state.θ)
+    copyto!(Θ, state.θ)
+    d, K = size(Θ)
+    records = record_settings(adapt.mass)
+    K <= records.max_fit_draws || throw(
+        ArgumentError(
+            "the fits hold at most mass.max_fit_draws = $(records.max_fit_draws) draws, " *
+                "fewer than one per chain for $K chains"
+        )
+    )
     h = float(isnothing(step_size) ? default_step_size(alg, d) : step_size)
-    fit = init_inverse_mass(adapt.mass, something(inverse_mass, ones(eltype(Θ), d)))
     T = typeof(h)
-    schedule = warmup_schedule(adapt, alg)
-    return PooledState(
+    fit = init_inverse_mass(adapt.mass, something(inverse_mass, ones(eltype(Θ), d)))
+    info = info_prototype(alg, state.θ)
+    n = block_length(adapt, alg)
+    trace = init_buffer(BLOCK_STATS, state, info, n)
+    record = settings_on(backend, record)
+    # Throws here for a recorder that no phase could keep.
+    recording_dimensions(record, state, info, n)
+    schedule = warmup_schedule(adapt, alg, typeof(to_host(trace)))
+    built = PooledState(
         alg, block_adapter(rule, h), fit,
         PooledMassStore(Θ, store_eltype(records, eltype(Θ))), zeros(Int, K),
-        T(something(trajectory_length, sqrt(T(d)))), alg isa MAMS && !isnothing(adapt.trajectory_steps),
-        0, 0,
-        T(something(adapt.record_length, sqrt(T(d)))), zero(T),
-        first_record_steps(adapt, K), 0, firstindex(adapt.refits), nothing, true, T[], nothing,
-        Tuple{Int, T}[], Any[],
-        (;
-            step_size = T[], error = T[], energy_var = T[], divergent = T[], halved = T[],
-            mean_energy_error = T[], logp = T[], steps = Int[], gradients = Int[],
-            burn_in = Bool[], record = Bool[], refit = Bool[], restarted = Int[],
-        ),
-        adapt, true, nothing, fitted_mass(fit), nothing, nothing, similar(Θ), similar(Θ),
-        schedule, first(schedule), 0, nothing, Any[], (;), (;), Recording((;))
+        T(something(trajectory_length, sqrt(T(d)))),
+        alg isa MAMS && !isnothing(adapt.trajectory_steps), 0, 0,
+        T(something(adapt.record_length, sqrt(T(d)))), zero(T), first_record_steps(adapt, K), 0,
+        firstindex(adapt.refits), nothing, true, T[], CurvatureCap{T}[], Any[], BlockRecord{T}[],
+        adapt, check, nothing, to_backend(backend, fitted_mass(fit)), trace,
+        init_buffer(UnmovedChains(), state, info, n), similar(Θ), similar(Θ),
+        schedule, first(schedule), 0, nothing, Any[], record,
+        PhaseRecordings((nothing, nothing, nothing)), Recording((;))
     )
+    params = to_backend(backend, current_parameters(adapt, built))
+    pstate = rebuilt(built, (; kernel = KineticKernel(kernel_alg, params)))
+    pstate.mass_record = mass_recording(pstate, backend, Θ, state, n)
+    return pstate
 end
 
 """
@@ -1451,7 +1517,7 @@ function observe_block!(
     if refit
         pstate.fit = refit_mass(adapt.mass, target, pstate, mass_recorded)
         backend = isnothing(target) ? nothing : target.backend
-        pstate.mass = convert(typeof(pstate.mass), to_backend(backend, fitted_mass(pstate.fit)))
+        pstate.mass = to_backend(backend, fitted_mass(pstate.fit))
         pstate.step_size = block_adapter(step_size_rule(adapt, alg), step_size(pstate.step_size))
         pstate.last_fit = pstate.steps
         while refit_due(pstate, adapt)
@@ -1479,19 +1545,13 @@ function observe_block!(
             )
         end
     end
-    push!(pstate.history.step_size, h)
-    push!(pstate.history.error, error)
-    push!(pstate.history.energy_var, energy.energy_var)
-    push!(pstate.history.divergent, energy.divergent)
-    push!(pstate.history.halved, energy.halved)
-    push!(pstate.history.mean_energy_error, energy.mean_energy_error)
-    push!(pstate.history.logp, logp)
-    push!(pstate.history.steps, pstate.steps)
-    push!(pstate.history.gradients, pstate.gradients)
-    push!(pstate.history.burn_in, burn_in)
-    push!(pstate.history.record, record)
-    push!(pstate.history.refit, refit)
-    push!(pstate.history.restarted, restarting ? count(stuck) : 0)
+    push!(
+        pstate.history, eltype(pstate.history)(
+            h, error, energy.energy_var, energy.divergent, energy.halved,
+            energy.mean_energy_error, logp, pstate.steps, pstate.gradients, burn_in, record,
+            refit, restarting ? count(stuck) : 0
+        )
+    )
     restarting && (pstate.unmoved[stuck] .= 0)
     return refit || restarting ? sources : nothing
 end
@@ -1520,8 +1580,8 @@ MCLMC only.
 curvature_capped(adapt::PooledAdaptation, alg) =
     something(adapt.curvature_cap, !metropolis_adjusted(alg))
 
-step_size_cap(pstate::PooledState) = isnothing(pstate.curvature) ?
-    oftype(pstate.record_length, Inf) : pstate.curvature.step_size_cap
+step_size_cap(pstate::PooledState) =
+    isempty(pstate.caps) ? oftype(pstate.record_length, Inf) : last(pstate.caps).step_size_cap
 
 # The adapter with its current step size at most `cap`.
 function capped_adapter(adapter::EnergyNewtonAdapter, cap)
@@ -1564,10 +1624,7 @@ per chain at a time. With `λ_q` the `curvature_quantile` quantile of `λ_max` a
 per chain it costs, with each Hessian-vector product counted as `HESSIAN_VECTOR_GRADIENTS`
 gradients, add to the gradients of `pstate` and not to its steps.
 
-Sets `pstate.curvature` to `(; steps, step_size, step_size_cap, curvature, median, p90, p99,
-max, positions, gradients, curvatures)`: the steps per chain so far, the adapted step size
-before the cap, the cap, `λ_q`, the median, 0.9 and 0.99 quantiles and the maximum of `λ_max`,
-the number of positions, the gradients per chain, and `λ_max` at each position.
+Adds the cap to `pstate.caps` as a [`KineticSamplers.CurvatureCap`](@ref).
 """
 function cap_step_size!(pstate::PooledState, adapt::PooledAdaptation, target)
     X = record_positions(pstate.store, adapt.curvature_positions)
@@ -1578,17 +1635,16 @@ function cap_step_size!(pstate::PooledState, adapt::PooledAdaptation, target)
     )
     phase = mode_phase(adapt, pstate.alg)
     curvature = quantile_of(λ, adapt.curvature_quantile)
-    T = typeof(pstate.record_length)
     gradients = cld(HESSIAN_VECTOR_GRADIENTS * products, K)
     pstate.gradients += gradients
-    pstate.curvature = (;
-        pstate.steps, step_size = T(adapted_step_size(pstate.step_size)),
-        step_size_cap = T(mode_step_size(curvature, d, phase)), curvature,
-        median = quantile_of(λ, 0.5), p90 = quantile_of(λ, 0.9), p99 = quantile_of(λ, 0.99),
-        max = maximum(λ), positions = size(X, 2), gradients, curvatures = λ,
+    push!(
+        pstate.caps, eltype(pstate.caps)(
+            pstate.steps, adapted_step_size(pstate.step_size), mode_step_size(curvature, d, phase),
+            curvature, quantile_of(λ, 0.5), quantile_of(λ, 0.9), quantile_of(λ, 0.99),
+            maximum(λ), size(X, 2), gradients, λ
+        )
     )
     pstate.step_size = capped_adapter(pstate.step_size, step_size_cap(pstate))
-    push!(pstate.caps, (pstate.steps, pstate.curvature.step_size_cap))
     return pstate
 end
 
@@ -1598,9 +1654,9 @@ end
 Warns if the `PooledState` `history` restarted a stuck chain after the burn-in.
 """
 function warn_restarts(history)
-    after = findall(i -> !history.burn_in[i] && history.restarted[i] > 0, eachindex(history.restarted))
+    after = findall(record -> !record.burn_in && record.restarted > 0, history)
     isempty(after) && return nothing
-    @warn "$(sum(history.restarted[after])) restarts of stuck chains after the burn-in, in " *
+    @warn "$(sum(record -> record.restarted, history[after])) restarts of stuck chains after the burn-in, in " *
         "blocks $after: a chain that stops moving inside the typical set points at a problem " *
         "with the target or the step size"
     return nothing
