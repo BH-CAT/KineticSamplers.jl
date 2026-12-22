@@ -86,6 +86,7 @@ same_adapter(a, b) =
     include("test_adaptation.jl")
     include("test_pooled_adaptation.jl")
     include("test_warmup_loops.jl")
+    include("test_tuners.jl")
     include("test_bias_check.jl")
     include("compare_walnutpie.jl")
     include("test_reactant.jl")

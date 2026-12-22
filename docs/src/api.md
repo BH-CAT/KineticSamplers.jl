@@ -104,6 +104,20 @@ walnutpie_step_size_rule
 EnergyNewton
 ```
 
+### Tuners
+
+```@docs
+tuner
+recording
+fit!!
+restart!!
+adapted
+restarts
+online
+StepSize
+MicroSteps
+```
+
 ## Parameters
 
 ```@docs

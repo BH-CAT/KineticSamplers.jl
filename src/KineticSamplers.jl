@@ -23,6 +23,8 @@ using ReactantCore: @trace, promote_to_traced, within_compile
     InverseMassTuner, TrajectoryTuner, fit_trajectory_length!!,
     HostMassAdaptation, HostMassStore, StiffDirections
 @compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton, StepSizeTuner, tune!!, adapted_step_size
+@compat public tuner, recording, fit!!, restart!!, adapted, restarts, online, StepSize, MicroSteps,
+    step_size_statistic
 @compat public WalnutsParams, IsokineticParams, LowRankInverseMass, KineticKernel
 @compat public WalnutsState, IsokineticState
 @compat public init, run, run!, parameters, warmup, refit!, replay_failure
@@ -60,6 +62,7 @@ include("isokinetic_adaptation.jl")
 include("curvature.jl")
 include("pooled_adaptation.jl")
 include("interface.jl")
+include("tuners.jl")
 include("bias_check.jl")
 
 end

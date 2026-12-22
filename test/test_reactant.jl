@@ -1677,6 +1677,28 @@ end
         @test all(x -> 0.7 < x < 1.4, vec(var(Array(positions); dims = (2, 3))) ./ diag(Σ))
     end
 
+    @testset "a new min_micro_steps reuses the block program" begin
+        d, K, n = 5, 2, 10
+        ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        rngs = Xoshiro.(1:K)
+        start = KineticSamplers.KineticKernel(WALNUTS(), WalnutsParams(0.5, ones(d)))
+        state = KineticSamplers.init(rngs, target, start, randn(Xoshiro(0), d, K))
+        record = (; stats = KineticSamplers.RecordStats())
+        kernel, micro = KineticSamplers.tuner(
+            KineticSamplers.MicroSteps(; macro_steps_target = 1), :min_micro_steps, start, state, target
+        )
+        (; stats) = KineticSamplers.run!(rngs, target, kernel, state, n; record)
+        kernel = KineticSamplers.tune!!(kernel, micro, stats)
+        @test kernel.params.min_micro_steps > 1
+        grads = map((1, 3, kernel.params.min_micro_steps)) do m
+            micro_kernel = KineticSamplers.with_params(kernel, (; min_micro_steps = m))
+            mean(Array(KineticSamplers.run!(rngs, target, micro_kernel, state, n; record).stats.num_grads))
+        end
+        @test grads[1] < grads[2]
+        @test count(key -> first(key) === :block, keys(target.programs)) == 1
+    end
+
     @testset "retuning after a compiled run" begin
         Σ = loop_covariances(5).correlated
         d, K = size(Σ, 1), 4

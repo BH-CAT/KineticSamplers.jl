@@ -1533,7 +1533,8 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
 
     @testset "a failed WALNUTS draw counts as zero acceptance" begin
         trace = (; accept_stat = [0.9 0.7; 0.9 0.7], leaf_failed = [false true; false true])
-        @test KineticSamplers.block_error(KineticSamplers.WALNUTS(), trace, d, 0.8) ≈ 0.8 - 0.45
+        @test KineticSamplers.step_size_statistic(KineticSamplers.WALNUTS(), trace, d) ≈ 0.45
+        @test KineticSamplers.step_size_error(KineticSamplers.WALNUTS(), trace, d, 0.8) ≈ 0.8 - 0.45
     end
 
     @testset "init names a sampler method the window or curvature cap needs" begin
@@ -1576,15 +1577,15 @@ KineticSamplers.step_size_target(::CappedTestSampler) = 2.6e-4
         @test KineticSamplers.burn_in_target(adapt, unadjusted) ≈ 5.0e-3
 
         accepts = (; accept_prob = [0.4, 0.6])
-        @test KineticSamplers.block_error(
+        @test KineticSamplers.step_size_error(
             adjusted, accepts, 4, KineticSamplers.step_size_target(adjusted)
         ) ≈ 0.2
         dim = 100
         energies = (; energy_error = fill(sqrt(1.0e-3 * dim), 10, 2), diverged = falses(10, 2))
-        @test KineticSamplers.block_error(
+        @test KineticSamplers.step_size_error(
             unadjusted, energies, dim, KineticSamplers.step_size_target(unadjusted)
         ) ≈
-            KineticSamplers.block_error(MCLMC(), energies, dim, 1.0e-3)
+            KineticSamplers.step_size_error(MCLMC(), energies, dim, 1.0e-3)
         # No halved steps, so the sampler needs no `max_energy_error`.
         start = KineticSamplers.EnergyNewtonAdapter(KineticSamplers.EnergyNewton(), [0.0])
         next, statistic = KineticSamplers.update_block(start, unadjusted, energies, dim, 1.0e-3)

@@ -89,6 +89,7 @@ optional.
 ```@docs
 kernel_params
 step_size_target
+step_size_statistic
 block_range
 block_time
 has_window

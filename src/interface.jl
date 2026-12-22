@@ -409,10 +409,9 @@ The named tuple `(; phase, block, steps, step_size, trajectory_length, statistic
 warmup of `adapter`: the phase of the last block (`:adaptation`, `:window` or `:final`), the
 warmup blocks taken, the steps per chain taken in the phase (in the adaptation, those of all
 its blocks; in a window, those of the window), the step size and trajectory length of the next block (`nothing` for an algorithm
-without one, such as [`WALNUTS`](@ref)), and the last block's mean statistic: `acceptance` for
-an adjusted algorithm (the mean `accept_prob`, or the mean `accept_stat` of [`WALNUTS`](@ref))
-and `energy_variance` for an unadjusted one (the mean squared energy error per coordinate),
-`NaN` before the first block.
+without one, such as [`WALNUTS`](@ref)), and the last block's
+[`KineticSamplers.step_size_statistic`](@ref), `NaN` before the first block: `acceptance` for an
+adjusted algorithm and `energy_variance` for an unadjusted one.
 """
 function getstats(adapter::PooledState)
     (; alg) = adapter
@@ -420,7 +419,7 @@ function getstats(adapter::PooledState)
     step_size = host_leaf(params.step_size)
     trajectory_length = host_trajectory_length(params)
     trace = adapter.block == 0 ? nothing : adapter.trace
-    statistic = block_statistic(adjustment(alg), alg, trace, size(adapter.ends, 1), step_size)
+    statistic = block_statistic(alg, trace, size(adapter.ends, 1), step_size)
     return (;
         phase = reported_phase(adapter.segment), adapter.block, adapter.segment.steps, step_size,
         trajectory_length, statistic...,
@@ -430,15 +429,11 @@ end
 host_trajectory_length(params) = nothing
 host_trajectory_length(params::IsokineticParams) = host_leaf(params.trajectory_length)
 
-block_statistic(::Adjusted, ::WALNUTS, trace, d, h) =
-    (; acceptance = block_mean(x -> x, trace, :accept_stat, h))
-block_statistic(::Adjusted, alg, trace, d, h) =
-    (; acceptance = block_mean(x -> x, trace, :accept_prob, h))
-block_statistic(::Unadjusted, alg, trace, d, h) =
-    (; energy_variance = block_mean(x -> abs2(x) / d, trace, :energy_error, h))
-
-block_mean(f, ::Nothing, name, h) = oftype(h, NaN)
-block_mean(f, trace, name, h) = mean_of(f.(Array(getfield(trace, name))))
+block_statistic(alg, ::Nothing, d, h) = named_statistic(adjustment(alg), oftype(h, NaN))
+block_statistic(alg, trace, d, h) =
+    named_statistic(adjustment(alg), step_size_statistic(alg, trace, d))
+named_statistic(::Adjusted, statistic) = (; acceptance = statistic)
+named_statistic(::Unadjusted, statistic) = (; energy_variance = statistic)
 
 """
     KineticSamplers.warmup_history(adapter)

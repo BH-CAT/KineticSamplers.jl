@@ -515,26 +515,36 @@ Adapts the step size of `alg` from one block of steps at a time, starting at `st
 `shift = 0`), another Optimisers.jl rule, or [`EnergyNewton`](@ref) (the default for MCLMC).
 `step_size_target` is what the rule aims at: an acceptance rate for an adjusted sampler (see
 [`metropolis_adjusted`](@ref)) and the variance of the energy error per dimension for an
-unadjusted one; by default [`step_size_target`](@ref)`(alg)`. The block statistic is that of
-[`PooledAdaptation`](@ref). [`tune!!`](@ref) updates the tuner and the kernel after a block, and
-[`adapted_step_size`](@ref) gives the step size to sample with; to restart the rule, build a
-new tuner.
+unadjusted one; by default [`step_size_target`](@ref)`(alg)`. The block statistic is
+[`KineticSamplers.step_size_statistic`](@ref). [`KineticSamplers.tuner`](@ref) of a
+[`KineticSamplers.StepSize`](@ref) rule makes one for any params field. [`tune!!`](@ref)
+updates the tuner and the kernel after a block, and [`adapted_step_size`](@ref) gives the step
+size to sample with; to restart the rule, build a new tuner.
 """
-mutable struct StepSizeTuner{G, A, T}
+mutable struct StepSizeTuner{G, A, T, S}
     const alg::G
     adapter::A
     const target::T
-    StepSizeTuner{G, A, T}(alg, adapter, target) where {G, A, T} = new{G, A, T}(alg, adapter, target)
+    # The params field tuned, and the coordinates of the statistic (`nothing`: those of the
+    # inverse mass).
+    const field::Symbol
+    const dimension::Union{Int, Nothing}
+    # Integrator steps per trajectory, which sets the trajectory length (`nothing`: left alone).
+    const trajectory_steps::S
+    StepSizeTuner{G, A, T, S}(alg, adapter, target, field, dimension, trajectory_steps) where {G, A, T, S} =
+        new{G, A, T, S}(alg, adapter, target, field, dimension, trajectory_steps)
 end
 
-function StepSizeTuner(
-        alg, step_size, step_size_target = step_size_target(alg); rule = default_rule(alg)
-    )
+StepSizeTuner(alg, step_size, step_size_target = step_size_target(alg); rule = default_rule(alg)) =
+    step_size_tuner(alg, rule, step_size, step_size_target, :step_size, nothing, nothing)
+
+function step_size_tuner(alg, rule, h, target, field, dimension, trajectory_steps)
     rule isa EnergyNewton && metropolis_adjusted(alg) &&
         throw(ArgumentError("EnergyNewton adapts the step size of MCLMC only, got $alg"))
-    adapter = block_adapter(rule, step_size)
-    T = typeof(step_size_target)
-    return StepSizeTuner{typeof(alg), typeof(adapter), T}(alg, adapter, step_size_target)
+    adapter = block_adapter(rule, h)
+    return StepSizeTuner{typeof(alg), typeof(adapter), typeof(target), typeof(trajectory_steps)}(
+        alg, adapter, target, field, dimension, trajectory_steps
+    )
 end
 
 """
@@ -545,9 +555,9 @@ Updates `tuner` with the statistics `stats` of a block of steps of `kernel`, as
 the next block. `kernel` itself is not updated, so use what it returns.
 """
 function tune!!(kernel::KineticKernel, tuner::StepSizeTuner, stats)
-    d = mass_dimension(kernel.params.inverse_mass)
+    d = isnothing(tuner.dimension) ? mass_dimension(kernel.params.inverse_mass) : tuner.dimension
     tuner.adapter, _ = update_block(tuner.adapter, tuner.alg, stats, d, tuner.target)
-    return with_params(kernel, (; step_size = step_size(tuner.adapter)))
+    return write_step_size(kernel, tuner, step_size(tuner.adapter))
 end
 
 """
@@ -570,7 +580,7 @@ The step-size adapter after a block's `trace` of the chains of `alg` on `d` coor
 Optimisers.jl rule, and `log(ξ / target)` for [`EnergyNewton`](@ref).
 """
 function update_block(adapter::StepSizeAdapter, alg, trace, d, target)
-    error = block_error(alg, trace, d, target)
+    error = step_size_error(alg, trace, d, target)
     return descend(adapter, error), error
 end
 
@@ -600,27 +610,36 @@ function update_block(adapter::EnergyNewtonAdapter, alg, trace, d, target)
 end
 
 """
-    block_error(alg, trace, d, target)
+    KineticSamplers.step_size_statistic(alg, stats, d)
 
-The gradient of the log step size from a block's `trace` of the chains of `alg` on `d`
-coordinates at `target` (see [`PooledAdaptation`](@ref)): positive when the step size should
-shrink.
+The statistic of a block of steps of `alg` on `d` coordinates that a step-size rule steers to its
+target, from the block's `stats` as [`KineticSamplers.RecordStats`](@ref) records them: for an
+adjusted algorithm (see [`KineticSamplers.metropolis_adjusted`](@ref)) the mean `accept_prob`,
+and for an unadjusted one the mean of `ΔE² / d` over the steps with a finite energy error
+`energy_error` (`Inf` if there are none). [`WALNUTS`](@ref) averages its `accept_stat`, with a
+failed leaf counted as zero.
 """
-block_error(alg, trace, d, target) = block_error(adjustment(alg), trace, d, target)
+step_size_statistic(alg, stats, d) = step_size_statistic(adjustment(alg), stats, d)
+step_size_statistic(::Adjusted, stats, d) = mean_of(Array(stats.accept_prob))
 
-function block_error(::Unadjusted, trace, d, target)
-    errors = filter(isfinite, Array(trace.energy_error))
-    ξ = isempty(errors) ? Inf : sum(abs2, errors) / (length(errors) * d)
-    penalty = any(Array(trace.diverged)) ? 0.5 : 0.0
-    return clamp(log(ξ / target), -5, 5) / 6 + penalty
+function step_size_statistic(::Unadjusted, stats, d)
+    errors = filter(isfinite, Array(stats.energy_error))
+    return isempty(errors) ? Inf : sum(abs2, errors) / (length(errors) * d)
 end
 
-block_error(::Adjusted, trace, d, target) = target - mean_of(Array(trace.accept_prob))
-
-function block_error(::WALNUTS, trace, d, target)
-    α = Array(trace.accept_stat)
-    return target - mean_of(ifelse.(Array(trace.leaf_failed), zero(α), α))
+function step_size_statistic(::WALNUTS, stats, d)
+    α = Array(stats.accept_stat)
+    return mean_of(ifelse.(Array(stats.leaf_failed), zero(α), α))
 end
+
+# The gradient of the log step size from a block's `stats` of the chains of `alg` on `d`
+# coordinates at `target`: positive when the step size should shrink. A divergence in an
+# unadjusted block adds 0.5.
+step_size_error(alg, stats, d, target) =
+    step_size_error(adjustment(alg), step_size_statistic(alg, stats, d), stats, target)
+step_size_error(::Adjusted, statistic, stats, target) = target - statistic
+step_size_error(::Unadjusted, ξ, stats, target) =
+    clamp(log(ξ / target), -5, 5) / 6 + (any(Array(stats.diverged)) ? 0.5 : 0.0)
 
 """
     energy_statistics(trace, d)
