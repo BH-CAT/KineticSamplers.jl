@@ -256,7 +256,7 @@ The tuner that [`KineticSamplers.tuner`](@ref) makes for a [`KineticSamplers.Ste
 rule, for the params field `N`. [`tune!!`](@ref) updates it and the kernel after a block, and
 [`KineticSamplers.adapted`](@ref) writes the step size to sample with.
 """
-mutable struct StepSizeTuner{N, G, A, T, S, L, R, F}
+mutable struct StepSizeTuner{N, G, A, T, S, L, F}
     const alg::G
     adapter::A
     const target::T
@@ -264,24 +264,22 @@ mutable struct StepSizeTuner{N, G, A, T, S, L, R, F}
     const dimension::Int
     # Integrator steps per trajectory, which sets the trajectory length (`nothing`: left alone).
     const trajectory_steps::S
-    # The `CurvatureCap` (`nothing`: none), its ring of block-end positions, and the caps
-    # computed, the last of which is in force.
+    # The `CurvatureCap` (`nothing`: none) and the caps computed, the last of which is in force.
     const limit::L
-    const ring::R
     const caps::Vector{CapRecord{F}}
-    StepSizeTuner{N, G, A, T, S, L, R, F}(alg, adapter, target, dimension, trajectory_steps, limit, ring, caps) where {N, G, A, T, S, L, R, F} =
-        new{N, G, A, T, S, L, R, F}(alg, adapter, target, dimension, trajectory_steps, limit, ring, caps)
+    StepSizeTuner{N, G, A, T, S, L, F}(alg, adapter, target, dimension, trajectory_steps, limit, caps) where {N, G, A, T, S, L, F} =
+        new{N, G, A, T, S, L, F}(alg, adapter, target, dimension, trajectory_steps, limit, caps)
 end
 
 tuned_field(::StepSizeTuner{N}) where {N} = N
 
-function step_size_tuner(alg, rule, h, target, field, dimension, trajectory_steps, limit = nothing, ring = nothing)
+function step_size_tuner(alg, rule, h, target, field, dimension, trajectory_steps, limit = nothing)
     rule isa EnergyNewton && metropolis_adjusted(alg) &&
         throw(ArgumentError("EnergyNewton adapts the step size of MCLMC only, got $alg"))
     adapter = block_adapter(rule, h)
     F = float(typeof(h))
-    return StepSizeTuner{field, typeof(alg), typeof(adapter), typeof(target), typeof(trajectory_steps), typeof(limit), typeof(ring), F}(
-        alg, adapter, target, dimension, trajectory_steps, limit, ring, CapRecord{F}[]
+    return StepSizeTuner{field, typeof(alg), typeof(adapter), typeof(target), typeof(trajectory_steps), typeof(limit), F}(
+        alg, adapter, target, dimension, trajectory_steps, limit, CapRecord{F}[]
     )
 end
 

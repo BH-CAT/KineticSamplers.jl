@@ -33,15 +33,15 @@ function KineticSamplers.fit_inverse_mass!!(::ShrunkVariance, target, recorded, 
 end
 ```
 
-[`KineticSamplers.tuner`](@ref) makes a tuner of a rule for a params field. The mass tuner's
-`recording` records what the rule needs over the blocks of a window,
-[`KineticSamplers.fit!!`](@ref) fits it, and [`KineticSamplers.restart!!`](@ref) with no
-changed fields starts the recording afresh. The step-size tuner is updated after each block by
+[`KineticSamplers.tuner`](@ref) makes a tuner of a rule for a params field. Each window gets a
+new [`KineticSamplers.recording`](@ref) of what the mass rule needs, which
+[`KineticSamplers.fit!!`](@ref) fits. The step-size tuner is updated after each block by
 [`KineticSamplers.tune!!`](@ref), and [`KineticSamplers.adapted`](@ref) writes the step size to
-sample with and restarts the tuner from it. `windows` counts blocks:
+sample with and restarts the tuner from it; it records nothing, so its recording is `nothing`.
+`windows` counts blocks:
 
 ```julia
-using KineticSamplers: RecordStats, StepSize, adapted, fit!!, restart!!, run!, tune!!, tuner
+using KineticSamplers: RecordStats, StepSize, adapted, fit!!, recording, run!, tune!!, tuner
 
 function windowed_warmup!(
         rngs, target, kernel, state; block, windows = [15, 5, 10, 20, 40, 100, 10],
@@ -51,15 +51,15 @@ function windowed_warmup!(
     kernel, steps = tuner(StepSize(), :step_size, kernel, state, target)
     kernel, masses = tuner(mass, :inverse_mass, kernel, state, target)
     for (i, blocks) in enumerate(windows)
+        window = recording(masses, kernel, state)
         for _ in 1:blocks
-            (; stats) = run!(rngs, target, kernel, state, block; record, masses.recording)
+            (; stats) = run!(rngs, target, kernel, state, block; record, recording = window)
             kernel = tune!!(kernel, steps, stats)
         end
-        kernel = adapted(kernel, steps, target)
+        kernel = adapted(kernel, steps, nothing, target)
         if 1 < i < length(windows)
-            kernel = fit!!(kernel, masses, target)
+            kernel = fit!!(kernel, masses, window, target)
         end
-        kernel = restart!!(kernel, masses, state, target, ())
     end
     return kernel
 end
@@ -82,14 +82,15 @@ function low_rank_warmup!(
     record = (; stats = RecordStats())
     kernel, steps = tuner(StepSize(), :step_size, kernel, state, target)
     kernel, masses = tuner(mass, :inverse_mass, kernel, state, target)
+    held = recording(masses, kernel, state)
     for b in 1:blocks
-        (; stats) = run!(rngs, target, kernel, state, block; record, masses.recording)
+        (; stats) = run!(rngs, target, kernel, state, block; record, recording = held)
         kernel = tune!!(kernel, steps, stats)
         if b in fits
-            kernel = fit!!(kernel, masses, target)
+            kernel = fit!!(kernel, masses, held, target)
         end
     end
-    return adapted(kernel, steps, target)
+    return adapted(kernel, steps, nothing, target)
 end
 ```
 
@@ -99,7 +100,8 @@ Either loop takes any mass rule. While a rule has too few draws, the inverse mas
 
 An [`MCLMC`](@ref) kernel also has a trajectory length. After the low-rank loop, the tuner of a
 trajectory rule (see [`AutocorrelationTrajectory`](@ref)) records a window of blocks at the
-adapted step size and inverse mass, and `fit!!` fits the trajectory length from it:
+adapted step size and inverse mass into its recording, and `fit!!` fits the trajectory length
+from it:
 
 ```julia
 using KineticSamplers: AutocorrelationTrajectory
@@ -110,18 +112,20 @@ function mclmc_warmup!(
     )
     kernel = low_rank_warmup!(rngs, target, kernel, state; block)
     kernel, lengths = tuner(trajectory, :trajectory_length, kernel, state, target)
+    window = recording(lengths, kernel, state)
     for _ in 1:window_blocks
-        run!(rngs, target, kernel, state, block; record = (;), lengths.recording)
+        run!(rngs, target, kernel, state, block; record = (;), recording = window)
     end
-    return fit!!(kernel, lengths, target)
+    return fit!!(kernel, lengths, window, target)
 end
 ```
 
 The step size of MCLMC does not depend on the trajectory length. That of [`MAMS`](@ref) does, so
 a MAMS loop adapts the step size again after the fit.
 
-`run!` also takes a tuple of recordings, `recording = (masses.recording, lengths.recording)`, to
-feed two rules from the same blocks.
+`run!` also takes a tuple of recordings, such as
+`recording = (recording(masses, kernel, state), recording(lengths, kernel, state))`, to feed two
+rules from the same blocks.
 
 ## Running a loop
 

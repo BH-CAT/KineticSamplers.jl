@@ -121,15 +121,23 @@ of [`online`](@ref) and the other functions of the protocol for the tuner it ret
 
 An online tuner updates in [`tune!!`](@ref) from the block's statistics, as
 [`RecordStats`](@ref) records them, on the host. A tuner that needs other statistics of the
-block, such as moments of the positions kept on the device, is a fit tuner that records them in
-its [`recording`](@ref) and fits after every block: put it in a segment with `every = block` and
-`restart = false`.
+block, such as moments of the positions kept on the device, is a fit tuner that records them
+and fits after every block: put it in a segment with `every = block` and `restart = false`.
 
-The driver calls [`restart!!`](@ref) on three occasions:
+A tuner holds no recording. Its [`recording`](@ref) method makes one, and the driver keeps it
+and passes it to [`fit!!`](@ref), [`restart!!`](@ref) and [`adapted`](@ref):
+
+| Tuner | Recording made | Recording dropped |
+|:----- |:-------------- |:----------------- |
+| fitting | at the start of each segment that fits its field | at that segment's end |
+| online | with the tuner | at the end of the warmup, or of the segment whose own rule made the tuner |
+
+A fit thus reads only its segment's blocks.
+
+The driver calls [`restart!!`](@ref) on two occasions:
 
 | When | `changed` | Which tuners |
 |:---- |:--------- |:------------ |
-| at a segment's start | `()` | those the segment fits, which rebuild their recordings |
 | after a fit at a segment's end, or every `every` steps with `restart = true` | the fitted fields | those for which [`restarts`](@ref) is true |
 | at the end of a segment with its own rule for a field | that field | the adaptation's tuner of the field, which takes over from the segment's |
 

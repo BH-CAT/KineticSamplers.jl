@@ -19,42 +19,44 @@ nothing. A tuner with a
 function tuner end
 
 """
-    KineticSamplers.recording(tuner) -> Union{Recording, Nothing}
+    KineticSamplers.recording(tuner, kernel, state; steps = nothing, block = nothing) -> Union{Recording, Nothing}
 
-The [`KineticSamplers.Recording`](@ref) that the blocks feeding `tuner` record into, or `nothing`
-for a tuner that records nothing (the default).
+A new [`KineticSamplers.Recording`](@ref) of what `tuner` reads, for the chains of `state` under
+`kernel`, or `nothing` for a tuner that reads none (the default). The warmup makes, holds and
+drops the recordings: an online tuner's when the tuner is made, kept while it tunes; a fitting
+tuner's at the start of each segment that fits its field, over `steps` steps per chain in blocks
+of `block`, dropped at the segment's end. The tuner may warn when such a recording cannot hold
+what its fits need. The functions of the protocol that read a recording are given it.
 """
-recording(tuner) = nothing
+recording(tuner, kernel, state; steps = nothing, block = nothing) = nothing
 
 tune!!(kernel, tuner, stats) = kernel
 
 """
-    KineticSamplers.fit!!(kernel, tuner, target) -> kernel
+    KineticSamplers.fit!!(kernel, tuner, recording, target) -> kernel
 
-`kernel` with the tuner's field fitted to what its recording holds, of the type that
+`kernel` with the tuner's field fitted to what `recording` holds, of the type that
 [`KineticSamplers.tuner`](@ref) gave the field. The default returns `kernel`.
 """
-fit!!(kernel, tuner, target) = kernel
+fit!!(kernel, tuner, recording, target) = kernel
 
 """
-    KineticSamplers.restart!!(kernel, tuner, state, target, changed; steps = nothing, block = nothing) -> kernel
+    KineticSamplers.restart!!(kernel, tuner, recording, state, target, changed) -> kernel
 
 Restarts `tuner` from the current value of its field in `kernel`, after the fields named in
-`changed` (a tuple of symbols) changed. With `changed = ()`, a segment that fits the field over
-`steps` steps per chain starts: the tuner rebuilds its recording from the chains of `state` to
-hold up to `steps` steps, and may warn when fits over `steps` steps in blocks of `block` cannot
-hold what it needs. The default returns `kernel`.
+`changed` (a tuple of symbols) changed; `recording` is the tuner's recording or `nothing`. The
+default returns `kernel`.
 """
-restart!!(kernel, tuner, state, target, changed; steps = nothing, block = nothing) = kernel
+restart!!(kernel, tuner, recording, state, target, changed) = kernel
 
 """
-    KineticSamplers.adapted(kernel, tuner, target) -> kernel
+    KineticSamplers.adapted(kernel, tuner, recording, target) -> kernel
 
 `kernel` with the value `tuner` adapted written to every field it writes, the tuner left
-restarted at that value; `target` is the log density of the chains. The default returns
-`kernel`.
+restarted at that value; `recording` is the tuner's recording or `nothing`, and `target` the
+log density of the chains. The default returns `kernel`.
 """
-adapted(kernel, tuner, target) = kernel
+adapted(kernel, tuner, recording, target) = kernel
 
 """
     KineticSamplers.restarts(tuner, changed) -> Bool
@@ -83,8 +85,8 @@ Tunes a step size, the params field it is given for, by `rule` after each block:
 rule steers [`KineticSamplers.step_size_statistic`](@ref) to `target`, by default
 [`KineticSamplers.step_size_target`](@ref)`(alg)`. `limit` is a
 [`KineticSamplers.CurvatureCap`](@ref), or `nothing` for none; the tuner's
-[`KineticSamplers.recording`](@ref) is then the cap's positions, which every block feeding the
-tuner records.
+[`KineticSamplers.recording`](@ref) is then a ring of the cap's positions, which every block
+feeding the tuner records.
 
 With `trajectory_steps`, each step size `h` it writes comes with the trajectory length
 `trajectory_steps * h`, so that a trajectory keeps that many integrator steps while the step
@@ -121,8 +123,7 @@ function tuner(rule::StepSize, field::Symbol, kernel::KineticKernel, state, targ
     made = step_size_tuner(
         alg, isnothing(rule.rule) ? default_rule(alg) : rule.rule, h,
         isnothing(rule.target) ? step_size_target(alg) : rule.target, field,
-        size(getparams(state), 1), rule.trajectory_steps, limit,
-        isnothing(limit) ? nothing : block_ends_recording(limit, size(getparams(state), 2))
+        size(getparams(state), 1), rule.trajectory_steps, limit
     )
     return write_step_size(kernel, made, h), made
 end
@@ -137,22 +138,23 @@ function check_curvature_cap(limit::CurvatureCap, alg)
     return nothing
 end
 
-recording(tuner::StepSizeTuner) = tuner.ring
+recording(tuner::StepSizeTuner, kernel, state; steps = nothing, block = nothing) =
+    isnothing(tuner.limit) ? nothing : block_ends_recording(tuner.limit, size(getparams(state), 2))
 
 # After the inverse mass changed, a capped tuner computes its cap again.
-function restart!!(kernel, tuner::StepSizeTuner, state, target, changed; steps = nothing, block = nothing)
+function restart!!(kernel, tuner::StepSizeTuner, ring, state, target, changed)
     h = host_leaf(getproperty(kernel.params, tuned_field(tuner)))
     tuner.adapter = block_adapter(tuner.adapter.rule, h)
-    isnothing(tuner.limit) || :inverse_mass in changed && add_cap!(tuner, kernel, target, h)
+    isnothing(tuner.limit) || :inverse_mass in changed && add_cap!(tuner, ring, kernel, target, h)
     isempty(tuner.caps) && return kernel
     cap_adapter!(tuner)
     return write_step_size(kernel, tuner, min(h, step_size_cap(tuner)))
 end
 
-function adapted(kernel, tuner::StepSizeTuner, target)
+function adapted(kernel, tuner::StepSizeTuner, ring, target)
     h = adapted_step_size(tuner.adapter)
     if !isnothing(tuner.limit) && isempty(tuner.caps)
-        add_cap!(tuner, kernel, target, h)
+        add_cap!(tuner, ring, kernel, target, h)
         isempty(tuner.caps) &&
             @warn "the step size has no curvature cap: no block has recorded the cap's positions"
     end
@@ -161,8 +163,8 @@ function adapted(kernel, tuner::StepSizeTuner, target)
     return write_step_size(kernel, tuner, h)
 end
 
-function add_cap!(tuner::StepSizeTuner, kernel, target, h)
-    cap = curvature_cap(tuner.limit, tuner.alg, target, kernel.params.inverse_mass, tuner.ring, h)
+function add_cap!(tuner::StepSizeTuner, ring, kernel, target, h)
+    cap = curvature_cap(tuner.limit, tuner.alg, target, kernel.params.inverse_mass, ring, h)
     isnothing(cap) || push!(tuner.caps, cap)
     return tuner
 end
@@ -258,15 +260,8 @@ report(kernel, tuner::MicroStepsTuner, stats) = (; value = getproperty(kernel.pa
 
 fits(tuner::StepSizeTuner) = tuner.caps
 
-to_host(tuner::StepSizeTuner) = deepcopy(with_ring(tuner, on_backend(to_host, tuner.ring)))
-function to_backend(target::Target, tuner::StepSizeTuner)
-    host = to_host(tuner)
-    return with_ring(host, on_backend(x -> to_backend(target.backend, x), host.ring))
-end
-with_ring(tuner::StepSizeTuner, ring) = typeof(tuner)(
-    tuner.alg, tuner.adapter, tuner.target, tuner.dimension, tuner.trajectory_steps,
-    tuner.limit, ring, tuner.caps
-)
+to_host(tuner::StepSizeTuner) = deepcopy(tuner)
+to_backend(target::Target, tuner::StepSizeTuner) = to_host(tuner)
 
 to_host(tuner::MicroStepsTuner) = MicroStepsTuner{tuned_field(tuner)}(tuner.rule, tuner.total, tuner.count)
 to_backend(target::Target, tuner::MicroStepsTuner) = to_host(tuner)

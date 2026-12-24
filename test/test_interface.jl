@@ -264,7 +264,7 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         end
         @test !isempty(rule.names)
         @test all(==((:moments,)), rule.names)
-        @test isnothing(KineticSamplers.recording(adapter.tuners.step_size)) == !capped
+        @test haskey(adapter.held, :step_size) == capped
     end
 
     @testset "fits that overwrite the one before leave the caller's inverse mass" begin
@@ -282,9 +282,10 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         @test inverse_mass == ones(d)
 
         _, tuner = KineticSamplers.tuner(rule, :inverse_mass, kernel, state, ℓ)
+        held = KineticSamplers.recording(tuner, kernel, state)
         fits = map(1:2) do _
-            KineticSamplers.run!(rngs, ℓ, warmed, state, 100; record = (;), tuner.recording)
-            KineticSamplers.fit!!(kernel, tuner, ℓ).params.inverse_mass
+            KineticSamplers.run!(rngs, ℓ, warmed, state, 100; record = (;), recording = held)
+            KineticSamplers.fit!!(kernel, tuner, held, ℓ).params.inverse_mass
         end
         @test fits[1] === fits[2] != ones(d)
         @test inverse_mass == kernel.params.inverse_mass == ones(d)

@@ -68,7 +68,7 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
             (; stats) = KineticSamplers.run!(rngs, ℓ, kernel, state, block; record)
             kernel = tune!!(kernel, steps, stats)
         end
-        @test adapted(kernel, steps, ℓ).params.step_size != start.params.step_size
+        @test adapted(kernel, steps, nothing, ℓ).params.step_size != start.params.step_size
         _, aimed = tuner(StepSize(; target = 1.0e-3), :step_size, start, state, ℓ)
         @test aimed.target == 1.0e-3
     end
@@ -87,7 +87,7 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
             (; stats) = KineticSamplers.run!(rngs, ℓ, kernel, state, block; record)
             kernel = tune!!(kernel, scales, stats)
         end
-        kernel = adapted(kernel, scales, ℓ)
+        kernel = adapted(kernel, scales, nothing, ℓ)
         (; stats) = KineticSamplers.run!(rngs, ℓ, kernel, state, 4000; record)
         @test mean(stats.accept_prob) ≈ 0.3 atol = 0.05
     end
@@ -103,7 +103,7 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
             kernel = tune!!(kernel, steps, stats)
             @test kernel.params.trajectory_length == 10 * kernel.params.step_size
         end
-        kernel = adapted(kernel, steps, ℓ)
+        kernel = adapted(kernel, steps, nothing, ℓ)
         @test kernel.params.trajectory_length == 10 * kernel.params.step_size
         free, _ = tuner(StepSize(), :step_size, start, state, ℓ)
         @test free.params.trajectory_length == 1.0
@@ -129,12 +129,12 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
             kernel = tune!!(kernel, steps, stats)
         end
         h = adapted_step_size(steps.adapter)
-        kernel = adapted(kernel, steps, ℓ)
-        @test kernel.params.step_size == h && adapted(kernel, steps, ℓ).params.step_size ≈ h
+        kernel = adapted(kernel, steps, nothing, ℓ)
+        @test kernel.params.step_size == h && adapted(kernel, steps, nothing, ℓ).params.step_size ≈ h
         @test steps.adapter.state.t == 0
-        restarted = restart!!(KineticSamplers.with_params(kernel, (; step_size = 0.2)), steps, state, ℓ, (:inverse_mass,))
+        restarted = restart!!(KineticSamplers.with_params(kernel, (; step_size = 0.2)), steps, nothing, state, ℓ, (:inverse_mass,))
         @test restarted.params.step_size == 0.2 && KineticSamplers.step_size(steps.adapter) ≈ 0.2
-        @test online(steps) && isnothing(recording(steps))
+        @test online(steps) && isnothing(recording(steps, kernel, state))
         @test restarts(steps, (:inverse_mass,)) && restarts(steps, (:trajectory_length,)) && !restarts(steps, ())
         _, unadjusted = tuner(StepSize(), :step_size, KineticKernel(MCLMC(), start.params), state, ℓ)
         @test restarts(unadjusted, (:inverse_mass,)) && !restarts(unadjusted, (:trajectory_length,))
@@ -145,7 +145,7 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
         rngs = Xoshiro.(1:K)
         state = KineticSamplers.init(rngs, ℓ, start, Θ)
         kernel, steps = tuner(StepSize(; limit = CurvatureCap(; positions = 6)), :step_size, start, state, ℓ)
-        ring = recording(steps)
+        ring = recording(steps, kernel, state)
         ends = map(1:5) do _
             (; stats, positions) = KineticSamplers.run!(
                 rngs, ℓ, kernel, state, block; record = (; record..., positions = KineticSamplers.RecordPositions()),
@@ -159,9 +159,9 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
         X, chains = KineticSamplers.ring_positions(ring)
         @test chains == K && X == reshape(stack((ends[5], ends[4]); dims = 2), d, :)
 
-        kernel = restart!!(kernel, steps, state, ℓ, (:trajectory_length,))
+        kernel = restart!!(kernel, steps, ring, state, ℓ, (:trajectory_length,))
         @test isempty(steps.caps)
-        kernel = restart!!(kernel, steps, state, ℓ, (:inverse_mass,))
+        kernel = restart!!(kernel, steps, ring, state, ℓ, (:inverse_mass,))
         cap = only(steps.caps)
         λ, _ = KineticSamplers.largest_curvatures(ℓ, ones(d), X; width = K)
         @test cap.curvatures == λ && cap.positions == 2K && cap.steps == 5block
@@ -171,17 +171,18 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
         tight, capped = tuner(
             StepSize(; limit = CurvatureCap(; max_mode_phase = 0.01)), :step_size, start, state, ℓ
         )
-        (; stats) = KineticSamplers.run!(rngs, ℓ, tight, state, block; record, recording = recording(capped))
-        tight = restart!!(tune!!(tight, capped, stats), capped, state, ℓ, (:inverse_mass,))
+        tight_ring = recording(capped, tight, state)
+        (; stats) = KineticSamplers.run!(rngs, ℓ, tight, state, block; record, recording = tight_ring)
+        tight = restart!!(tune!!(tight, capped, stats), capped, tight_ring, state, ℓ, (:inverse_mass,))
         h = last(capped.caps).step_size_cap
         @test h ≈ 0.01 * sqrt(d / 4) rtol = 1.0e-8
         @test tight.params.step_size == h
         for _ in 1:3
-            (; stats) = KineticSamplers.run!(rngs, ℓ, tight, state, block; record, recording = recording(capped))
+            (; stats) = KineticSamplers.run!(rngs, ℓ, tight, state, block; record, recording = tight_ring)
             tight = tune!!(tight, capped, stats)
             @test tight.params.step_size <= h
         end
-        @test adapted(tight, capped, ℓ).params.step_size <= h && length(capped.caps) == 1
+        @test adapted(tight, capped, tight_ring, ℓ).params.step_size <= h && length(capped.caps) == 1
     end
 
     @testset "a CurvatureCap without a cap at adapted computes one" begin
@@ -189,14 +190,15 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
         rng = Xoshiro(1)
         state = KineticSamplers.init(rng, ℓ, start, Θ[:, 1])
         kernel, steps = tuner(StepSize(; limit = CurvatureCap()), :step_size, start, state, ℓ)
-        @test_logs (:warn, r"the step size has no curvature cap") adapted(kernel, steps, ℓ)
+        ring = recording(steps, kernel, state)
+        @test_logs (:warn, r"the step size has no curvature cap") adapted(kernel, steps, ring, ℓ)
         for _ in 1:3
-            (; stats) = KineticSamplers.run!(rng, ℓ, kernel, state, block; record, recording = recording(steps))
+            (; stats) = KineticSamplers.run!(rng, ℓ, kernel, state, block; record, recording = ring)
             kernel = tune!!(kernel, steps, stats)
         end
-        X, chains = KineticSamplers.ring_positions(recording(steps))
+        X, chains = KineticSamplers.ring_positions(ring)
         @test chains == 1 && size(X) == (d, 3) && X[:, 3] == state.θ
-        kernel = adapted(kernel, steps, ℓ)
+        kernel = adapted(kernel, steps, ring, ℓ)
         @test only(steps.caps).positions == 3
         @test kernel.params.step_size <= only(steps.caps).step_size_cap
     end
@@ -227,26 +229,25 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
         @test CurvatureCap(; max_mode_phase = 1).max_mode_phase === 1.0
     end
 
-    @testset "a trajectory tuner fits from its recording and starts it afresh" begin
+    @testset "a trajectory tuner fits from the recording it is given, and makes each one empty" begin
         start = KineticKernel(MCLMC(), IsokineticParams(0.5, 2.0, ones(d)))
         rngs = Xoshiro.(1:K)
         state = KineticSamplers.init(rngs, ℓ, start, Θ)
         kernel, lengths = tuner(AutocorrelationTrajectory(), :trajectory_length, start, state, ℓ)
         @test kernel.params.trajectory_length === 2.0
         @test !online(lengths) && !restarts(lengths, (:inverse_mass,))
+        held = recording(lengths, kernel, state)
         for _ in 1:20
-            KineticSamplers.run!(rngs, ℓ, kernel, state, 50; record = (;), recording = recording(lengths))
+            KineticSamplers.run!(rngs, ℓ, kernel, state, 50; record = (;), recording = held)
         end
-        fitted = fit!!(kernel, lengths, ℓ)
+        fitted = fit!!(kernel, lengths, held, ℓ)
         (; estimate) = only(lengths.reported)
         @test fitted.params.trajectory_length == estimate
         _, damped = tuner(AutocorrelationTrajectory(; step = 0.5), :trajectory_length, start, state, ℓ)
-        damped.recording = recording(lengths)
-        @test fit!!(kernel, damped, ℓ).params.trajectory_length ≈ sqrt(2.0 * estimate)
-        held = recording(lengths)
-        @test restart!!(kernel, lengths, state, ℓ, (:inverse_mass,)) === kernel && recording(lengths) === held
-        restart!!(kernel, lengths, state, ℓ, ())
-        @test recording(lengths) !== held && recording(lengths).steps == 0
+        @test fit!!(kernel, damped, held, ℓ).params.trajectory_length ≈ sqrt(2.0 * estimate)
+        @test restart!!(kernel, lengths, held, state, ℓ, (:inverse_mass,)) === kernel
+        fresh = recording(lengths, kernel, state)
+        @test fresh !== held && fresh.steps == 0
     end
 
     @testset "a trajectory tuner fits with the inverse mass its recording projected with: coordinates = $coordinates" for coordinates in (nothing, 3)
@@ -255,13 +256,14 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
         rngs = Xoshiro.(1:K)
         state = KineticSamplers.init(rngs, ℓ, start, Θ)
         kernel, lengths = tuner(AutocorrelationTrajectory(; quantile = :mean, coordinates), :trajectory_length, start, state, ℓ)
+        held = recording(lengths, kernel, state)
         for _ in 1:20
-            KineticSamplers.run!(rngs, ℓ, kernel, state, 50; record = (;), recording = recording(lengths))
+            KineticSamplers.run!(rngs, ℓ, kernel, state, 50; record = (;), recording = held)
         end
-        @test KineticSamplers.recorded(recording(lengths)).rows.inverse_mass.vals == [4.0]
+        @test KineticSamplers.recorded(held).rows.inverse_mass.vals == [4.0]
         refitted = KineticSamplers.LowRankInverseMass(ones(d), direction, [1.0])
-        @test fit!!(KineticSamplers.with_params(kernel, (; inverse_mass = refitted)), lengths, ℓ).params.trajectory_length ==
-            fit!!(kernel, lengths, ℓ).params.trajectory_length
+        @test fit!!(KineticSamplers.with_params(kernel, (; inverse_mass = refitted)), lengths, held, ℓ).params.trajectory_length ==
+            fit!!(kernel, lengths, held, ℓ).params.trajectory_length
     end
 
     @testset "VarianceTrajectory fits factor times the root of the summed scaled variances" begin
@@ -270,15 +272,14 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
         state = KineticSamplers.init(rngs, ℓ, start, Θ)
         kernel, masses = tuner(VarianceMass(), :inverse_mass, start, state, ℓ)
         kernel, lengths = tuner(VarianceTrajectory(; factor = 2), :trajectory_length, kernel, state, ℓ)
+        moments, lengths_held = recording(masses, kernel, state), recording(lengths, kernel, state)
         for _ in 1:20
-            KineticSamplers.run!(
-                rngs, ℓ, kernel, state, 50; record = (;), recording = (recording(masses), recording(lengths))
-            )
+            KineticSamplers.run!(rngs, ℓ, kernel, state, 50; record = (;), recording = (moments, lengths_held))
         end
-        variance, _ = KineticSamplers.pooled_variance(KineticSamplers.recorded(recording(lengths)).moments)
-        @test fit!!(kernel, lengths, ℓ).params.trajectory_length ≈ 2 * sqrt(sum(variance))
-        kernel = fit!!(kernel, masses, ℓ)
-        L = fit!!(kernel, lengths, ℓ).params.trajectory_length
+        variance, _ = KineticSamplers.pooled_variance(KineticSamplers.recorded(lengths_held).moments)
+        @test fit!!(kernel, lengths, lengths_held, ℓ).params.trajectory_length ≈ 2 * sqrt(sum(variance))
+        kernel = fit!!(kernel, masses, moments, ℓ)
+        L = fit!!(kernel, lengths, lengths_held, ℓ).params.trajectory_length
         @test L ≈ 2 * sqrt(sum(variance ./ kernel.params.inverse_mass))
         @test L ≈ 2 * sqrt(d) rtol = 0.01
     end
@@ -311,8 +312,9 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
             AutocorrelationTrajectory(; quantile = 0.9), :trajectory_length, mclmc, single, ℓ
         )
         means, lengths = tuner(AutocorrelationTrajectory(; quantile = :mean), :trajectory_length, mclmc, single, ℓ)
-        KineticSamplers.run!([Xoshiro(2)], ℓ, means, single, 400; record = (;), block = 20, lengths.recording)
-        @test isfinite(fit!!(means, lengths, ℓ).params.trajectory_length)
+        held = recording(lengths, means, single)
+        KineticSamplers.run!([Xoshiro(2)], ℓ, means, single, 400; record = (;), block = 20, recording = held)
+        @test isfinite(fit!!(means, lengths, held, ℓ).params.trajectory_length)
         @test first(tuner(AutocorrelationTrajectory(), :trajectory_length, mclmc, single, ℓ)).params.trajectory_length == 2.0
         @test_throws "NoHooks under trajectory_length needs a method of KineticSamplers.fit_trajectory_length" tuner(
             NoHooks(), :trajectory_length, mclmc, state, ℓ
@@ -331,10 +333,10 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
         kernel = KineticKernel(MCLMC(), IsokineticParams(0.3, 1.0, ones(d)))
         part = (; rule = :none)
         @test KineticSamplers.tune!!(kernel, part, (;)) === kernel
-        @test KineticSamplers.fit!!(kernel, part, ℓ) === kernel
-        @test restart!!(kernel, part, nothing, ℓ, (:inverse_mass,)) === kernel
-        @test adapted(kernel, part, ℓ) === kernel
-        @test !restarts(part, (:inverse_mass,)) && isnothing(recording(part))
+        @test KineticSamplers.fit!!(kernel, part, nothing, ℓ) === kernel
+        @test restart!!(kernel, part, nothing, nothing, ℓ, (:inverse_mass,)) === kernel
+        @test adapted(kernel, part, nothing, ℓ) === kernel
+        @test !restarts(part, (:inverse_mass,)) && isnothing(recording(part, kernel, nothing))
         @test_throws MethodError online(part)
     end
 
@@ -351,7 +353,7 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
         @test kernel.params.min_micro_steps == 4
         kernel = tune!!(kernel, micro, (; trajectory_size = fill(64, 2, 2)))
         @test kernel.params.min_micro_steps == 10
-        @test restart!!(kernel, micro, state, ℓ, (:inverse_mass,)) === kernel
+        @test restart!!(kernel, micro, nothing, state, ℓ, (:inverse_mass,)) === kernel
         @test tune!!(kernel, micro, (; trajectory_size = [4 4])).params.min_micro_steps == 8
         _, capped = tuner(MicroSteps(; macro_steps_target = 4, max = 3), :min_micro_steps, start, state, ℓ)
         @test tune!!(kernel, capped, (; trajectory_size = [64 64])).params.min_micro_steps == 3

@@ -282,10 +282,12 @@ state = KineticSamplers.to_backend(target, host_state)
 adapter = KineticSamplers.to_backend(target, host_adapter)
 ```
 
-Besides the params, the adapter holds the tuners' recordings. In a segment that fits it, a
-[`LowRankMassAdaptation`](@ref) holds on the host the positions and gradients of at most about
-`⌈2 max_fit_draws / K⌉` steps per chain, of its `store_eltype`. With the curvature cap, the
-step-size tuner holds `⌈positions / K⌉` block-end positions per chain.
+Besides the params, the adapter holds the tuners' recordings while the warmup runs. In a
+segment that fits it, a [`LowRankMassAdaptation`](@ref)'s recording holds on the host the
+positions and gradients of at most about `⌈2 max_fit_draws / K⌉` steps per chain, of its
+`store_eltype`. With the curvature cap, the step-size tuner's recording holds `⌈positions / K⌉`
+block-end positions per chain. The adapter drops each recording when the segments that read it
+end, so a finished warmup holds none.
 
 ## Retuning after a run
 

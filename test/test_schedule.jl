@@ -159,14 +159,14 @@ shape(segment) = (segment.steps, segment.fields, segment.every)
         _, masses = tuner(rule, :inverse_mass, low_rank, state, ℓ; steps = longest)
         # One chain records every step: the first fit, after 8 blocks, keeps the newer 4 blocks.
         @test KineticSamplers.held_draws(rule, d, 1, 24, block, longest) == (; draws = 12, needed = 12)
-        @test_logs foreach(s -> KineticSamplers.restart!!(start, masses, state, ℓ, (); s.steps, block), fits)
+        @test_logs foreach(s -> KineticSamplers.recording(masses, low_rank, state; s.steps, block), fits)
         @test_logs (
             :warn, "the fits of the inverse mass over 12 steps in blocks of 3 hold at most 6 draws, " *
                 "fewer than the 12 its rule needs, so they keep the inverse mass the segment starts with",
-        ) KineticSamplers.restart!!(start, masses, state, ℓ, (); steps = 12, block)
+        ) KineticSamplers.recording(masses, low_rank, state; steps = 12, block)
         # Without the longest recording's steps, a recording keeps the last step of each block.
         @test KineticSamplers.held_draws(rule, d, 1, 24, block, nothing) == (; draws = 4, needed = 12)
         _, variances = tuner(VarianceMass(), :inverse_mass, start, state, ℓ)
-        @test_logs KineticSamplers.restart!!(start, variances, state, ℓ, (); steps = 3, block)
+        @test_logs KineticSamplers.recording(variances, start, state; steps = 3, block)
     end
 end

@@ -2,14 +2,14 @@ using KineticSamplers: KineticKernel, MCLMC, IsokineticParams, VarianceMass, Dia
     LowRankMassAdaptation, InverseMassTuner, LowRankInverseMass, fit!!,
     recording, recorded, restart!!, tuner
 
-# Runs `blocks` blocks of `block` steps into the recording of `masses`, and returns the positions
-# and gradients of every step (`d × n × K`).
-function record_blocks!(rngs, ℓ, kernel, state, masses, blocks, block)
+# Runs `blocks` blocks of `block` steps into `held`, and returns the positions and gradients of
+# every step (`d × n × K`).
+function record_blocks!(rngs, ℓ, kernel, state, held, blocks, block)
     steps = map(1:blocks) do _
         (; draws, grads) = KineticSamplers.run!(
             rngs, ℓ, kernel, state, block;
             record = (; draws = KineticSamplers.RecordPositions(), grads = KineticSamplers.RecordGradients()),
-            recording = recording(masses)
+            recording = held
         )
         (draws, grads)
     end
@@ -41,12 +41,13 @@ end
         state = KineticSamplers.init(rngs, ℓ, start, Θ)
         kernel, masses = tuner(VarianceMass(), :inverse_mass, start, state, ℓ)
         @test kernel.params.inverse_mass == start.params.inverse_mass
-        @test recording(masses).recorders.moments.center == vec(sum(Θ; dims = 2)) ./ K
-        draws, _ = record_blocks!(rngs, ℓ, kernel, state, masses, 5, block)
+        held = recording(masses, kernel, state)
+        @test held.recorders.moments.center == vec(sum(Θ; dims = 2)) ./ K
+        draws, _ = record_blocks!(rngs, ℓ, kernel, state, held, 5, block)
         x = reshape(draws, d, :)
         n = size(x, 2)
         expected = n / (n + 5) .* vec(var(x; dims = 2)) .+ 1.0e-3 * 5 / (n + 5)
-        @test fit!!(kernel, masses, ℓ).params.inverse_mass ≈ expected rtol = 1.0e-12
+        @test fit!!(kernel, masses, held, ℓ).params.inverse_mass ≈ expected rtol = 1.0e-12
     end
 
     @testset "DiagonalMassAdaptation matches walnutpie's discounted moments" begin
@@ -55,7 +56,8 @@ end
             state = KineticSamplers.init(rngs, ℓ, start, Θ[:, 1:chains])
             rule = DiagonalMassAdaptation(; init_count = 3)
             kernel, masses = tuner(rule, :inverse_mass, start, state, ℓ)
-            draws, grads = record_blocks!(rngs, ℓ, kernel, state, masses, 3, block)
+            held = recording(masses, kernel, state)
+            draws, grads = record_blocks!(rngs, ℓ, kernel, state, held, 3, block)
             m0 = start.params.inverse_mass
             # walnutpie's moments: as if 3 draws of mean 0 and variance `v` came first.
             start_moments(v) = (; weight = 3.0, mean = zero(v), sum_sq_dev = 3.0 .* v)
@@ -77,7 +79,7 @@ end
             mixture(ms) = mean(m.sum_sq_dev ./ m.weight for m in ms) .+
                 mean(m.mean .^ 2 for m in ms) .- mean(m.mean for m in ms) .^ 2
             expected = sqrt.(mixture(first.(moments)) ./ mixture(last.(moments)))
-            @test fit!!(kernel, masses, ℓ).params.inverse_mass ≈ expected rtol = 1.0e-10
+            @test fit!!(kernel, masses, held, ℓ).params.inverse_mass ≈ expected rtol = 1.0e-10
         end
     end
 
@@ -90,19 +92,20 @@ end
             rule = LowRankMassAdaptation(; record_every, settings...)
             kernel, masses = tuner(rule, :inverse_mass, low_rank(3), state, correlated; steps = 200)
             @test kernel.params.inverse_mass isa LowRankInverseMass
-            draws, grads = record_blocks!(rngs, correlated, kernel, state, masses, 20, block)
+            held = recording(masses, kernel, state; steps = 200)
+            draws, grads = record_blocks!(rngs, correlated, kernel, state, held, 20, block)
             if isnothing(record_every)
                 # 200 steps, half discarded, at most 2 * 24 / 3 = 16 held: a record per 7 steps,
                 # so every 5th step of a block, and a block per 14 steps.
-                @test masses.recording.spacing == 14
+                @test held.spacing == 14
                 ends = filter(s -> s ÷ 14 > (s - block) ÷ 14, block:block:200)
                 ends = ends[(floor(Int, 0.5 * length(ends)) + 1):end]
                 ends = sort!([ends .- 5; ends])
             else
                 ends = filter(s -> s > 100, 2:2:200)
             end
-            @test recorded(masses.recording).draws == draws[:, ends, :]
-            fitted = fit!!(kernel, masses, correlated).params.inverse_mass
+            @test recorded(held).draws == draws[:, ends, :]
+            fitted = fit!!(kernel, masses, held, correlated).params.inverse_mass
             @test any(!=(1), fitted.vals)
         end
     end
@@ -112,9 +115,10 @@ end
         state = KineticSamplers.init(rngs, ℓ, start, Θ)
         rule = LowRankMassAdaptation(; store_eltype = Float32, record_every = 1)
         kernel, masses = tuner(rule, :inverse_mass, low_rank(d), state, ℓ; steps = 100)
-        draws, _ = record_blocks!(rngs, ℓ, kernel, state, masses, 10, block)
-        @test recorded(masses.recording).draws == Float32.(draws[:, 51:100, :])
-        fitted = fit!!(kernel, masses, ℓ).params.inverse_mass
+        held = recording(masses, kernel, state; steps = 100)
+        draws, _ = record_blocks!(rngs, ℓ, kernel, state, held, 10, block)
+        @test recorded(held).draws == Float32.(draws[:, 51:100, :])
+        fitted = fit!!(kernel, masses, held, ℓ).params.inverse_mass
         @test eltype(fitted.stds) == Float64
     end
 
@@ -143,18 +147,18 @@ end
         )
     end
 
-    @testset "restart!! rebuilds the recording and restarts the fit from the kernel" begin
+    @testset "each recording starts empty at the chains, and restart!! restarts the fit from the kernel" begin
         rngs = Xoshiro.(1:K)
         state = KineticSamplers.init(rngs, ℓ, start, Θ)
         kernel, masses = tuner(VarianceMass(), :inverse_mass, start, state, ℓ)
-        record_blocks!(rngs, ℓ, kernel, state, masses, 2, block)
-        old = recording(masses)
-        @test restart!!(kernel, masses, state, ℓ, (); steps = 50) === kernel
-        @test recording(masses) !== old && recording(masses).steps == 0
-        @test recording(masses).recorders.moments.center == vec(sum(state.θ; dims = 2)) ./ K
+        old = recording(masses, kernel, state)
+        record_blocks!(rngs, ℓ, kernel, state, old, 2, block)
+        fresh = recording(masses, kernel, state; steps = 50)
+        @test fresh !== old && fresh.steps == 0
+        @test fresh.recorders.moments.center == vec(sum(state.θ; dims = 2)) ./ K
         moved = KineticSamplers.with_params(kernel, (; inverse_mass = fill(3.0, d)))
-        restart!!(moved, masses, state, ℓ, (:inverse_mass,))
-        @test masses.fit == fill(3.0, d) && recording(masses).steps == 0
+        @test restart!!(moved, masses, old, state, ℓ, (:inverse_mass,)) === moved
+        @test masses.fit == fill(3.0, d)
     end
 
     @testset "a diagonal rule needs a diagonal inverse mass" begin

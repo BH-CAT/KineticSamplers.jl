@@ -361,18 +361,16 @@ end
     KineticSamplers.TrajectoryTuner
 
 The tuner that [`KineticSamplers.tuner`](@ref) makes for a trajectory rule under
-`trajectory_length`. Its [`KineticSamplers.recording`](@ref) holds the rule's recorders (see
-[`KineticSamplers.recorders`](@ref)), made for the kernel's params and the chains' positions;
-[`KineticSamplers.fit!!`](@ref) sets the trajectory length by
-[`KineticSamplers.fit_trajectory_length`](@ref) from what it holds, and
-[`KineticSamplers.restart!!`](@ref) with `changed = ()` makes it afresh. The recording grows
-from fit to fit until then. `reported` holds, for each fit, the fields the rule reported
-besides the trajectory length, and the rule's `estimate` of it.
+`trajectory_length`. Its [`KineticSamplers.recording`](@ref) records with the rule's recorders
+(see [`KineticSamplers.recorders`](@ref)), made for the kernel's params and the chains'
+positions, and [`KineticSamplers.fit!!`](@ref) sets the trajectory length by
+[`KineticSamplers.fit_trajectory_length`](@ref) from what a recording holds. `reported` holds,
+for each fit, the fields the rule reported besides the trajectory length, and the rule's
+`estimate` of it.
 """
-mutable struct TrajectoryTuner{R, F}
-    const rule::R
-    recording::Recording
-    const reported::Vector{NamedTuple}
+struct TrajectoryTuner{R, F}
+    rule::R
+    reported::Vector{NamedTuple}
 end
 
 function trajectory_recording(rule, kernel, state)
@@ -395,9 +393,8 @@ function trajectory_tuner(rule, kernel::KineticKernel, state)
     L = host_leaf(params.trajectory_length)
     L isa AbstractFloat ||
         throw(ArgumentError("$(nameof(typeof(rule))) tunes a floating-point trajectory_length, got $L"))
-    made = TrajectoryTuner{typeof(rule), typeof(L)}(
-        rule, trajectory_recording(rule, kernel, state), NamedTuple[]
-    )
+    trajectory_recording(rule, kernel, state)
+    made = TrajectoryTuner{typeof(rule), typeof(L)}(rule, NamedTuple[])
     return with_params(kernel, (; trajectory_length = L)), made
 end
 
@@ -428,7 +425,8 @@ function check_trajectory_tuner(rule::VarianceTrajectory, kernel, K)
     return nothing
 end
 
-recording(tuner::TrajectoryTuner) = tuner.recording
+recording(tuner::TrajectoryTuner, kernel, state; steps = nothing, block = nothing) =
+    trajectory_recording(tuner.rule, kernel, state)
 
 online(::TrajectoryTuner) = false
 
@@ -437,22 +435,17 @@ online(::TrajectoryTuner) = false
 trajectory_step(rule) = 1
 trajectory_step(rule::AutocorrelationTrajectory) = rule.step
 
-function fit!!(kernel, tuner::TrajectoryTuner{R, F}, target) where {R, F}
+function fit!!(kernel, tuner::TrajectoryTuner{R, F}, recording, target) where {R, F}
     (; rule) = tuner
     params = to_host(kernel.params)
-    fit = window_fit(rule, kernel.alg, recorded(tuner.recording), params)
+    fit = window_fit(rule, kernel.alg, recorded(recording), params)
     estimate = fit.trajectory_length
     s = trajectory_step(rule)
     times = Base.structdiff(fit, NamedTuple{(:trajectory_length,)})
     push!(tuner.reported, merge(times, (; estimate)))
-    warn_window_limited(rule, kernel.alg, times, tuner.recording.steps)
+    warn_window_limited(rule, kernel.alg, times, recording.steps)
     L = convert(F, params.trajectory_length^(1 - s) * estimate^s)
     return with_params(kernel, (; trajectory_length = L))
-end
-
-function restart!!(kernel, tuner::TrajectoryTuner, state, target, changed; steps = nothing, block = nothing)
-    isempty(changed) && (tuner.recording = trajectory_recording(tuner.rule, kernel, state))
-    return kernel
 end
 
 # The tuner of a rule on the mass or trajectory hooks, chosen by the field it tunes.
@@ -471,9 +464,5 @@ report(kernel, tuner::TrajectoryTuner, stats) = (; value = kernel.params.traject
 
 fits(tuner::TrajectoryTuner) = tuner.reported
 
-to_host(tuner::TrajectoryTuner) =
-    deepcopy(typeof(tuner)(tuner.rule, on_backend(to_host, tuner.recording), tuner.reported))
-function to_backend(target::Target, tuner::TrajectoryTuner)
-    host = to_host(tuner)
-    return typeof(tuner)(host.rule, on_backend(x -> to_backend(target.backend, x), host.recording), host.reported)
-end
+to_host(tuner::TrajectoryTuner) = deepcopy(tuner)
+to_backend(target::Target, tuner::TrajectoryTuner) = to_host(tuner)

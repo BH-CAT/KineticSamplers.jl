@@ -58,16 +58,15 @@ recorders(rule, alg) = (;)
     KineticSamplers.InverseMassTuner
 
 The tuner that [`KineticSamplers.tuner`](@ref) makes for a mass rule under `inverse_mass`. Its
-[`KineticSamplers.recording`](@ref) holds the rule's recorders, and
-[`KineticSamplers.fit!!`](@ref) fits what it holds by
-[`KineticSamplers.fit_inverse_mass!!`](@ref). The recording grows from fit to fit;
-[`KineticSamplers.restart!!`](@ref) with `changed = ()` starts it afresh. The first fit starts
-from the kernel's inverse mass, which [`KineticSamplers.init_inverse_mass`](@ref) puts in the
-form of the rule's fits.
+[`KineticSamplers.recording`](@ref) records with the rule's recorders, and
+[`KineticSamplers.fit!!`](@ref) fits what a recording holds by
+[`KineticSamplers.fit_inverse_mass!!`](@ref). The first fit starts from the kernel's inverse
+mass, which [`KineticSamplers.init_inverse_mass`](@ref) puts in the form of the rule's fits;
+[`KineticSamplers.restart!!`](@ref) after the inverse mass changed starts the fits again from
+it.
 """
 mutable struct InverseMassTuner{R}
     const rule::R
-    recording::Recording
     # The most steps per chain any of its recordings holds (`nothing`: not known).
     const longest::Union{Int, Nothing}
     # Not of one type: a rule may start from a host array and fit on the device.
@@ -443,10 +442,8 @@ function mass_tuner(rule, kernel::KineticKernel, state, target, steps)
                 "KineticSamplers.fit_inverse_mass!!"
         )
     )
-    made = InverseMassTuner(
-        rule, mass_recording(rule, kernel, state, steps, steps), steps,
-        init_inverse_mass(rule, kernel.params.inverse_mass)
-    )
+    mass_recording(rule, kernel, state, steps, steps)
+    made = InverseMassTuner(rule, steps, init_inverse_mass(rule, kernel.params.inverse_mass))
     compile_products(as_target(target), rule, getparams(state))
     return with_fitted_mass(kernel, made, target), made
 end
@@ -459,24 +456,22 @@ function compile_products(target, rule::LowRankMassAdaptation, Θ)
     return compile_hessian_products(target, zeros(eltype(Θ), d), zeros(eltype(Θ), d, stiff.block))
 end
 
-recording(tuner::InverseMassTuner) = tuner.recording
+function recording(tuner::InverseMassTuner, kernel, state; steps = nothing, block = nothing)
+    made = mass_recording(tuner.rule, kernel, state, steps, tuner.longest)
+    isnothing(steps) || isnothing(block) || warn_unfit(tuner, getparams(state), steps, block)
+    return made
+end
 
 online(::InverseMassTuner) = false
 
-function fit!!(kernel, tuner::InverseMassTuner, target)
-    (; rule, recording, fit) = tuner
+function fit!!(kernel, tuner::InverseMassTuner, recording, target)
+    (; rule, fit) = tuner
     tuner.fit = fit_inverse_mass!!(rule, target, fit_recorded(rule, recording), fit)
     return with_fitted_mass(kernel, tuner, target)
 end
 
-function restart!!(kernel, tuner::InverseMassTuner, state, target, changed; steps = nothing, block = nothing)
-    if :inverse_mass in changed
-        tuner.fit = init_inverse_mass(tuner.rule, kernel.params.inverse_mass)
-    end
-    if isempty(changed)
-        tuner.recording = mass_recording(tuner.rule, kernel, state, steps, tuner.longest)
-        isnothing(block) || warn_unfit(tuner, getparams(state), steps, block)
-    end
+function restart!!(kernel, tuner::InverseMassTuner, recording, state, target, changed)
+    :inverse_mass in changed && (tuner.fit = init_inverse_mass(tuner.rule, kernel.params.inverse_mass))
     return kernel
 end
 
@@ -551,13 +546,13 @@ end
 
 to_host(tuner::InverseMassTuner) = deepcopy(
     InverseMassTuner(
-        tuner.rule, on_backend(to_host, tuner.recording), tuner.longest,
+        tuner.rule, tuner.longest,
         fitted_mass(tuner.fit) === tuner.fit ? on_host(tuner.fit) : tuner.fit
     )
 )
 function to_backend(target::Target, tuner::InverseMassTuner)
     host = to_host(tuner)
     return InverseMassTuner(
-        host.rule, on_backend(x -> to_backend(target.backend, x), host.recording), host.longest, host.fit
+        host.rule, host.longest, host.fit
     )
 end

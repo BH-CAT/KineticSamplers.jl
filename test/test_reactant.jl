@@ -1028,15 +1028,16 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         kernel, lengths = KineticSamplers.tuner(
             KineticSamplers.AutocorrelationTrajectory(), :trajectory_length, kernel, state, target
         )
+        moments = KineticSamplers.recording(masses, kernel, state)
+        windows = KineticSamplers.recording(lengths, kernel, state)
         for _ in 1:4
             KineticSamplers.run!(
-                rngs, target, kernel, state, 100; record = (;), block = 50,
-                recording = (masses.recording, lengths.recording)
+                rngs, target, kernel, state, 100; record = (;), block = 50, recording = (moments, windows)
             )
         end
         @test count(==(:block), first.(keys(target.programs))) == 1
-        @test all(==(400), Array(KineticSamplers.recorded(masses.recording).moments.steps))
-        fitted = KineticSamplers.fit!!(kernel, lengths, target)
+        @test all(==(400), Array(KineticSamplers.recorded(moments).moments.steps))
+        fitted = KineticSamplers.fit!!(kernel, lengths, windows, target)
         @test fitted.params.trajectory_length > 0 && length(lengths.reported) == 1
         @test fitted.params.inverse_mass === kernel.params.inverse_mass
     end
@@ -1059,17 +1060,18 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         rngs = Xoshiro.(1:K)
         state = KineticSamplers.init(rngs, target, start, randn(Xoshiro(4), d, K))
         kernel, masses = KineticSamplers.tuner(rule, :inverse_mass, start, state, target; steps = 200)
-        rule isa KineticSamplers.VarianceMass && @test KineticSamplers.recording(masses).recorders.moments.center ≈
+        held = KineticSamplers.recording(masses, kernel, state; steps = 200)
+        rule isa KineticSamplers.VarianceMass && @test held.recorders.moments.center ≈
             vec(sum(Array(state.θ); dims = 2)) ./ K
         positions = map(1:20) do _
             run = KineticSamplers.run!(
                 rngs, target, kernel, state, block; record = (; positions = KineticSamplers.RecordPositions()),
-                recording = KineticSamplers.recording(masses)
+                recording = held
             )
             Array(run.positions)
         end
         @test count(==(:block), first.(keys(target.programs))) == 1
-        fitted = KineticSamplers.fit!!(kernel, masses, target).params.inverse_mass
+        fitted = KineticSamplers.fit!!(kernel, masses, held, target).params.inverse_mass
         @test typeof(fitted) == typeof(kernel.params.inverse_mass)
         draws = reshape(cat(positions...; dims = 2), d, :)
         if rule isa KineticSamplers.VarianceMass
@@ -1082,7 +1084,7 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
             ends = filter(s -> s ÷ 14 > (s - block) ÷ 14, block:block:200)
             ends = ends[(length(ends) ÷ 2 + 1):end]
             ends = sort!([ends .- 5; ends])
-            kept = KineticSamplers.recorded(KineticSamplers.recording(masses)).draws
+            kept = KineticSamplers.recorded(held).draws
             @test kept == Float32.(cat(positions...; dims = 2)[:, ends, :])
             @test Array(fitted.stds) != fill(sqrt(1.5), d)
         end
@@ -1101,18 +1103,18 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
             KineticSamplers.StepSize(; limit = KineticSamplers.CurvatureCap(; positions = 6)),
             :step_size, start, state, target
         )
+        ring = KineticSamplers.recording(steps, kernel, state)
         ends = map(1:3) do _
             run = KineticSamplers.run!(
                 rngs, target, kernel, state, block;
-                record = (; positions = KineticSamplers.RecordPositions()),
-                recording = KineticSamplers.recording(steps)
+                record = (; positions = KineticSamplers.RecordPositions()), recording = ring
             )
             Array(run.positions)[:, end, :]
         end
         @test count(==(:block), first.(keys(target.programs))) == 1
-        X, chains = KineticSamplers.ring_positions(KineticSamplers.recording(steps))
+        X, chains = KineticSamplers.ring_positions(ring)
         @test chains == K && X == reshape(stack((ends[3], ends[2]); dims = 2), d, :)
-        kernel = KineticSamplers.restart!!(kernel, steps, state, target, (:inverse_mass,))
+        kernel = KineticSamplers.restart!!(kernel, steps, ring, state, target, (:inverse_mass,))
         @test only(steps.caps).step_size_cap ≈ 1.2 * sqrt(d) * minimum(scales) rtol = 1.0e-6
     end
 

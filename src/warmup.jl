@@ -105,15 +105,16 @@ function longest_fit(schedule, name)
     return steps == 0 ? nothing : steps
 end
 
-# A segment of the schedule as it runs, and the tuners of its own rules, made afresh at its start.
-# Its type holds the fields its tuners update online (`T`), those they fit (`F`), and those whose
-# tuners can stop tuning at its end (`E`: `T` and its own rules), so that their tuners are found
-# without dispatch.
+# A segment of the schedule as it runs, the tuners of its own rules, made afresh at its start,
+# and their recordings while it runs. Its type holds the fields its tuners update online (`T`),
+# those they fit (`F`), and those whose tuners can stop tuning at its end (`E`: `T` and its own
+# rules), so that their tuners are found without dispatch.
 mutable struct SegmentRun{T, F, E, S <: Segment, O <: NamedTuple}
     const segment::S
     overrides::O
-    SegmentRun{T, F}(segment, overrides) where {T, F} =
-        new{T, F, Tuple(unique((T..., keys(overrides)...))), typeof(segment), typeof(overrides)}(segment, overrides)
+    const held::Dict{Symbol, Recording}
+    SegmentRun{T, F}(segment, overrides, held = Dict{Symbol, Recording}()) where {T, F} =
+        new{T, F, Tuple(unique((T..., keys(overrides)...))), typeof(segment), typeof(overrides)}(segment, overrides, held)
 end
 
 tune_fields(::SegmentRun{T}) where {T} = T
@@ -157,8 +158,11 @@ mutable struct AdaptationState{A, G, H, R, T, S <: Tuple, K, B, U, C, P, W, N}
     const unmoved_buffer::U
     const record::C
     const recordings::Vector{Recording}
-    # The fields with a recording slot in every block, an unstarted copy of a recording of each,
-    # and the scratch recordings made from those copies for blocks that do not adapt the field.
+    # The recordings of the adaptation's tuners: an online tuner's over the warmup, a fitting
+    # tuner's over a segment that fits its field.
+    const held::Dict{Symbol, Recording}
+    # The fields with a recording slot in every block, an unstarted recording of each, and the
+    # scratch recordings made from those for blocks that do not adapt the field.
     const slots::Vector{Symbol}
     const templates::Dict{Symbol, Recording}
     const scratch::Dict{Symbol, Recording}
@@ -206,7 +210,13 @@ function init_adaptation(
     end
     rules = without(rules, unused)
     made, tuners, runs = all_tuners(rules, schedule, KineticKernel(alg, kernel.params), state, target)
-    slots, templates = recording_slots(tuners, runs)
+    slots, templates = recording_slots(tuners, runs, made, state)
+    held = Dict{Symbol, Recording}()
+    for name in keys(tuners)
+        online(tuners[name]) || continue
+        r = recording(tuners[name], made, state)
+        isnothing(r) || (held[name] = r)
+    end
     active = [merge(tuners, run.overrides) for run in runs]
     warn_stale(schedule, active)
     made = KineticKernel(alg, arrays_on(backend, made.params))
@@ -218,7 +228,7 @@ function init_adaptation(
     adapter = AdaptationState(
         adaptation, alg, kernel.alg, rules, tuners, runs, made, block, size(getparams(state), 1), 1, 0, 0, 0,
         zeros(Int, size(getparams(state), 2)), 0, 0, false,
-        trace, init_buffer(UnmovedChains(), state, info, block), record, Recording[],
+        trace, init_buffer(UnmovedChains(), state, info, block), record, Recording[], held,
         slots, templates, Dict{Symbol, Recording}(), typeof(to_host(trace))[], typeof(row)[], params_signature(made.params), check
     )
     compile_warmup(rngs, target, adapter, state)
@@ -346,20 +356,26 @@ Whether the warmup of `adapter` has run every segment, so that the caller stops 
 """
 warmup_done(adapter::AdaptationState) = adapter.segment > length(adapter.segments)
 
-# At a segment's start: its override tuners afresh from the current kernel, its fit tuners'
-# recordings rebuilt for its length, and the user's recording for it.
+# At a segment's start: its override tuners afresh from the current kernel, the recordings of
+# those and of the tuners it fits, and the user's recording for it.
 function start_segment!(adapter::AdaptationState, run::SegmentRun, i, state, target)
     (; segment) = run
+    (; steps) = segment
     kernel = adapter.kernel
     overrides = (;)
     for name in keys(segment.rules)
         kernel, made = override_tuner(segment, name, kernel, state, target)
         kernel = checked(adapter, kernel, i, name, "the tuner")
         overrides = merge(overrides, NamedTuple{(name,)}((made,)))
+        r = recording(made, kernel, state; steps, adapter.block)
+        isnothing(r) || (run.held[name] = r)
     end
     run.overrides = overrides
-    adapter.kernel = fold_tuners(kernel, active_tuners(adapter, run), Val(fit_fields(run))) do kernel, name, t
-        checked(adapter, restart!!(kernel, t, state, target, (); segment.steps, adapter.block), i, name, "restart!!")
+    adapter.kernel = kernel
+    for name in fit_fields(run)
+        haskey(overrides, name) && continue
+        r = recording(adapter.tuners[name], kernel, state; steps, adapter.block)
+        isnothing(r) || (adapter.held[name] = r)
     end
     push!(adapter.recordings, Recording(adapter.record))
     empty!(adapter.stats)
@@ -368,25 +384,29 @@ function start_segment!(adapter::AdaptationState, run::SegmentRun, i, state, tar
 end
 
 # The fields that a segment adapts with a tuner that has a recording, in order, and an unstarted
-# copy of a recording of each. Every block passes one recording per field, so that every block
-# runs one program.
-function recording_slots(tuners, runs)
+# recording of each. Every block passes one recording per field, so that every block runs one
+# program.
+function recording_slots(tuners, runs, kernel, state)
     slots = Symbol[]
     templates = Dict{Symbol, Recording}()
     for run in runs, name in run.segment.fields
-        r = recording(get(() -> tuners[name], run.overrides, name))
-        isnothing(r) || haskey(templates, name) || (push!(slots, name); templates[name] = deepcopy(r))
+        r = recording(get(() -> tuners[name], run.overrides, name), kernel, state; run.segment.steps)
+        isnothing(r) || haskey(templates, name) || (push!(slots, name); templates[name] = r)
     end
     return slots, templates
 end
 
+# The recording of the tuner of `name` in `run`, or `nothing`.
+held_recording(adapter::AdaptationState, run::SegmentRun, name) =
+    haskey(run.overrides, name) ? get(run.held, name, nothing) : held_recording(adapter, name)
+held_recording(adapter::AdaptationState, name) = get(adapter.held, name, nothing)
+
 # One recording per slot, the active tuner's for a field the segment adapts and otherwise a
 # scratch recording of the same shape, and the recordings among them that keep their blocks.
 function block_recordings(adapter::AdaptationState, run::SegmentRun)
-    tuners = active_tuners(adapter, run)
     kept = Recording[]
     slots = map(adapter.slots) do name
-        r = name in run.segment.fields ? recording(tuners[name]) : nothing
+        r = name in run.segment.fields ? held_recording(adapter, run, name) : nothing
         if isnothing(r) || any(k -> k === r, kept)
             return get!(() -> deepcopy(adapter.templates[name]), adapter.scratch, name)
         end
@@ -464,14 +484,15 @@ function fit_tuners!(adapter::AdaptationState, run::SegmentRun, i, tuners, rngs,
     fit = fit_fields(run)
     old = adapter.kernel
     kernel = fold_tuners(old, tuners, Val(fit)) do kernel, name, t
-        checked(adapter, fit!!(kernel, t, target), i, name, "fit!!")
+        checked(adapter, fit!!(kernel, t, held_recording(adapter, run, name), target), i, name, "fit!!")
     end
     adapter.kernel = kernel
     (ending || run.segment.restart) && !isempty(fit) || return adapter
     restarted = ending ? adapter.tuners : tuners
     adapter.kernel = fold_tuners(kernel, restarted, Val(keys(restarted))) do kernel, name, t
         restarts(t, fit) || return kernel
-        checked(adapter, restart!!(kernel, t, state, target, fit), i, name, "restart!!")
+        r = ending ? held_recording(adapter, name) : held_recording(adapter, run, name)
+        checked(adapter, restart!!(kernel, t, r, state, target, fit), i, name, "restart!!")
     end
     ending || refresh!(adapter, rngs, state, target, old)
     return adapter
@@ -496,16 +517,19 @@ function end_segment!(adapter::AdaptationState, run::SegmentRun, i, rngs, state,
     continuing = last_segment ? () : tune_fields(adapter.segments[i + 1])
     adapter.kernel = fold_tuners(adapter.kernel, tuners, Val(stopping_fields(run))) do kernel, name, t
         haskey(run.overrides, name) || !(name in continuing && next_tuners[name] === t) || return kernel
-        checked(adapter, adapted(kernel, t, target), i, name, "adapted")
+        checked(adapter, adapted(kernel, t, held_recording(adapter, run, name), target), i, name, "adapted")
     end
     old = adapter.kernel
     fit_tuners!(adapter, run, i, tuners, rngs, state, target; ending = true)
     handed = NamedTuple{keys(run.overrides)}(adapter.tuners)
     adapter.kernel = fold_tuners(adapter.kernel, handed, Val(keys(handed))) do kernel, name, t
-        checked(adapter, restart!!(kernel, t, state, target, (name,)), i, name, "restart!!")
+        checked(adapter, restart!!(kernel, t, held_recording(adapter, name), state, target, (name,)), i, name, "restart!!")
     end
     isempty(fit_fields(run)) || refresh!(adapter, rngs, state, target, old)
     last_segment && adapter.check && warmup_check(adapter.alg, adapter.stats, adapter)
+    empty!(run.held)
+    foreach(name -> haskey(run.overrides, name) || delete!(adapter.held, name), fit_fields(run))
+    last_segment && foreach(empty!, (adapter.held, adapter.templates, adapter.scratch))
     adapter.segment += 1
     adapter.steps = 0
     return adapter
@@ -637,7 +661,8 @@ function on_backend(move, move_tuner, adapter::AdaptationState)
         x = getfield(adapter, name)
         name === :kernel ? KineticKernel(x.alg, rebuild_from(x.params, map(l -> l isa AbstractArray ? move(l) : l, leaves(x.params)))) :
             name === :tuners ? map(move_tuner, x) :
-            name === :segments ? map(r -> SegmentRun{tune_fields(r), fit_fields(r)}(r.segment, map(move_tuner, r.overrides)), x) :
+            name === :segments ? map(r -> SegmentRun{tune_fields(r), fit_fields(r)}(r.segment, map(move_tuner, r.overrides), moved_recordings(move, r.held)), x) :
+            name === :held ? moved_recordings(move, x) :
             name in (:trace, :unmoved_buffer) ? move(x) :
             name === :record ? map_settings(move, x) :
             name === :recordings ? Recording[on_backend(move, r) for r in x] :
@@ -646,6 +671,8 @@ function on_backend(move, move_tuner, adapter::AdaptationState)
     return AdaptationState(moved...)
 end
 
+
+moved_recordings(move, held) = Dict{Symbol, Recording}(name => on_backend(move, r) for (name, r) in held)
 
 # Compiles, without running them, the block programs of every segment of `adapter` and the
 # restart of chains.
@@ -663,11 +690,14 @@ function compile_warmup(rngs, target, adapter::AdaptationState, state)
     (; alg, block, kernel) = adapter
     for run in adapter.segments
         tuners = active_tuners(adapter, run)
-        for name in fit_fields(run)
-            haskey(run.overrides, name) ||
-                restart!!(kernel, tuners[name], state, target, (); steps = run.segment.steps)
-        end
-        slots, _ = block_recordings(adapter, run)
+        slots = Tuple(
+            map(adapter.slots) do name
+                r = name in run.segment.fields ? held_recording(adapter, run, name) : nothing
+                isnothing(r) && name in run.segment.fields &&
+                    (r = recording(tuners[name], kernel, state; run.segment.steps))
+                isnothing(r) ? get!(() -> deepcopy(adapter.templates[name]), adapter.scratch, name) : r
+            end
+        )
         user = Recording(adapter.record)
         foreach(r -> start_recording!(r, backend, alg, state, block), (slots..., user))
         record, buffers = warmup_block_arguments(adapter, slots, user)

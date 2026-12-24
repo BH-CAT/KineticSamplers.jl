@@ -209,12 +209,36 @@ end
         @test !isempty(after) && all(L[after] .!= 10 .* h[after])
     end
 
-    @testset "a recording keeps only the blocks of the segments that adapt its field" begin
+    @testset "a fitting tuner's recording holds the blocks of its segment, which drops it at its end" begin
         schedule = [Segment(100, :step_size), Segment(200, :step_size, :inverse_mass), Segment(100, :step_size)]
-        _, adapter, _ = warmed_up(WALNUTS(), WalnutsParams(1.0, ones(d)), ℓ, Adaptation(schedule; block = 10, inverse_mass = VarianceMass()), Θ(2))
-        @test adapter.slots == [:inverse_mass]
-        @test KineticSamplers.recording(adapter.tuners.inverse_mass).steps == 200
+        rngs = Xoshiro.(1:2)
+        kernel = KineticKernel(WALNUTS(), WalnutsParams(1.0, ones(d)))
+        state = KineticSamplers.init(rngs, ℓ, kernel, Θ(2))
+        adapter = init_adaptation(rngs, ℓ, kernel, Adaptation(schedule; block = 10, inverse_mass = VarianceMass()), state)
+        @test adapter.slots == [:inverse_mass] && isempty(adapter.held)
+        while !(adapter.segment == 2 && adapter.steps == 190)
+            step_warmup!(rngs, adapter, state, ℓ)
+        end
+        @test adapter.held[:inverse_mass].steps == 190
         @test adapter.scratch[:inverse_mass].steps == 0
+        step_warmup!(rngs, adapter, state, ℓ)
+        @test isempty(adapter.held)
+        warmup!(rngs, adapter, state, ℓ)
+        @test isempty(adapter.held) && isempty(adapter.scratch) && isempty(adapter.templates)
+    end
+
+    @testset "the default warmup holds no recordings at its end" begin
+        mclmc = (MCLMC(), IsokineticParams(sqrt(d) / 4, sqrt(d), low_rank(d)))
+        rngs = Xoshiro.(1:4)
+        kernel = KineticKernel(mclmc...)
+        state = KineticSamplers.init(rngs, ℓ, kernel, Θ(4))
+        adapter = init_adaptation(rngs, ℓ, kernel, Adaptation(600), state)
+        @test collect(keys(adapter.held)) == [:step_size]
+        ring = adapter.held[:step_size]
+        warmup!(rngs, adapter, state, ℓ)
+        @test ring.steps == 600
+        @test isempty(adapter.held) && isempty(adapter.scratch) && isempty(adapter.templates)
+        @test all(run -> isempty(run.held), adapter.segments)
     end
 
     @testset "a segment's last fit restarts its dependent tuners, whatever restart says" begin
@@ -233,10 +257,21 @@ end
             Segment(100, :step_size, :inverse_mass), Segment(100, :step_size; step_size = StepSize(; target = 1.0e-3)),
             Segment(100, :step_size; step_size = StepSize(; limit = cap)),
         ]
-        _, adapter, _ = warmed_up(mclmc..., ℓ, Adaptation(schedule; block = 10), Θ(4))
+        rngs = Xoshiro.(1:4)
+        kernel = KineticKernel(mclmc...)
+        state = KineticSamplers.init(rngs, ℓ, kernel, Θ(4))
+        adapter = init_adaptation(rngs, ℓ, kernel, Adaptation(schedule; block = 10), state)
+        while !(adapter.segment == 3 && adapter.steps > 0)
+            step_warmup!(rngs, adapter, state, ℓ)
+        end
+        own, base_ring = adapter.segments[3].held[:step_size], adapter.held[:step_size]
+        @test own !== base_ring && own.steps == 10
+        @test isempty(adapter.segments[2].held)
+        warmup!(rngs, adapter, state, ℓ)
+        @test isempty(adapter.segments[3].held)
         base, uncapped, capped = adapter.tuners.step_size, (run.overrides.step_size for run in adapter.segments[2:3])...
         @test base.limit == KineticSamplers.CurvatureCap() && isnothing(uncapped.limit)
-        @test capped.limit == cap && capped.ring !== base.ring && !isempty(capped.caps)
+        @test capped.limit == cap && !isempty(capped.caps)
         @test warmup_history(adapter).fits.step_size == [base.caps; capped.caps]
         _, adapter, _ = warmed_up(mclmc..., ℓ, Adaptation(schedule[1:2]; block = 10, step_size = StepSize(; target = 1.0e-3)), Θ(4))
         @test isnothing(adapter.tuners.step_size.limit)
@@ -462,7 +497,7 @@ end
             kernel.params.step_size
         end
         @test replayed[begin:(end - 1)] == values[begin:(end - 1)]
-        @test KineticSamplers.adapted(kernel, tuner, target).params.step_size == values[end] ==
+        @test KineticSamplers.adapted(kernel, tuner, nothing, target).params.step_size == values[end] ==
             warmed_kernel.params.step_size
     end
 
@@ -490,8 +525,9 @@ end
         fit = KineticSamplers.fit_trajectory_length(rule, alg, window, params)
         @test fit.trajectory_length == estimate
         tuned, tuner = KineticSamplers.tuner(rule, :trajectory_length, window_kernel, tuner_state, target)
-        KineticSamplers.run!(tuner_rngs, target, tuned, tuner_state, 200; record = (;), tuner.recording, block = n)
-        fitted = KineticSamplers.fit!!(tuned, tuner, target)
+        held = KineticSamplers.recording(tuner, tuned, tuner_state; steps = 200)
+        KineticSamplers.run!(tuner_rngs, target, tuned, tuner_state, 200; record = (;), recording = held, block = n)
+        fitted = KineticSamplers.fit!!(tuned, tuner, held, target)
         @test fitted.params.trajectory_length == estimate
         @test fitted.params.step_size == window_kernel.params.step_size
         @test only(tuner.reported) == merge(Base.structdiff(fit, NamedTuple{(:trajectory_length,)}), (; estimate))
