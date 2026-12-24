@@ -1,9 +1,7 @@
 """
     StepSizeAdapter(step_size, rule; target_accept=0.8)
 
-Adaptation of the logarithm of the step size by the Optimisers.jl `rule`: each
-`update` with an acceptance statistic `α` applies `rule` with gradient
-`target_accept - α`. The rule can be any Optimisers.jl rule, a `Decayed` one, or
+Adaptation of the log step size by `rule`: any Optimisers.jl rule, a `Decayed` one, or
 [`DualAveraging`](@ref).
 """
 struct StepSizeAdapter{V, R, S, T}
@@ -41,19 +39,9 @@ adapted_step_size(adapter::StepSizeAdapter) =
 
 averaged(rule, state, x) = x
 
-"""
-    update(adapter::StepSizeAdapter, α)
-
-The adapter after one step of its rule with acceptance statistic `α`.
-"""
 update(adapter::StepSizeAdapter, α) = descend(adapter, adapter.target_accept - α)
 
-"""
-    descend(adapter::StepSizeAdapter, gradient)
-
-The adapter after one step of its rule with `gradient`, the gradient of the log step size: a
-positive one shrinks the step size.
-"""
+# One step of the rule on the gradient of the log step size; a positive gradient shrinks it.
 function descend(adapter::StepSizeAdapter, gradient)
     gradient = fill!(similar(adapter.log_step_size), gradient)
     state, Δ = Optimisers.apply!(
@@ -189,23 +177,15 @@ default_rule(::Adjusted) = DualAveraging(; gamma = 0.5, shift = 0)
     EnergyNewton(; exponent=6, max_factor=2, winsor=100, divergence_shrink=1.25,
                  stuck_shrink=4)
 
-A step-size rule for MCLMC in a [`KineticSamplers.StepSize`](@ref), from the energy errors of a block's
-steps of the chains that are not stuck. With `ξ` the mean over the steps of
-`min(ΔE² / d, winsor target)`, counting `winsor target` for each step that diverged,
-`min(winsor target, max_error²)` for each step that was halved and did not diverge (its
-`ΔE² / d` at the full step size exceeded `max_error²`; see [`MCLMC`](@ref)), and leaving out
-steps that did not diverge but have a non-finite energy error, the log step size moves by
-`-(log ξ - log target) / exponent`, limited to a factor of `max_factor` per block: the step that
-reaches the target if `ξ` grows as `h^exponent`. A fraction `f` of divergent steps thus makes
-`ξ` at least `f winsor target`, and halving does not hide from `ξ` the error of the steps it
-redoes. If a step of the block diverged, the next step size is also at
-most the block's divided by `divergence_shrink`, and if every step diverged, so that no chain
-moved, at most the block's divided by `stuck_shrink`. The adapted step size is the geometric
-mean of the step sizes since the rule last started, over the newer half of them.
-
-The energy error variance of a second-order integrator grows as `h⁶` where the integration
-error is small, so with `exponent = 6` the rule reaches the target in a few blocks from any
-start, and the averaging removes the scatter of single blocks.
+A step-size rule for MCLMC in a [`KineticSamplers.StepSize`](@ref), from the energy errors of
+a block's steps of the chains that are not stuck. With `ξ` the mean over the steps of
+`min(ΔE² / d, winsor target)`, counting `winsor target` for a step that diverged and
+`min(winsor target, max_error²)` for one that was halved, and leaving out steps that did not
+diverge but have a non-finite energy error, the log step size moves by
+`-(log ξ - log target) / exponent`, by at most a factor `max_factor`. After a block with a
+divergence the step size is at most the block's divided by `divergence_shrink`, and after one in
+which every step diverged, divided by `stuck_shrink`. The adapted step size is the geometric mean
+of the newer half of the step sizes since the rule started. See [The step size](@ref).
 """
 struct EnergyNewton{T}
     exponent::T
@@ -405,12 +385,7 @@ The energy statistics of the trace of one or more blocks of MCLMC or MAMS on `d`
 have a finite energy error; `divergent`, the fraction of steps that diverged (0 for MAMS);
 `halved`, the fraction of steps that were halved and did not diverge (0 for MAMS and without
 halving); and `mean_energy_error`, the mean `ΔE` over the same steps as `energy_var`. For MAMS
-a step is a transition and `ΔE` that of its proposal.
-
-At stationarity the mean energy error of MCLMC is the divergence from the target that the
-velocity refresh removes per step, and it is not negative; with `max_step_halvings > 0` the
-step map depends on the state and the mean energy error loses that meaning (see
-[Stiff modes in MCLMC](@ref)).
+a step is a transition and `ΔE` that of its proposal. See [Monitoring the energy error](@ref).
 """
 energy_statistics(trace, d) = pooled_energy(step_flags(trace)..., d)
 
@@ -450,9 +425,7 @@ end
 The [`energy_statistics`](@ref) of `trace` (or a vector of traces), after checking them:
 throws if more than a fraction `max_divergent` of the steps diverged, if more than a fraction
 `max_halved` were halved, or if the energy error variance per dimension exceeds `factor` times
-`target_energy_var`. Between blocks of sampling, it stops a run whose step size has become too
-large for where the chains are, instead of letting it continue with biased draws;
-the warmup of [`MCLMC`](@ref) warns at its end by the same limits (see
+`target_energy_var`. The warmup of [`MCLMC`](@ref) warns at its end by the same limits (see
 [`KineticSamplers.warmup_check`](@ref)).
 
 Where the variance follows `h⁶`, `factor = 4` is a step size about 26% above the one that

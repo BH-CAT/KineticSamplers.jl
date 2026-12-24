@@ -93,20 +93,9 @@ const BATCH_PLAIN = 25
     batch_times(batches::BatchMeans)
 
 The integrated autocorrelation time of each row of the chains in `batches` together, as
-`(; times, errors, resolved)`, each indexed like the rows. At batch size `b` with `N`
-completed batches over all chains, `τ_b = b S²_b / var⁺`, with `S²_b` the variance of the
-batch means about their mean and `var⁺` the variance of all steps of all chains about their
-mean; pooling the chains about the grand mean keeps the spread between the chains in both, as
-in `multichain_times`. `τ_b` rises with `b` toward the time `τ` as `τ - c / b` once `b` is
-above it, and its standard error `τ_b √(2 / (N - 1))` grows as `N` falls. The extrapolation
-`τ̂_b = 2 τ_{2b} - τ_b` removes the `c / b` term. Each row takes the smallest `b`, other than
-the largest, with `b ≥ BATCH_SETTLED max(τ_b, τ̂_b)`, and its time is `τ_b` if
-`b ≥ BATCH_PLAIN τ_b`, and otherwise `τ̂_b`, with standard error `τ_{2b} √(5 / (N_{2b} - 1))`,
-that of independent batch means. A time is resolved if such a `b` exists and the batch size
-its time is taken at has at least `BATCHES_RESOLVED` batches. A time that is not resolved is
-the largest `τ_b` over the batch sizes with at least 2 batches, which is nonnegative and, the
-batch means being biased low, a lower bound up to its noise. A row that does not vary has time
-`NaN`.
+`(; times, errors, resolved)`, each indexed like the rows, by the batch-means estimate of
+docs/src/adaptation.md with the thresholds `BATCH_SETTLED`, `BATCH_PLAIN` and
+`BATCHES_RESOLVED`. A row that does not vary has time `NaN`.
 """
 function batch_times(batches::BatchMeans)
     batches.blocks > 0 || throw(ArgumentError("the batch means need at least 2 batches, got none"))

@@ -17,7 +17,7 @@ makedocs(;
         "Home" => "index.md",
         "API" => "api.md",
         "Warmup API" => "warmup_api.md",
-        "Pooled adaptation" => "pooled.md",
+        "The warmup" => "adaptation.md",
         "Writing a warmup" => "warmups.md",
         "Adding an algorithm" => "extending.md",
         "Stiff modes in MCLMC" => "stiff_modes.md",

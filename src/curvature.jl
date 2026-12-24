@@ -221,11 +221,8 @@ mass, at the chains' latest block-end positions, `⌈positions / K⌉` per chain
 each by `iterations` Lanczos steps. `x★` is `max_mode_phase`; without it, the largest phase at
 which the stationary variance of a harmonic mode is within `max_mode_bias` of the target's (see
 [`KineticSamplers.mode_phase_for_bias`](@ref)), or without either
-[`KineticSamplers.default_mode_phase`](@ref)`(alg)`.
-
-The cap is computed again whenever the step-size tuner restarts after the inverse mass changed,
-and at its [`KineticSamplers.adapted`](@ref) if none has been computed. It costs one
-Hessian-vector product per Lanczos step and position.
+[`KineticSamplers.default_mode_phase`](@ref)`(alg)`. When the warmup computes the cap is
+described in [The curvature cap](@ref).
 """
 struct CurvatureCap{T}
     positions::Int

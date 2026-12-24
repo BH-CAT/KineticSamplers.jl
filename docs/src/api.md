@@ -40,7 +40,6 @@ init_adaptation
 step_warmup!
 warmup!
 warmup_done
-warmup_check
 getstats
 warmup_history
 recorded
@@ -59,16 +58,12 @@ KineticKernel
 init
 run!
 run
-kernel_step
-parameters
 WalnutsState
 IsokineticState
-warmup
 replay_failure
 ```
 
-The warmup by [`Adaptation`](@ref), its rules, tuners and schedule are on the page
-[Warmup API](@ref).
+The warmup by [`Adaptation`](@ref), its schedule and rules are on the page [Warmup API](@ref).
 
 ## Parameters
 

@@ -13,27 +13,18 @@ abstract type TrajectoryRule end
     AutocorrelationTrajectory(; factor=nothing, quantile=nothing, rows=:all, coordinates=nothing, step=1)
 
 The trajectory rule that sets the trajectory length from the integrated autocorrelation times
-`τ` of draws over a window run at a fixed step size `h` and trajectory length `L`: the blocks a
-segment records for its fit of `trajectory_length` (see [`KineticSamplers.Segment`](@ref)).
+`τ`, estimated from all chains together, of a window of blocks at a fixed step size `h` and
+trajectory length `L` (see [The trajectory length](@ref)). A window records the log density and,
+with `coordinates = m`, `m` evenly spaced coordinates and the projections of the scaled position
+on the directions of the inverse mass whose eigenvalue is not 1, or, with `coordinates = :all`,
+batch means of every scaled coordinate and projection; by default `:all` for MCLMC and 1000 for
+MAMS. `rows = :projections` uses the projections alone.
 
-Each window records at every step the log density and, with
-`coordinates = m`, `m` evenly spaced coordinates and the coordinates of the scaled position
-along the directions of the inverse mass whose eigenvalue is not 1, which evenly spaced
-coordinates can miss when they are few among many. With `coordinates = :all`, a window instead
-keeps the batch means of every scaled coordinate and projection over blocks (see
-`batch_times`). By default `coordinates` is `:all` for MCLMC and 1000 for MAMS. From the times
-`τ` of the coordinates and projections together (of the projections alone with
-`rows = :projections`, or with a warning both if no projection varies), each estimated from all
-chains together, the MCLMC trajectory length is `factor h` times the `quantile` quantile of `τ`
-in steps, by default 1 and 1: the time of the slowest row, however few the slow rows are. With
-`quantile = :mean` it is `factor h` times their arithmetic mean, with factor 0.4 by default.
-For MAMS it is `factor L` times the harmonic mean of `τ` in transitions, with factor 0.3, and
-0.23 with [`LangevinRefresh`](@ref), as in Robnik, Cohn-Gordon and Seljak (2025);
-`factor = nothing` takes these values.
-
-Under [`KineticSamplers.tuner`](@ref), each fit moves the trajectory length a fraction `step` of
-the way from the kernel's `L` to the fitted `L′`, on a log scale (`L^(1 - step) L′^step`), which
-damps the scatter of windows shorter than the slowest autocorrelation times.
+For MCLMC the trajectory length is `factor h` times the `quantile` quantile of `τ` in steps, by
+default 1 and 1, or with `quantile = :mean` `factor h` times their mean, with factor 0.4 by
+default. For MAMS it is `factor L` times their harmonic mean in transitions, with factor 0.3, or
+0.23 with [`LangevinRefresh`](@ref). Each fit moves the trajectory length a fraction `step` of the
+way from `L` to the fitted `L′`, on a log scale: `L^(1 - step) L′^step`.
 """
 struct AutocorrelationTrajectory{F, Q, S} <: TrajectoryRule
     factor::F
@@ -108,15 +99,8 @@ projected_columns(inverse_mass::AbstractVector) = Int[]
     multichain_times(x)
 
 For each row of the `rows × n × K` array `x`, the integrated autocorrelation time of its `K`
-chains together, by the multi-chain estimate of Stan (Vehtari et al. 2021, without rank
-normalization or splitting), or `NaN` if the row does not vary. With `γ_t` the mean over chains
-of the autocovariance at lag `t` of each chain about its own mean (divided by `n`), `W` the mean
-of the chains' variances, `n γ_0 / (n - 1)`, and `B / n` the variance of the chain means, the
-autocorrelation at lag `t ≥ 1` is `ρ_t = 1 - (W - γ_t) / var⁺` with
-`var⁺ = (n - 1) W / n + B / n`, and `ρ_0 = 1`; the time follows by
-`initial_monotone_time`. A component that changes little over the window differs
-between the chains, so the between-chain variance keeps it in `var⁺` and in `ρ_t`, where
-centering each chain on its own mean would remove it.
+chains together by Stan's multi-chain estimate without rank normalization or splitting (the
+formula is in docs/src/adaptation.md), or `NaN` if the row does not vary.
 """
 function multichain_times(x)
     n, K = size(x, 2), size(x, 3)
@@ -165,14 +149,11 @@ const WINDOW_LIMITED_SHARE = 0.5
 """
     warn_window_limited(rule, alg, times, steps)
 
-For an [`AutocorrelationTrajectory`](@ref) `rule` and MCLMC, warns if the window of `steps` steps per chain is too short for the autocorrelation
-times of the `window_times` `times` that set the trajectory length (see `trajectory_times`).
-With a quantile (see `mclmc_quantile`), it warns if the time of the row that sets the
-trajectory length (see `quantile_row`) exceeds `WINDOW_RESOLVED` times `steps` or is not resolved by
-its batch means (see `batch_times`). With the mean, it warns if the times above
-`WINDOW_RESOLVED` times `steps` make up more than `WINDOW_LIMITED_SHARE` of their sum. A window
-that short underestimates those times, so the trajectory length they give is a lower bound
-that grows with the window length.
+For an [`AutocorrelationTrajectory`](@ref) `rule` and MCLMC, warns if the window of `steps`
+steps per chain is too short for the autocorrelation times of `times` that set the trajectory
+length: with a quantile, if the time of the row at the quantile exceeds `WINDOW_RESOLVED` times
+`steps` or is not resolved; with the mean, if the times above that make up more than
+`WINDOW_LIMITED_SHARE` of their sum.
 """
 warn_window_limited(rule, alg, times, steps) = nothing
 function warn_window_limited(rule::AutocorrelationTrajectory, ::MCLMC, times, steps)
@@ -237,15 +218,8 @@ function mclmc_quantile(rule::AutocorrelationTrajectory)
     return p === :mean ? nothing : p
 end
 
-"""
-    window_trajectory_length(rule::AutocorrelationTrajectory, alg, times, h, L)
-
-The trajectory length from the `window_times` `times` of a window at step size `h` and
-trajectory length `L`, from the times `τ` of the rows `trajectory_times` selects: for MCLMC,
-`factor h` times their arithmetic mean in steps (as in BlackJAX), or their `rule.quantile`
-quantile if it is set; for MAMS, `factor L` times their harmonic mean in transitions (as in
-Robnik, Cohn-Gordon and Seljak 2025), with the factor of [`window_factor`](@ref).
-"""
+# The trajectory length from the `window_times` `times` of a window at step size `h` and
+# trajectory length `L`.
 function window_trajectory_length(rule::AutocorrelationTrajectory, alg, times, h, L)
     return window_trajectory_length(
         rule, alg, trajectory_times(rule, times), h, L, window_factor(rule, alg)
@@ -255,14 +229,10 @@ end
 """
     trajectory_times(rule::AutocorrelationTrajectory, times; warn = true)
 
-The rows of the `window_times` `times` with finite autocorrelation times that set the
-trajectory length, as `(; τ, resolved)`: their times and whether they are resolved, from
-`times.resolved` if `times` has it (see `streamed_window_times`), and otherwise all resolved.
-The rows are the recorded coordinates and projections together, or with
-`rule.rows = :projections` the projections alone (the directions of the inverse
-mass whose eigenvalue is not 1, among which are the slowest directions the fits found). If no
-projection has a finite time, as when the fits kept no direction, the recorded coordinates and
-projections together are used instead, with a warning if `warn`.
+The rows of the `window_times` `times` with finite times that set the trajectory length (see
+`rule.rows`), as `(; τ, resolved)`, all resolved unless `times.resolved` says otherwise. If no
+projection has a finite time, the coordinates and projections together are used, with a warning
+if `warn`.
 """
 function trajectory_times(rule::AutocorrelationTrajectory, times; warn = true)
     if rule.rows === :projections
@@ -292,8 +262,10 @@ quantile_row(τ, p) = sortperm(τ)[ceil(Int, (length(τ) - 1) * p + 1)]
 """
     window_trajectory_length(rule::AutocorrelationTrajectory, alg, rows, h, L, factor)
 
-The trajectory length from the `trajectory_times` `rows` of a window at step size `h` and
-trajectory length `L`, scaled by `factor` (see [`window_factor`](@ref)).
+The trajectory length from the times of the `trajectory_times` `rows` of a window at step size
+`h` and trajectory length `L`, scaled by `factor` (see [`window_factor`](@ref)): what an
+algorithm defines to use [`AutocorrelationTrajectory`](@ref), as [`MCLMC`](@ref) and
+[`MAMS`](@ref) do.
 """
 window_trajectory_length(rule, ::MCLMC, rows::NamedTuple, h, L, factor) = factor * h * (
     isnothing(mclmc_quantile(rule)) ? mean_of(rows.τ) : quantile_of(rows.τ, mclmc_quantile(rule))

@@ -23,8 +23,8 @@ must be constructible from its fields in order (the default constructor). The st
 
 ## Stepping: `step_single!`
 
-[`KineticSamplers.step!`](@ref), [`KineticSamplers.run!`](@ref) and the warmup blocks of a
-[`PooledAdaptation`](@ref) all step an algorithm one chain at a time. An algorithm defines
+[`KineticSamplers.step!`](@ref), [`KineticSamplers.run!`](@ref) and the warmup blocks of an
+[`Adaptation`](@ref) all step an algorithm one chain at a time. An algorithm defines
 [`KineticSamplers.init`](@ref), [`info_vectors`](@ref), and either a method of
 `step_single!(rng, state, ℓ, kernel::KineticKernel{<:MyAlg})` or, with
 [`LoopedStep`](@ref) as its [`stepping_style`](@ref), the five functions of the loop. It may
@@ -54,94 +54,139 @@ draw_uniform
 
 ## Adaptations
 
-The functions in this section are not public and may change without notice. Each adaptation
-reads these fields of the step `info`, depending on [`metropolis_adjusted`](@ref):
+The warmup of [`Adaptation`](@ref) runs any algorithm. Its scope: the params change only
+between blocks, their fields keep the types and shapes [`KineticSamplers.tuner`](@ref) gives
+them, the schedule is fixed at init, and all chains share one set of params. An adaptation
+outside that scope, such as a warmup whose length is decided while it runs, updates inside a
+transition, a change of the number of chains or of array shapes, or params per chain or per
+group of chains, is a loop over [`KineticSamplers.run!`](@ref) or
+[`KineticSamplers.step!`](@ref) with the tuners, as in [Writing a warmup](@ref).
+
+### Sampler hooks
+
+The driver calls these for every algorithm; each has a default:
+
+| Function | Default |
+|:-------- |:------- |
+| [`default_adaptation`](@ref) | one segment, no rules |
+| [`block_range`](@ref) | blocks of 1 to 100 steps |
+| [`warmup_check`](@ref) | no check at the end of the warmup |
+| [`refresh_chains!`](@ref) | after a fit, every chain restarts at its position |
+
+Built-in rules read these, and an algorithm defines them to use that rule:
+
+| Function | Read by |
+|:-------- |:------- |
+| [`step_size_target`](@ref) | [`StepSize`](@ref) without a `target` |
+| [`step_size_statistic`](@ref) | [`StepSize`](@ref) |
+| [`max_energy_error`](@ref) | [`EnergyNewton`](@ref), for an algorithm that reports `step_halvings` |
+| [`default_mode_phase`](@ref) | [`CurvatureCap`](@ref) without `max_mode_phase` or `max_mode_bias` |
+| [`window_factor`](@ref), [`window_trajectory_length`](@ref) | [`AutocorrelationTrajectory`](@ref) |
+
+[`StepSize`](@ref) reads these fields of the step `info`, depending on
+[`metropolis_adjusted`](@ref):
 
 | `metropolis_adjusted(alg)` | Fields read | Read when present |
 |:-------------------------- |:----------- |:----------------- |
-| `true` | `num_grads`, `accept_prob`, `accepted` | `energy_error` |
-| `false` | `num_grads`, `energy_error`, `diverged` | `step_halvings` |
+| `true` | `accept_prob` | |
+| `false` | `energy_error`, `diverged` | `step_halvings` |
 
-An unadjusted algorithm that reports `step_halvings` also defines [`max_energy_error`](@ref).
-[`WALNUTS`](@ref) reports `accept_stat` in place of `accept_prob` and has its own methods of the
-functions that read it. [`WalnutsAdaptation`](@ref) adapts [`WALNUTS`](@ref) only.
-
-```@docs
-max_energy_error
-default_step_size
-```
-
-### `PooledAdaptation`
-
-[`PooledAdaptation`](@ref) adapts any algorithm that defines [`kernel_params`](@ref), whose result
-has the fields `step_size` and `inverse_mass` that the warmup starts from. A method of
-[`step_size_target`](@ref) gives the step-size rule a default target; without one, the
-adaptation must set `target_accept` or `target_energy_var`. [`block_time`](@ref), [`has_window`](@ref),
-[`sampler_parameters`](@ref) and [`warmup_check`](@ref) have defaults: a record every block,
-no window, the parameters from [`kernel_params`](@ref), and no check at the end of the warmup.
-With a window it also needs [`window_parameters`](@ref), and with
-[`AutocorrelationTrajectory`](@ref) [`window_factor`](@ref) and
-[`window_trajectory_length`](@ref); with the curvature cap (by default for unadjusted
-algorithms) and no `max_mode_phase`, [`default_mode_phase`](@ref). `init` checks these, since the warmup
-first calls them partway through. [`default_final_length`](@ref) and [`block_range`](@ref) are
-optional.
+[`WALNUTS`](@ref) reports `accept_stat` in place of `accept_prob` and has its own method of
+[`step_size_statistic`](@ref). The rules check at init for the methods they need.
 
 ```@docs
-kernel_params
+default_adaptation
+block_range
+warmup_check
+refresh_chains!
 step_size_target
 step_size_statistic
-block_range
-block_time
-has_window
-sampler_parameters
-PooledState
-BlockRecord
-CapRecord
-window_parameters
+max_energy_error
+default_mode_phase
 window_factor
 window_trajectory_length
-default_mode_phase
-default_final_length
+```
+
+### Rules and tuners
+
+A rule is the setting for one params field, given to `Adaptation` under that field's name.
+[`KineticSamplers.tuner`](@ref) makes a tuner of it, which holds what it learns between blocks.
+For `inverse_mass` and `trajectory_length` a rule needs no tuner of its own: a mass rule defines
+[`fit_inverse_mass!!`](@ref) and a trajectory rule [`fit_trajectory_length`](@ref), each with
+its [`recorders`](@ref), and the package makes an [`InverseMassTuner`](@ref) or a
+[`TrajectoryTuner`](@ref) of it (see below). For another field, or for a field that updates
+after every block, write a tuner: a method of [`KineticSamplers.tuner`](@ref) for the rule, and
+of [`online`](@ref) and the other functions of the protocol for the tuner it returns.
+[`MicroSteps`](@ref) in src/tuners.jl is a short worked example.
+
+An online tuner updates in [`tune!!`](@ref) from the block's statistics, as
+[`RecordStats`](@ref) records them, on the host. A tuner that needs other statistics of the
+block, such as moments of the positions kept on the device, is a fit tuner that records them in
+its [`recording`](@ref) and fits after every block: put it in a segment with `every = block` and
+`restart = false`.
+
+The driver calls [`restart!!`](@ref) on three occasions:
+
+| When | `changed` | Which tuners |
+|:---- |:--------- |:------------ |
+| at a segment's start | `()` | those the segment fits, which rebuild their recordings |
+| after a fit at a segment's end, or every `every` steps with `restart = true` | the fitted fields | those for which [`restarts`](@ref) is true |
+| at the end of a segment with its own rule for a field | that field | the adaptation's tuner of the field, which takes over from the segment's |
+
+An online tuner that the next segment also runs carries on across the segments' boundary
+without [`adapted`](@ref) or a restart.
+
+```@docs
+tuner
+online
+tune!!
+StepSizeTuner
+recording
+fit!!
+restart!!
+adapted
+restarts
+report
+fits
 ```
 
 ### Mass rules
 
-The `mass` of a [`PooledAdaptation`](@ref) is a rule that fits the inverse mass at each refit:
-[`HistoryMassAdaptation`](@ref) by default, or any value with a method of
-[`fit_inverse_mass!!`](@ref). The rule names what it needs with its own recorders (see
-[`recorders`](@ref)), which record every step of the adaptation blocks since the end of the
-burn-in or the last fit, and reads their results under their names, as
-[`KineticSamplers.run!`](@ref) returns them. [`init_inverse_mass`](@ref) gives the fit the warmup
-starts from; every fit has its type and array sizes, so that the warmup's programs compile once.
+A mass rule is any value with a method of [`fit_inverse_mass!!`](@ref), such as
+[`LowRankMassAdaptation`](@ref), the default, and fits the inverse mass at each fit of a segment
+that adapts `inverse_mass`. The rule names what it needs with its own
+recorders (see [`recorders`](@ref)), which record every step of the segment's blocks since its
+start, and reads their results under their names, as [`KineticSamplers.run!`](@ref) returns
+them. [`init_inverse_mass`](@ref) gives the fit the warmup starts from; every fit has its type
+and array sizes, so that the warmup's programs compile once.
 
-The `VarianceMass` of [Writing a warmup](@ref) is such a rule, and serves here too:
+The `ShrunkVariance` of [Writing a warmup](@ref) is such a rule, and serves here too:
 
 ```julia
-PooledAdaptation(5000; mass = VarianceMass())
+Adaptation(5000; inverse_mass = ShrunkVariance())
 ```
 
-It computes with running sums where the chains are. A rule that needs every step records it on the
-host, with `RecordPositions(; storage = Host())`, or only the newer half of the steps, with
-`Host(; discard = 0.5)`.
+It computes with running sums where the chains are. A rule that needs every step records it on
+the host, with `RecordPositions(; storage = Host())`.
 
 ```@docs
 init_inverse_mass
 fit_inverse_mass!!
 fitted_mass
 recorders
+InverseMassTuner
 ```
 
 ### Trajectory rules
 
-The `trajectory` of a [`PooledAdaptation`](@ref) sets the trajectory length of MAMS and MCLMC:
-[`FixedTrajectory`](@ref), which runs no window, [`AutocorrelationTrajectory`](@ref), the
-default, or any value with a method of [`fit_trajectory_length`](@ref). The rule's recorders
-(see [`recorders`](@ref)) are made at the start of each refit window and of the window stage,
-from the window's parameters and the chains' positions there, and record every step of the
-window (in the window stage, of all its windows); at the window's end the rule fits the
-trajectory length from their results. A rule that sets the MCLMC
-trajectory length to the square root of the summed variances of the coordinates, the initial
-value of BlackJAX, from running sums on the chains' backend:
+A trajectory rule sets the trajectory length of MAMS and MCLMC: [`AutocorrelationTrajectory`](@ref),
+the default, [`VarianceTrajectory`](@ref), or any value with a method of
+[`fit_trajectory_length`](@ref). The rule's recorders (see [`recorders`](@ref)) are made at the
+start of each segment that adapts `trajectory_length`, from the params and the chains' positions
+there, and record every step of the segment; at each fit the rule fits the trajectory length
+from their results. A rule that sets the MCLMC trajectory length to the square root of the
+summed variances of the coordinates, the initial value of BlackJAX, from running sums on the
+chains' backend:
 
 ```julia
 using Statistics: mean
@@ -160,30 +205,15 @@ function KineticSamplers.fit_trajectory_length(::SpreadTrajectory, alg, recorded
     return (; trajectory_length = sqrt(sum(variances)), variances)
 end
 
-PooledAdaptation(5000; trajectory = SpreadTrajectory())
+Adaptation(5000; trajectory_length = SpreadTrajectory())
 ```
 
-The fields other than `trajectory_length` are kept with the window as `reported` in
-[`warmup_history`](@ref), here `window.reported.variances`.
+The fields other than `trajectory_length` are kept with each fit, with the fitted length as
+`estimate`, in `warmup_history(adapter).fits.trajectory_length`, here as `variances`.
 
 ```@docs
 fit_trajectory_length
-```
-
-### `IsokineticAdaptation`
-
-[`IsokineticAdaptation`](@ref) adapts subtypes of [`AbstractIsokinetic`](@ref), whose
-parameters are [`IsokineticParams`](@ref), that define [`initial_trajectory`](@ref) and,
-unless given `trajectory` and `step_size`, [`default_trajectory`](@ref) and
-[`default_step_size`](@ref). With [`AutocorrelationTrajectory`](@ref) they also define
-[`autocorrelation_trajectory_length`](@ref), which `init` checks, and
-[`check_window_thinning`](@ref).
-
-```@docs
-initial_trajectory
-default_trajectory
-autocorrelation_trajectory_length
-check_window_thinning
+TrajectoryTuner
 ```
 
 ## Recorders

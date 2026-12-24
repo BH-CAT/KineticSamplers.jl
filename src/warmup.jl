@@ -129,9 +129,7 @@ fold_tuners(f, kernel, tuners, ::Val{names}) where {names} =
     AdaptationState
 
 The adapter of a warmup by [`KineticSamplers.Adaptation`](@ref), which
-[`KineticSamplers.init_adaptation`](@ref) returns: the tuners by params field, the segments, the
-kernel of the next block, where the schedule is, the stuck-chain counts, the block buffers, the
-user's recordings by segment and a history row per block. It holds no chains.
+[`KineticSamplers.init_adaptation`](@ref) returns. It holds no chains.
 """
 mutable struct AdaptationState{A, G, H, R, T, S <: Tuple, K, B, U, C, P, W, N}
     const adaptation::A
@@ -340,6 +338,12 @@ function warmup!(rngs, adapter::AdaptationState, state, ℓ)
     return something(kernel, KineticKernel(adapter.kernel_alg, to_backend(as_target(ℓ).backend, adapter.kernel.params)))
 end
 
+"""
+    KineticSamplers.warmup_done(adapter::AdaptationState)
+
+Whether the warmup of `adapter` has run every segment, so that the caller stops calling
+[`KineticSamplers.step_warmup!`](@ref).
+"""
 warmup_done(adapter::AdaptationState) = adapter.segment > length(adapter.segments)
 
 # At a segment's start: its override tuners afresh from the current kernel, its fit tuners'

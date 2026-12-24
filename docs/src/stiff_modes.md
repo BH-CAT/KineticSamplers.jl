@@ -52,8 +52,8 @@ coefficient ``b = 0.19318``, ``A`` and ``B`` come from the product of its five s
 
 Leapfrog widens a stiff mode and McLachlan narrows it. A bias of at most 1% needs ``x \le 0.2``
 for leapfrog and ``x \le 1.2`` for McLachlan. [`mode_phase_for_bias`](@ref) inverts this factor: the largest phase at which a
-mode's variance stays within a given bias, which [`PooledAdaptation`](@ref) uses as the phase of
-its curvature cap with `max_mode_bias`.
+mode's variance stays within a given bias, which [`CurvatureCap`](@ref) uses as its phase with
+`max_mode_bias`.
 
 **Claim 3 (Measured).** MCLMC with its partial velocity refresh and no step halving has the
 variance factor of Claim 2. On a Gaussian with ``d = 148459`` and groups of 20 coordinates per
@@ -76,9 +76,9 @@ where ``x^\star`` is the largest ``x`` the bias allows and ``\lambda_{\max}`` is
 whitened curvature at the positions the chains visit. Alternatively, the inverse mass can be
 shrunk along the stiff directions so that ``\lambda_{\max}`` falls to ``(x^\star \sqrt d / h)^2``.
 A direction shrunk to that curvature still has a higher frequency than the bulk, so it still
-mixes faster than the bulk does. The MCLMC warmup of [`PooledAdaptation`](@ref) applies the cap
-with ``\lambda_{\max}`` a high quantile of the largest whitened curvature over visited
-positions (see [Pooled adaptation](@ref)).
+mixes faster than the bulk does. The default MCLMC warmup applies the cap with
+``\lambda_{\max}`` a high quantile of the largest whitened curvature over visited positions (see
+[The curvature cap](@ref)).
 
 ## The mean energy error
 

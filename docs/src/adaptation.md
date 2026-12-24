@@ -2,31 +2,34 @@
 CurrentModule = KineticSamplers
 ```
 
-# Pooled adaptation
+# The warmup
 
-[`PooledAdaptation`](@ref) adapts one set of parameters for `K` chains: the step size, the
-inverse mass and, for [`MCLMC`](@ref) and [`MAMS`](@ref), the trajectory length. The
-adaptation runs on the host between blocks. In a block, all chains take the same number of
-steps in one compiled run, so their gradients are evaluated together.
+[`Adaptation`](@ref) tunes the params of a [`KineticKernel`](@ref) for `K` chains: one step
+size, inverse mass and, for [`MCLMC`](@ref) and [`MAMS`](@ref), trajectory length, shared by all
+chains. It runs a schedule of segments (see [`Segment`](@ref)), each of which adapts some of the
+params fields. The warmup runs in blocks: in a block, all chains take the same number of steps
+in one compiled run, so their gradients are evaluated together, and the tuners update on the
+host between blocks.
 
 ## Running it
 
 The chains are the state from [`KineticSamplers.init`](@ref) for a
-[`KineticKernel`](@ref), whose parameters are where the warmup starts.
-[`KineticSamplers.init_adaptation`](@ref) builds the adapter, which holds the adaptation's data
-between blocks and the kernel of the next block, but no chains. Each
-[`KineticSamplers.step_warmup!`](@ref) runs one block of the schedule on all chains and returns
-the kernel with the parameters reached so far;
-[`KineticSamplers.warmup!`](@ref) loops it until [`KineticSamplers.warmup_done`](@ref). Then
-sample from the same state with [`KineticSamplers.step!`](@ref):
+[`KineticKernel`](@ref), whose params are where the warmup starts.
+[`KineticSamplers.init_adaptation`](@ref) builds the adapter, which holds the tuners, the
+schedule and the kernel of the next block, but no chains. Each
+[`KineticSamplers.step_warmup!`](@ref) runs one block on all chains and returns the kernel with
+the params reached so far; [`KineticSamplers.warmup!`](@ref) loops it until
+[`KineticSamplers.warmup_done`](@ref). Then sample from the same state with
+[`KineticSamplers.step!`](@ref):
 
 ```julia
 d = size(Θ, 1)
 alg = KineticSamplers.MCLMC()
-kernel = KineticSamplers.KineticKernel(alg, KineticSamplers.IsokineticParams(sqrt(d) / 4, sqrt(d), ones(d)))
+inverse_mass = KineticSamplers.LowRankInverseMass(ones(d); rank = min(d, 100))
+kernel = KineticSamplers.KineticKernel(alg, KineticSamplers.IsokineticParams(sqrt(d) / 4, sqrt(d), inverse_mass))
 rngs = [Random.Xoshiro(k) for k in 1:K]
 state = KineticSamplers.init(rngs, ℓ, kernel, Θ)
-adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, KineticSamplers.PooledAdaptation(75_000), state)
+adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, KineticSamplers.Adaptation(75_000), state)
 kernel = KineticSamplers.warmup!(rngs, adapter, state, ℓ)
 history = KineticSamplers.warmup_history(adapter)
 
@@ -38,11 +41,11 @@ end
 ```
 
 `Θ` is `d × K`, one starting position per column, and `ℓ` is a LogDensityProblems log density
-with gradients.
+with gradients. The default warmups fit a [`LowRankInverseMass`](@ref), so the kernel starts
+from one, whose rank the fits keep.
 
-`num_warmup` and the other lengths of the schedule count steps, not gradients: calls of
-[`KineticSamplers.step!`](@ref), or whole transitions for MAMS. The history records both
-the steps and the gradients per chain after each block.
+The lengths of the schedule count steps per chain, not gradients: calls of
+[`KineticSamplers.step!`](@ref), or whole transitions for MAMS.
 
 To run the chains with Reactant, pass a [`KineticSamplers.Target`](@ref) with the
 `AutoReactant` backend of ADTypes:
@@ -54,26 +57,27 @@ using Reactant: Reactant, ReactantRNG, @trace
 target = KineticSamplers.Target(ℓ; backend = AutoReactant())
 rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
 state = KineticSamplers.init(rngs, target, kernel, Θ)
-adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state)
+adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state)
 kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
 ```
 
 The warmup runs compiled programs cached in the target, so call it outside
-`Reactant.@compile`. [`KineticSamplers.init_adaptation`](@ref) compiles them all before the
-first block, so no block waits on a compile: a block run for the adaptation and final blocks,
-which record no positions, one for the window blocks, which record only the window's rows, and
-programs for restarting stuck chains, for the Hessian-vector products of the stiff directions
-and for the curvature cap. The program of [`KineticSamplers.setparams!!`](@ref) compiles on its
-first call. A program is reused for calls with the same algorithm, block length, number of
-chains, and array types and shapes. The parameters keep their shapes at every refit, so each
-block run compiles once. The chains and parameters stay on the device, and each block writes
-into the memory of `state`, so device memory does not grow with the number of blocks.
+`Reactant.@compile`. [`KineticSamplers.init_adaptation`](@ref) compiles them before the first
+block, so no block waits on a compile: the block program of each segment (segments that record
+the same things share one), the restart of stuck chains and, when the rules need them, the
+Lanczos steps of the curvature cap and the Hessian-vector products of the stiff directions. The
+program of [`KineticSamplers.setparams!!`](@ref) compiles on its first call. A program is reused
+for calls with the same algorithm, block length, number of chains, and array types and shapes.
+Every update keeps the type and shape of each params field (`init_adaptation(…; check = true)`
+checks this), so each block program compiles once. The chains and params stay on the device,
+and each block writes into the memory of `state`, so device memory does not grow with the
+number of blocks.
 
 Sampling after the warmup runs [`KineticSamplers.step!`](@ref) inside a function compiled with
 `Reactant.@compile`, with the log density itself, in the same program as other work such as a
-move of the chains. Pass it the kernel the warmup returned, whose parameters are on the device, and
+move of the chains. Pass it the kernel the warmup returned, whose params are on the device, and
 compile it after the warmup: the inverse mass of that kernel can have another type than the
-starting kernel's, such as a [`LowRankInverseMass`](@ref) in place of a vector.
+starting kernel's.
 
 ```julia
 function iteration!(rngs, state, Θ′, kernel)
@@ -120,12 +124,100 @@ advances in place, or a host generator such as `Random.Xoshiro`, from which each
 two numbers to seed a `ReactantRNG` (see [`KineticSamplers.backend_rngs`](@ref)). Equal host
 generators give equal warmups.
 
+## The schedule
+
+A [`Segment`](@ref) runs a number of steps per chain and adapts the params fields it names. A
+field whose tuner updates online, such as the step size, updates after every block; the others
+record over the segment and fit at its end, and with `every` also at every `every` steps
+within it. A fit changes the kernel, so it restarts the tuners that depend on the fitted field
+(the step size after a fit of the inverse mass) and refreshes the chains (see
+[`KineticSamplers.refresh_chains!`](@ref)). Each segment's recordings start empty.
+
+`Adaptation(num_warmup)` runs the default schedule of the algorithm (see
+[`KineticSamplers.default_adaptation`](@ref)), with `N = num_warmup`:
+
+| Algorithm | Segments | Rules |
+|:--------- |:-------- |:----- |
+| [`WALNUTS`](@ref) | the refit stage | `StepSize()`, `LowRankMassAdaptation()` |
+| [`MCLMC`](@ref) | the refit stage, a trajectory window of `0.15N` steps | `StepSize(; limit = CurvatureCap())`, `LowRankMassAdaptation()`, `AutocorrelationTrajectory()` |
+| [`MAMS`](@ref) | the refit stage at 10 steps per trajectory, a trajectory window of `0.15N` steps, `0.1N` steps that adapt the step size | `StepSize()`, `LowRankMassAdaptation()`, `AutocorrelationTrajectory()` |
+
+The refit stage, [`refit_stage`](@ref)`(N)`, adapts the step size over its `N` steps and fits
+the inverse mass at 5, 10, 15, 20, 30, 40, 50, 60 and 70% of them. It is five segments: one to
+2.5% that adapts only the step size, one to 5% with the first fit, one to 20% with fits every
+5%, one to 70% with fits every 10%, and one to 100% that adapts only the step size at the last
+fit's inverse mass. Within a segment the fits share one recording, which grows from fit to fit;
+the [`LowRankMassAdaptation`](@ref) fit uses its newer half. The windows of
+[`trajectory_windows`](@ref) and the last MAMS segment run after the `N` steps of the refit
+stage.
+
+Keywords of `Adaptation` replace rules by field, in the default schedule too, and `field =
+nothing` removes a field from it:
+
+```julia
+KineticSamplers.Adaptation(10_000; inverse_mass = KineticSamplers.VarianceMass())    # diagonal fits
+KineticSamplers.Adaptation(10_000; step_size = KineticSamplers.StepSize())           # MCLMC without the cap
+KineticSamplers.Adaptation(10_000; inverse_mass = nothing)                           # keep the inverse mass
+```
+
+An `Adaptation` of a schedule runs it with the algorithm's default rules, replaced in the same
+way. A segment can also run its own rule for a field in place of the adaptation's, for that
+segment only, and hands the field back to the adaptation's tuner at its end:
+
+```julia
+using KineticSamplers: Adaptation, AutocorrelationTrajectory, CurvatureCap, Segment, StepSize,
+    refit_stage, trajectory_windows
+
+schedule = [
+    refit_stage(20_000; block = 50);
+    trajectory_windows(3000; iterations = 3);
+    Segment(1000, :step_size; step_size = StepSize(; limit = CurvatureCap(), target = 1.0e-4))
+]
+Adaptation(schedule; trajectory_length = AutocorrelationTrajectory(; step = 0.5))
+```
+
+[Writing a warmup](@ref) gives the warmups of Stan, BlackJAX, nutpie and walnutpie as schedules.
+[`KineticSamplers.init_adaptation`](@ref) throws for a schedule that cannot run, such as a
+segment that adapts a field with no rule, and warns for one that ends a segment with a tuner
+tuned for an earlier kernel, such as a fit of the inverse mass in the last segment that leaves
+the step size unadapted.
+
+A block is a fixed number of steps, set when the block program is compiled. By default a
+warmup has about 300 blocks, within the algorithm's block range (see
+[`KineticSamplers.block_range`](@ref)): 10 to 1000 steps for MCLMC, 1 to 100 for the others.
+`block` must divide every segment's length and `every`; [`refit_stage`](@ref) and the default
+schedules round their lengths to whole blocks. The step-size rules update once per block, so
+they need enough blocks; a longer block only makes each update less noisy.
+
+## What happens after each block
+
+1. Stuck chains are found. A chain is stuck once its position has not changed between the
+   start and end of consecutive blocks totaling at least 10 steps. For MCLMC, whose blocks have
+   at least 10 steps, that is one block in which every step diverged; for MAMS, every transition
+   was rejected; for WALNUTS, every draw returned its start.
+2. Unless every chain is stuck, each stuck chain restarts at the position, log density and
+   gradient of a chain that is not stuck, taking those chains in turn in chain order, and all
+   chains restart at their positions with fresh velocities. The `restarted` column of the
+   history counts the restarted chains of each block. Restarts are expected far from the
+   typical set, where a chain can diverge on every step. When no chain has moved for 10 blocks
+   and 100 steps, the warmup warns once per segment, with the chains' log densities.
+3. The online tuners of the segment, such as the step size, update from the block's statistics
+   of the chains that are not stuck, or of all chains if every chain is stuck, so that a stuck
+   chain's divergences or rejections do not keep shrinking the step size of the chains that
+   move.
+4. At every `every` steps of the segment, its other fields fit, in the order the segment lists
+   them. With `restart = true` (the default), the tuners that depend on the fitted fields
+   restart and the chains are refreshed.
+5. At the segment's end, each online tuner that stops tuning writes the value it adapted to
+   sample with (for a step size, an average over its recent blocks; see below), the fields fit,
+   and the tuners that depend on them restart. The chains are refreshed after the fits.
+
 ## Between blocks
 
 Code in the caller's loop runs between blocks. [`KineticSamplers.getstats`](@ref)`(adapter)`
-reports the phase of the last block (`:adaptation`, `:window` or `:final`), the blocks taken,
-the steps per chain in that phase, the step size and trajectory length of the next block, and
-the last block's mean energy error variance or acceptance.
+reports the last block's segment, the blocks and steps per chain of the warmup so far, the
+stuck and restarted chains, and, by field, what each tuner reports: for a step size, its value
+for the next block and the block's acceptance or energy error variance.
 
 To apply a move that leaves the target invariant, such as steps of another sampler, read the
 positions with [`KineticSamplers.getparams`](@ref) and write the new ones with
@@ -139,24 +231,24 @@ while !KineticSamplers.warmup_done(adapter)
 end
 ```
 
-The next block starts from the moved positions, and so do the rows of a window it starts. The
-adapter holds no positions, so it needs no update after a move.
+The next block starts from the moved positions. The adapter holds no positions, so it needs no
+update after a move.
 
 ## Recording the warmup
 
 Recorders passed to `init_adaptation` as `record` (see [`KineticSamplers.run!`](@ref)) record
-every step of the warmup blocks, per phase, and [`KineticSamplers.recorded`](@ref) reads them.
+every step of the warmup blocks, by segment, and [`KineticSamplers.recorded`](@ref) reads them.
 A buffer holds one block: recorders with `Host()` storage are copied to the host after each
-block, and `Device()` ones accumulate over the phase, so they must not record per step:
+block, and `Device()` ones accumulate over the segment, so they must not record per step:
 
 ```julia
 record = (;
     positions = KineticSamplers.RecordPositions(; storage = KineticSamplers.Host()),
     moments = KineticSamplers.RecordMoments(),
 )
-adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state; record)
+adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state; record)
 KineticSamplers.warmup!(rngs, adapter, state, target)
-KineticSamplers.recorded(adapter).adaptation.positions    # d × steps × K
+KineticSamplers.recorded(adapter)[end].positions    # d × steps × K of the last segment
 ```
 
 The recorders change no draw of the warmup, and checkpoints carry what they recorded.
@@ -167,7 +259,7 @@ A checkpoint is the state and the adapter from [`KineticSamplers.to_host`](@ref)
 together with the generators from [`KineticSamplers.saved_generator`](@ref).
 [`KineticSamplers.to_backend`](@ref) moves the saved state and adapter back to a target's
 backend, in fresh memory, so one checkpoint can be resumed more than once. A warmup resumed
-from a checkpoint gives the same chains, kernel parameters and history as one that was not
+from a checkpoint gives the same chains, kernel params and history as one that was not
 interrupted:
 
 ```julia
@@ -190,10 +282,10 @@ state = KineticSamplers.to_backend(target, host_state)
 adapter = KineticSamplers.to_backend(target, host_adapter)
 ```
 
-From the first record to the end of the adaptation, the adapter also holds the records for the
-fits of a `HistoryMassAdaptation` `mass`: about `2 d` `mass.capacity` numbers of its
-`store_eltype`. With another `mass` rule it holds positions only, for the curvature cap, and
-nothing without the cap.
+Besides the params, the adapter holds the tuners' recordings. In a segment that fits it, a
+[`LowRankMassAdaptation`](@ref) holds on the host the positions and gradients of at most about
+`⌈2 max_fit_draws / K⌉` steps per chain, of its `store_eltype`. With the curvature cap, the
+step-size tuner holds `⌈positions / K⌉` block-end positions per chain.
 
 ## Retuning after a run
 
@@ -236,96 +328,33 @@ For MCLMC this warmup also caps the step size by the curvature (see
 [The curvature cap](@ref)). A [`KineticSamplers.StepSize`](@ref) tuner in a loop over `run!`
 adapts the step size without the cap (see [Writing a warmup](@ref)).
 
-## The burn-in
+## Far starts
 
-The warmup starts with a burn-in, which stores no records. During it the step-size rule can aim
-at a looser target: `burn_in_factor` times `target_energy_var` for MCLMC, and `burn_in_accept`
-(if given and lower than `target_accept`) for MAMS and WALNUTS. By default the burn-in uses
-the same target. Chains started far from the typical set have energy errors orders of magnitude
-above any of these targets, so there the step size is set by the rule's largest change per
-block and by divergences; on Gaussian and banana-shaped targets with chains started 10 standard
-deviations out, targets up to ``10^8`` times looser did not shorten the burn-in.
+Chains started far from the typical set have energy errors orders of magnitude above any
+step-size target, so there the step size is set by the rule's largest change per block and by
+divergences, and stuck chains restart from moving ones. The default WALNUTS warmup leaves such
+a start with Euclidean dynamics, its default. Isokinetic dynamics move at a fixed speed,
+so a WALNUTS chain with `dynamics = IsokineticDynamics()` started far out at a small step size
+moves slowly; run a short warmup with Euclidean dynamics first and start the isokinetic one
+where it ends, with its inverse mass:
 
-The burn-in ends when the mean log density stops rising (the mean over the last 5 blocks is at
-most 2 standard errors above the mean over the 5 before it), and at the latest halfway to the
-first refit, so that the first fit, which uses the newer half of the records, has its records.
-A block in which every chain is stuck neither ends the burn-in nor counts toward these means.
-The step-size rule then restarts from the current step size.
+```julia
+using KineticSamplers: Adaptation, IsokineticDynamics, KineticKernel, WALNUTS, WalnutsParams,
+    getparams, init, init_adaptation, warmup!
 
-## What happens after each block
+euclidean = KineticKernel(WALNUTS(), WalnutsParams(0.5, inverse_mass))
+state = init(rngs, ℓ, euclidean, Θ)
+euclidean = warmup!(rngs, init_adaptation(rngs, ℓ, euclidean, Adaptation(300), state), state, ℓ)
 
-1. Stuck chains are found. A chain is stuck once its position has not changed between the
-   start and end of consecutive blocks totaling at least 10 steps. For MCLMC, whose default
-   blocks have at least 10 steps, that is one block in which every step diverged; for MAMS,
-   every transition was rejected; for WALNUTS, every draw returned its start.
-2. The step size is updated from the steps of the chains that are not stuck (see below), or of
-   all chains if every chain is stuck, so that a stuck chain's divergences or rejections do not
-   keep shrinking the step size of the chains that move. The block's energy statistics over all
-   chains and its mean log density go into the history (see [`energy_statistics`](@ref)).
-3. Unless every chain is stuck, each stuck chain restarts at the position, log density and
-   gradient of a chain that is not stuck, taking those chains in turn in chain order. All
-   chains then restart at their positions with fresh velocities, as after a refit. The
-   `restarted` column of the history counts the restarted chains of each block. Restarts are
-   expected far from the typical set, where a chain can diverge on every step. A restart after
-   the burn-in points to a problem with the target or the step size, and the warmup ends with a
-   warning giving their number and blocks.
-4. After the burn-in, once the dynamics have advanced a time of at least `record_length` since
-   the last record, the chains' final positions and gradients are stored as one record. A block
-   after which stuck chains restart stores no record, so that no position is recorded twice.
-   Until the first fit, a record is also stored once `record_steps` steps
-   per chain have run since the last one (see below). This continues until the last refit.
-5. When the steps per chain pass a fraction in `refits` of the budget, the inverse mass is
-   refit from the stored records. The step-size rule then restarts from the current step size,
-   and the chains restart at their positions with fresh velocities. A due refit waits until
-   the records hold at least `mass.min_draws` draws and at least `min_refit_blocks` blocks
-   have run since the last fit; the refits due by then run as one fit. The `refit`
-   column of the history shows the blocks after which a fit ran. If the records hold too few
-   draws when the last refit falls due, no refit runs, a warning says so, and the inverse mass
-   stays the initial one.
-
-The default refits are at 5, 10, 15, 20, 30, 40, 50, 60 and 70% of the budget. After the last
-refit the inverse mass is fixed and only the step size adapts.
-
-## Blocks
-
-A block is a fixed number of steps, set when the block run is compiled; by default the warmup
-has about 300 blocks. The step-size rules update once per block, so they need enough blocks; a
-longer block only makes each update less noisy. Refits run at least `min_refit_blocks` blocks
-apart (10 by default), so that the step size settles after each. If the schedule puts them, or
-the last one and the end of the adaptation, closer together, the warmup warns that it is short,
-and some refits run later than scheduled or not at all.
-
-## The inverse mass
-
-A fit uses the estimator of [`HistoryMassAdaptation`](@ref): a diagonal scale, then a low-rank
-correction from the geometric mean of the draw covariance and the inverse gradient covariance,
-with at most `max_rank = 100` directions, at most `max_wide = 80` of them wider than the
-diagonal scale. With `mass.stiff`, the fit also shrinks the inverse mass along stiff directions
-(see [`StiffDirections`](@ref)). Their Hessian-vector products are by default those of the
-target: of the log density on the host, which must then have them (see
-[`KineticSamplers.has_hessian_vector_product`](@ref)), and with Reactant those of the log
-density if it has them and otherwise forward-mode differentiation by Enzyme of its gradient,
-compiled. `StiffDirections(hvp)` uses `hvp` instead.
-
-Records are spaced by the time the dynamics advance. With ``r`` the `record_length`, by default
-``\sqrt d`` (the MCLMC trajectory length during adaptation), and ``s`` the `trajectory_steps`,
-a record comes every ``r/h`` steps for MCLMC, every ``\lceil r/(s h) \rceil`` transitions for
-MAMS (every ``\lceil r/L \rceil`` with `trajectory_steps = nothing`, at the kernel's trajectory
-length ``L``), and every draw for WALNUTS. Records are taken at the end of a block, so with blocks
-shorter than the spacing a record comes every few blocks, and with longer blocks every block.
-Before the first fit the step size can be far below its final value, and records spaced by time
-would come too rarely for the first fit. Until the first fit, a record therefore also comes
-once `record_steps` steps per chain have run since the last one: by default the steps from the
-latest end of the burn-in to the first refit, divided by twice the records `mass.min_draws`
-needs. `record_steps = 0` turns this off. A record holds all `K` chains, and the store keeps or
-drops a record as a whole. When the store is full, it drops every other record, so every chain
-stays equally represented. A fit uses at most `max_fit_draws ÷ K`
-evenly spaced records from the newer half of the records. The fitted inverse mass has the same
-number of columns at every refit, with unit eigenvalues in the unused ones.
+isokinetic = KineticKernel(WALNUTS(; dynamics = IsokineticDynamics()), euclidean.params)
+state = init(rngs, ℓ, isokinetic, Array(getparams(state)))
+isokinetic = warmup!(rngs, init_adaptation(rngs, ℓ, isokinetic, Adaptation(1000), state), state, ℓ)
+```
 
 ## The step size
 
-For MCLMC the default rule is [`EnergyNewton`](@ref). With ``\xi`` the mean of
+[`StepSize`](@ref) tunes the step size after each block. For MCLMC its default rule is
+[`EnergyNewton`](@ref). With ``\xi`` the mean of
 ``\min(\Delta E^2/d,\ 100\,\mathrm{target})`` over the steps of the block's chains that are not
 stuck, where a step that diverged counts as ``100\,\mathrm{target}`` and a step that was halved
 (see [`MCLMC`](@ref)) as ``\min(100\,\mathrm{target},\ \texttt{max\_error}^2)``, it moves the
@@ -346,8 +375,8 @@ the step size while halving redoes more and more steps at 2 to 8 times their gra
 with a divergence also shrinks the step size by at least 1.25 for the next block, and a block
 in which every step diverged, so that no chain moved, shrinks it by 4. The limit on each step's
 ``\Delta E^2/d`` keeps one large error from setting the step size of a block. The adapted step
-size is the geometric mean of the step sizes over the newer half of the blocks since the last
-refit, which removes the scatter of single blocks. The default `target_energy_var` is
+size is the geometric mean of the step sizes over the newer half of the blocks since the rule
+last restarted, which removes the scatter of single blocks. The default target is
 ``2.6 \times 10^{-4}``. Scaling a step size by ``s`` scales the energy error variance by about
 ``s^6``, so this is close to a target of ``10^{-3}`` with a safety factor of 0.8 on the step
 size, where the variance follows ``h^6``.
@@ -355,23 +384,25 @@ size, where the variance follows ``h^6``.
 For MAMS and WALNUTS the statistic is the acceptance probability or acceptance statistic (0 for
 a WALNUTS draw whose orbit ended at a failed macro step), which follows no power law of ``h``.
 The rule is [`DualAveraging`](@ref) with `gamma = 0.5`, starting at the current step size, on
-the gradient `target_accept` minus the block's mean (`target_accept` is 0.9 for MAMS and 0.8
-for WALNUTS by default), and the adapted step size is its averaged iterate. Stan's
-`gamma = 0.05` suits one update per draw; with one update per block it makes the step size
-oscillate.
+the gradient of the target minus the block's mean (0.9 for MAMS and 0.8 for WALNUTS by default;
+see [`KineticSamplers.step_size_target`](@ref)), and the adapted step size is its averaged
+iterate. Stan's `gamma = 0.05` suits one update per draw; with one update per block it makes the
+step size oscillate.
+
+With `trajectory_steps = s`, as in the refit stage of MAMS, each step size ``h`` comes with the
+trajectory length ``s h``, so that a trajectory keeps ``s`` integrator steps while the step size
+moves.
 
 ## Monitoring the energy error
 
 [`energy_statistics`](@ref) gives, pooled over all chains, the energy error variance per
 dimension over the steps taken at the full step size, the fractions of divergent and of halved
-steps, and the mean energy error. The warmup history holds them for every block. Between
-sampling steps, [`check_energy`](@ref)`(state)` throws when the variance of the last block
-exceeds 4 times the target or more than 1% of its steps diverge or are halved, so that a run
-whose step size is too large where the chains are stops instead of producing biased draws. The
-`step_warmup!` that ends an MCLMC warmup warns by the same limits (see
-[`KineticSamplers.warmup_check`](@ref)) about the blocks of its last phase, which run at the
-adapted step size: the final phase if there is one, else the last window, else the adaptation
-blocks after the last refit. `init_adaptation(…; check = false)` turns it off.
+steps, and the mean energy error. Between sampling steps, [`check_energy`](@ref)`(state)` throws
+when the variance of the last block exceeds 4 times the target or more than 1% of its steps
+diverge or are halved, so that a run whose step size is too large where the chains are stops
+instead of producing biased draws. The `step_warmup!` that ends an MCLMC warmup warns by the
+same limits about the blocks of the last segment (see [`KineticSamplers.warmup_check`](@ref)).
+`init_adaptation(…; check = false)` turns it off.
 
 The energy error variance cannot see a few stiff directions (see
 [Stiff modes in MCLMC](@ref)), so a run that passes the check can still be biased along them.
@@ -387,38 +418,38 @@ loses that meaning.
 
 ## The curvature cap
 
-For MCLMC the warmup also caps the step size by the curvature of the target at the positions
-the chains visit. A harmonic mode whose curvature in the coordinates whitened by the inverse
-mass is ``\lambda`` advances by a phase ``x = h\sqrt\lambda/\sqrt d`` per step, and its variance
-is within 1% of the target's for ``x \le x^\star``, with ``x^\star = 1.2`` for McLachlan's
-integrator and ``0.2`` for leapfrog (see [Stiff modes in MCLMC](@ref)). The cap is
+The default MCLMC warmup also caps the step size by the curvature of the target at the
+positions the chains visit, with `StepSize(; limit = CurvatureCap())` (see
+[`CurvatureCap`](@ref)). A harmonic mode whose curvature in the coordinates whitened by the
+inverse mass is ``\lambda`` advances by a phase ``x = h\sqrt\lambda/\sqrt d`` per step, and its
+variance is within 1% of the target's for ``x \le x^\star``, with ``x^\star = 1.2`` for
+McLachlan's integrator and ``0.2`` for leapfrog (see [Stiff modes in MCLMC](@ref)). The cap is
 
 ```math
 h_{\mathrm{cap}} = x^\star \sqrt d / \sqrt{\lambda_q},
 ```
 
-where ``\lambda_q`` is the `curvature_quantile` quantile (0.99 by default) of the largest
-eigenvalue ``\lambda_{\max}(x)`` of the whitened Hessian ``L^\top H(x) L``, with ``H`` the
-Hessian of the negative log density and ``L L^\top`` the inverse mass, over
-`curvature_positions` positions (200 by default) evenly spaced among the positions of the stored
-records. `max_mode_phase` sets ``x^\star``. On a banana-shaped target with ``d = 500``, the
-energy rule's step size biased the variances of the two curved coordinates up to five-fold, and
-the cap from the 0.99 quantile removed the bias, where a cap from the median did not.
+where ``\lambda_q`` is the `quantile` quantile (0.99 by default) of the largest eigenvalue
+``\lambda_{\max}(x)`` of the whitened Hessian ``L^\top H(x) L``, with ``H`` the Hessian of the
+negative log density and ``L L^\top`` the inverse mass, over the chains' latest block-end
+positions, `⌈positions / K⌉` per chain (`positions = 200` by default). `max_mode_phase` sets
+``x^\star``. On a banana-shaped target with ``d = 500``, the energy rule's step size biased the
+variances of the two curved coordinates up to five-fold, and the cap from the 0.99 quantile
+removed the bias, where a cap from the median did not.
 
-The warmup computes a cap after every refit, at the positions of the records, in the
-coordinates the new inverse mass whitens, replacing the cap before it. Before the first fit the
-step size is not capped: in the coordinates the initial inverse mass whitens, the curvature can
-be orders of magnitude above that after a fit (on a VLBI imaging posterior with
-``d = 335\,037``, a cap there was 0.033 and the first cap after a fit 5.4), and the draws
-before the first fit are not kept. If no fit ran, it computes one more at the end of
-the adaptation from the records, stored over the whole adaptation after the burn-in when there
-are no refits. Capping from the first fit keeps the adaptation stable: a few stiff directions
-among many barely raise the energy error per dimension until their integration goes unstable,
-so the energy rule alone raises the step size until many steps diverge.
+The step-size tuner computes a cap whenever it restarts after a fit of the inverse mass, in the
+coordinates the new inverse mass whitens, replacing the cap before it, and at the end of its
+tuning if it has none. Before the first fit the step size is not capped: in the coordinates
+the initial inverse mass whitens, the curvature can be orders of magnitude above that after a
+fit (on a VLBI imaging posterior with ``d = 335\,037``, a cap there was 0.033 and the first cap
+after a fit 5.4), and the draws before the first fit are not kept. Capping from the first fit
+keeps the adaptation stable: a few stiff directions among many barely raise the energy error
+per dimension until their integration goes unstable, so the energy rule alone raises the step
+size until many steps diverge.
 
-``\lambda_{\max}`` at each position comes from `curvature_iterations` (12 by default) Lanczos
-steps with full reorthogonalization, on Hessian-vector products at `K` positions at a time. The
-products are, in order of preference:
+``\lambda_{\max}`` at each position comes from `iterations` (12 by default) Lanczos steps with
+full reorthogonalization, on Hessian-vector products at `K` positions at a time. The products
+are, in order of preference:
 
 - the log density's own, if it defines
   [`KineticSamplers.logdensity_and_hessian_vector_product`](@ref) and
@@ -428,28 +459,21 @@ products are, in order of preference:
 - on the host, central differences of the gradient.
 
 With Reactant the Lanczos steps run on the device in one compiled program per `K` positions;
-only the tridiagonal matrices come back to the host. Each product counts as two gradients, so the
-cap from the records costs ``2 \times 12 \times 200 = 4800`` gradients by default, or
-``4800/K`` per chain, and the one at the chains' positions ``2 \times 12`` per chain. They are
-reported in the history and do not count toward `num_warmup`.
+only the tridiagonal matrices come back to the host. Each product counts as two gradients, so a
+cap costs ``2 \times 12 \times 200 = 4800`` gradients by default, or ``4800/K`` per chain. They
+are reported with each cap and do not count toward the schedule's steps. The cap holds the
+Lanczos basis of `K` positions, ``d \times`` `iterations` ``\times K`` numbers, where the
+products run.
 
-Besides the records store, which holds room for `mass.capacity` positions and as many
-gradients from the first record to the end of the adaptation (``2 d \times`` `mass.capacity`
-numbers, of the `store_eltype` of `mass`), the cap gathers its at most `curvature_positions`
-positions into a ``d \times`` `curvature_positions` matrix on the host, and holds the Lanczos basis of `K` positions, ``d \times`` `curvature_iterations`
-``\times K`` numbers, where the products run.
-
-The positions come from the warmup's records, which can under-sample the tails of the target, so
-the cap can be somewhat larger than one computed from exact draws of the target: on a
-banana-shaped target, up to about 1.4 times larger.
-
-The records come from blocks run at the step size in force when they were stored, which before
-a cap can be several times larger than the cap. At such step sizes the chains can stay in
-flatter regions than the capped sampler reaches: on a VLBI imaging posterior with
-``d \approx 1.5 \times 10^5``, the step size before the cap was 15 to 48, the records gave a
+The positions come from the warmup's blocks, run at the step size in force, which before a cap
+can be several times larger than the cap. At such step sizes the chains can stay in flatter
+regions than the capped sampler reaches: on a VLBI imaging posterior with
+``d \approx 1.5 \times 10^5``, the step size before the cap was 15 to 48, the positions gave a
 median ``\lambda_{\max}`` of about 1000 and a cap of 7.2, and sampling at 7.2 then reached a
-median ``\lambda_{\max}`` of about 7000. A cap after every refit, from records stored under the
-cap before it, follows the chains into such regions.
+median ``\lambda_{\max}`` of about 7000. A cap after every fit, from positions reached under
+the cap before it, follows the chains into such regions. The positions can also under-sample the
+tails of the target, so the cap can be somewhat larger than one computed from exact draws of the
+target: on a banana-shaped target, up to about 1.4 times larger.
 
 After a cap, the step size of every block, and the adapted step size, are at most the cap:
 the step-size rule runs unchanged, but its step size is capped after every update. The windows
@@ -457,47 +481,60 @@ run at the capped step size, so the trajectory length follows from it. The cap b
 few directions, such as the curved coordinates of a banana or stiff directions that the inverse
 mass does not whiten, are far more curved than the bulk.
 
-The history from [`KineticSamplers.warmup_history`](@ref) holds the last cap as `curvature`: the
-steps per chain when it was measured, the adapted step size before it, the cap, the quantile
-``\lambda_q`` it used, the median, 0.9 and 0.99 quantiles and maximum of ``\lambda_{\max}``,
-the number of positions, the gradients per chain it cost, and ``\lambda_{\max}`` at each
-position, and as `caps` the steps per chain and step-size cap of every cap computed.
-`curvature_cap = false` turns the cap off. MAMS and WALNUTS, whose Metropolis correction makes
-their draws exact at any step size, reject `curvature_cap = true`.
+`KineticSamplers.warmup_history(adapter).fits.step_size` holds each cap (see
+[`KineticSamplers.CapRecord`](@ref)): the steps when it was measured, the step size before it,
+the cap, the quantile ``\lambda_q`` it used, the median, 0.9 and 0.99 quantiles and maximum of
+``\lambda_{\max}``, the number of positions, the gradients per chain it cost, and
+``\lambda_{\max}`` at each position. `Adaptation(N; step_size = StepSize())` runs MCLMC without
+the cap. MAMS and WALNUTS, whose Metropolis correction makes their draws exact at any step size,
+reject a cap.
+
+## The inverse mass
+
+[`LowRankMassAdaptation`](@ref), the default mass rule, fits a diagonal scale, then a low-rank
+correction from the geometric mean of the draw covariance and the inverse gradient covariance,
+keeping as many directions as the rank of the kernel's [`LowRankInverseMass`](@ref), at most
+`max_wide = 80` of them wider than the diagonal scale. With `stiff`, the fit also shrinks the
+inverse mass along stiff directions (see [`StiffDirections`](@ref)). Their Hessian-vector
+products are by default those of the target: of the log density on the host, which must then
+have them (see [`KineticSamplers.has_hessian_vector_product`](@ref)), and with Reactant those of
+the log density if it has them and otherwise forward-mode differentiation by Enzyme of its
+gradient, compiled. `StiffDirections(hvp)` uses `hvp` instead.
+
+The rule records the positions and gradients of evenly spaced steps on the host, spaced so that
+a segment's recording holds about `⌈2 max_fit_draws / K⌉` steps per chain (see
+[`LowRankMassAdaptation`](@ref) for the spacing, and `record_every` to set it). A fit uses at
+most `max_fit_draws ÷ K` evenly spaced steps from the newer share `1 - discard` (by default
+half) of the recording, all `K` chains at each, and keeps the inverse mass it starts from with
+fewer than `min_draws` draws. The fitted inverse mass has the same number of columns at every
+fit, with unit eigenvalues in the unused ones.
+
+[`DiagonalMassAdaptation`](@ref), walnutpie's estimate from discounted moments, and
+[`VarianceMass`](@ref), Stan's regularized variances, fit a diagonal inverse mass and record on
+the chains' backend.
 
 ## The trajectory length
 
-During adaptation the trajectory length is `trajectory_steps` times the step size for MAMS, or
-with `trajectory_steps = nothing` the kernel's. For MCLMC it starts at the kernel's, ``\sqrt d``
-by default.
+In the refit stage the trajectory length of MCLMC is the kernel's, and that of MAMS is 10 step
+sizes. A trajectory window, from [`trajectory_windows`](@ref), is a segment that adapts only the
+trajectory length, at the adapted step size and inverse mass, and fits it at its end. With
+`iterations` above 1 it fits every `steps` steps, each window running at the length the one
+before gave, and each fit uses the rows recorded over it and all the windows before it, so the
+estimates of the slowest times, which a single window underestimates and scatters most, rest on
+more steps. With `step` below 1, [`AutocorrelationTrajectory`](@ref) moves the trajectory length
+only part of the way to each fit, on a log scale, which damps the scatter of windows shorter
+than the slowest autocorrelation times. The slowest directions of a target can have
+autocorrelation times of many ``\sqrt d``, and at a trajectory length far below theirs the
+velocity refreshes turn the motion along them into a random walk; listing `:trajectory_length`
+in the segments of the refit stage fits it there too, so that those segments cover such
+directions faster.
 
-The rule `trajectory` sets the trajectory length the warmup ends with.
-[`FixedTrajectory`](@ref)`()` runs no window and keeps the trajectory length the adaptation
-ran with; with `trajectory_steps = nothing` that is the kernel's, so a warmup with
-`refits = ()` and `trajectory = FixedTrajectory()` retunes only the step size of a kernel.
-[`AutocorrelationTrajectory`](@ref), the default for MAMS and MCLMC, sets it from the
-autocorrelation times of windows, as described below, and any rule with a method of
+[`AutocorrelationTrajectory`](@ref), the default, sets the trajectory length from the
+autocorrelation times of a window; [`VarianceTrajectory`](@ref) sets it from the variances of
+the draws, as BlackJAX does; and any rule with a method of
 [`KineticSamplers.fit_trajectory_length`](@ref) sets it from what its own recorders record over
-the windows (see [Trajectory rules](@ref)). The windows below run for any rule but
-`FixedTrajectory`; the rest of this section describes `AutocorrelationTrajectory`.
- The slowest directions of a target can have autocorrelation
-times of many ``\sqrt d``, and at a trajectory length far below theirs the velocity refreshes
-turn the motion along them into a random walk, so an adaptation at ``\sqrt d`` throughout
-covers them slowly. With `refit_window` positive (0 by default), a refit window of
-`refit_window` steps per chain runs after each refit at the current step size and trajectory
-length, and the adaptation continues at the trajectory length it gives, or with
-`refit_trajectory_step = s` a fraction ``s`` of the way to it on a log scale,
-``L^{1-s} L_\mathrm{window}^s``, which damps the scatter of refit windows shorter than the
-slowest autocorrelation times. The refit windows do not count toward `num_warmup`; the history
-holds each in `refit_windows`, with the steps per chain of its refit.
-
-After the adaptation, `window_iterations` windows (one
-by default) of `window` steps per chain each run at the adapted step size ``h``, the first at the
-trajectory length the adaptation ended with and each later one at the length the one before
-gave. After the first, each window's autocorrelation times come from the rows recorded over it
-and all the windows before it, so the estimates of the slowest times, which a single window
-underestimates and scatters most, rest on more steps. Every window, refit windows included, is
-the phase `:window` in [`KineticSamplers.getstats`](@ref). A window records at every step:
+the window (see [Trajectory rules](@ref)). The rest of this section describes
+`AutocorrelationTrajectory`, whose window records at every step:
 
 - with `coordinates = m`, `m` evenly spaced coordinates (by default 1000 for MAMS; MCLMC
   by default records every coordinate as batch means, `coordinates = :all`, see below);
@@ -508,7 +545,7 @@ the phase `:window` in [`KineticSamplers.getstats`](@ref). A window records at e
 
 The integrated autocorrelation time ``\tau`` of each recorded row is estimated from all chains
 together, as in Stan (Vehtari et al. 2021), without rank normalization or splitting; the
-history holds the times of each window. With ``\gamma_t`` the mean over chains of the
+history holds the times of each window under `fits`. With ``\gamma_t`` the mean over chains of the
 autocovariance at lag ``t`` of each chain about its own mean, ``W`` the mean of the chains'
 variances and ``B/n`` the variance of the chain means over ``n`` steps, the autocorrelation at
 lag ``t \ge 1`` is
@@ -592,10 +629,8 @@ trajectory length of one window gave 99–100% (MCLMC, at the step size without 
 cap) and 85–104% (MAMS) of the smallest effective sample size per gradient of the best length on
 a grid from ``0.1\sqrt d`` to ``12.8\sqrt d``. One window is the default.
 
-For MAMS, whose acceptance depends on the trajectory length, a final phase of `final`
-steps per chain (10% of `num_warmup` by default; none for MCLMC) then adapts the step size
-again at that trajectory length. The windows and the final phase come after the `num_warmup`
-steps.
+For MAMS, whose acceptance depends on the trajectory length, the default schedule ends with a
+segment of `0.1N` steps that adapts the step size again at that trajectory length.
 
 ## MAMS chains
 

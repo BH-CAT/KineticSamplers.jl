@@ -38,7 +38,7 @@ function retuned_kernel(alg, target, Σ, K; n, block = 50)
     for (name, value) in pairs((; target, rngs, kernel, state, n, block))
         Core.eval(Retuning, :($name = $value))
     end
-    run_blocks(Retuning, julia_blocks("pooled.md", "Retuning after a run"))
+    run_blocks(Retuning, julia_blocks("adaptation.md", "Retuning after a run"))
     return @invokelatest Retuning.kernel
 end
 

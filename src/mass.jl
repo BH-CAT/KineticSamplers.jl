@@ -124,22 +124,21 @@ DiagonalMassAdaptation(; init_count = 4) =
                              min_draws = 12, max_fit_draws = 192)
 
 Fits the [`LowRankInverseMass`](@ref) of the params, keeping its rank and the element type of its
-columns, to the positions and gradients it records on the host, in element type `store_eltype`
-(by default that of the positions), less the oldest share `discard` of the blocks. The estimate,
-as in nutpie, is the diagonal scale `(var(θ) / var(∇log p))^(1/4)`, then, in that scale, the
-geometric mean of the regularized draw covariance and inverse gradient covariance (with `gamma`
-weighting the identity against the summed outer products). Its eigenvalues between
-`1 / eigval_cutoff` and `eigval_cutoff` are set to 1, and of the directions with the largest
-`|log λ|` it keeps as many as the rank holds, of which at most `max_wide` have `λ > 1`
-(`max_wide = nothing`: no limit). With `stiff = StiffDirections(...)`, each fit also shrinks the
-inverse mass along stiff directions found from Hessian-vector products at recorded draws (see
-[`StiffDirections`](@ref)). The fits convert the records to at least `Float64`; `Float32`
-records halve their memory for `Float64` positions but keep about 7 significant digits, so a
-coordinate whose spread is below about `1e-6` times its mean loses its variance to rounding. Of the `rank` columns, `stiff.directions` hold the stiff directions and the rest the
-directions fit from the draws, at most the dimension `d` or, for `d > 2 max_fit_draws`,
-`2 max_fit_draws`. Start the params from `LowRankInverseMass(diagonal; rank)`. A fit uses at most
-`max_fit_draws ÷ K` evenly spaced steps of `K` chains, and keeps the inverse mass it starts
-from with fewer than `min_draws` draws.
+columns; start the params from `LowRankInverseMass(diagonal; rank)`. The estimate, as in nutpie
+(see [The inverse mass](@ref)), is the diagonal scale `(var(θ) / var(∇log p))^(1/4)`, then, in
+that scale, the geometric mean of the draw covariance and the inverse gradient covariance, each
+regularized toward the identity with weight `gamma`. Its eigenvalues between `1 / eigval_cutoff`
+and `eigval_cutoff` are set to 1; of the directions with the largest `|log λ|` it keeps as many as
+the rank holds, at most `max_wide` of them with `λ > 1` (`nothing`: no limit), and at most `d`, or
+`2 max_fit_draws` for `d > 2 max_fit_draws`. `stiff = StiffDirections(...)` also shrinks the
+inverse mass along stiff directions, which take `stiff.directions` of the columns.
+
+It records positions and gradients on the host in element type `store_eltype` (by default that
+of the positions). The fits compute in at least `Float64`; `Float32` records halve the memory of
+`Float64` positions, but a coordinate whose spread is below about `1e-6` times its mean loses its
+variance to rounding. A fit drops the oldest share `discard` of the blocks, uses at most
+`max_fit_draws ÷ K` evenly spaced steps of `K` chains, and keeps the inverse mass it starts from
+with fewer than `min_draws` draws.
 
 With `record_every = nothing`, a recording of `steps` steps has the spacing
 `s = ⌈(1 - discard) steps / ⌈2 max_fit_draws / K⌉⌉`. Every recording records every `m`-th step

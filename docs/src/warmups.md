@@ -4,9 +4,11 @@ CurrentModule = KineticSamplers
 
 # Writing a warmup
 
-[`PooledAdaptation`](@ref) is the default warmup (see [Pooled adaptation](@ref)). To use another
-schedule, write it as a loop over [`KineticSamplers.run!`](@ref). The two below run any algorithm
-with a step size and an inverse mass, and adapt the step size after every `block` steps.
+[`Adaptation`](@ref) runs a schedule of segments (see [The warmup](@ref)), and the last section
+below writes the warmups of other samplers as schedules. A warmup outside its scope (see
+[Adaptations](@ref)) is a loop over [`KineticSamplers.run!`](@ref) with the tuners. The two loops
+below run any algorithm with a step size and an inverse mass, and adapt the step size after
+every `block` steps.
 
 ## A diagonal inverse mass from growing windows
 
@@ -152,10 +154,10 @@ kernel = mclmc_warmup!(rngs, ℓ, kernel, state; block = 50)
 
 With Reactant, pass a [`Target`](@ref) with the `AutoReactant` backend in place of `ℓ`.
 
-Unlike [`PooledAdaptation`](@ref), these loops do not restart stuck chains or limit the MCLMC
-step size by the curvature of the target. The low-rank loop holds the newer half of its records in
-host memory, which grows with the warmup, while `PooledAdaptation` holds at most `mass.capacity`
-draws.
+Unlike an [`Adaptation`](@ref), these loops do not restart stuck chains or limit the MCLMC step
+size by the curvature of the target. The low-rank loop keeps one step of every block, and holds
+the newer half of them in host memory, which grows with the warmup; in an `Adaptation`, the
+rule's spacing keeps about `⌈2 max_fit_draws / K⌉` steps per chain in each segment.
 
 ## Warmups in the style of other samplers
 
