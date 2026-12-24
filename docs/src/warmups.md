@@ -18,11 +18,11 @@ results.
 ```julia
 using KineticSamplers: KineticSamplers, RecordMoments
 
-struct VarianceMass end
+struct ShrunkVariance end
 
-KineticSamplers.recorders(::VarianceMass, alg) = (; moments = RecordMoments())
+KineticSamplers.recorders(::ShrunkVariance, alg) = (; moments = RecordMoments())
 
-function KineticSamplers.fit_inverse_mass!!(::VarianceMass, target, recorded, previous)
+function KineticSamplers.fit_inverse_mass!!(::ShrunkVariance, target, recorded, previous)
     (; sums, square_sums, steps) = recorded.moments    # d × K, d × K and K
     n = sum(steps)
     means = sum(sums; dims = 2) ./ n
@@ -31,29 +31,33 @@ function KineticSamplers.fit_inverse_mass!!(::VarianceMass, target, recorded, pr
 end
 ```
 
-A [`KineticSamplers.InverseMassTuner`](@ref) records what the rule needs over the blocks of a
-window, and [`KineticSamplers.fit_inverse_mass!!`](@ref) fits it. `windows` counts blocks:
+[`KineticSamplers.tuner`](@ref) makes a tuner of a rule for a params field. The mass tuner's
+`recording` records what the rule needs over the blocks of a window,
+[`KineticSamplers.fit!!`](@ref) fits it, and [`KineticSamplers.restart!!`](@ref) with no
+changed fields starts the recording afresh. The step-size tuner is updated after each block by
+[`KineticSamplers.tune!!`](@ref), and [`KineticSamplers.adapted`](@ref) writes the step size to
+sample with and restarts the tuner from it. `windows` counts blocks:
 
 ```julia
-using KineticSamplers: InverseMassTuner, RecordStats, StepSizeTuner, adapted_step_size,
-    fit_inverse_mass!!, run!, tune!!
+using KineticSamplers: RecordStats, StepSize, adapted, fit!!, restart!!, run!, tune!!, tuner
 
 function windowed_warmup!(
         rngs, target, kernel, state; block, windows = [15, 5, 10, 20, 40, 100, 10],
-        mass = VarianceMass(),
+        mass = ShrunkVariance(),
     )
     record = (; stats = RecordStats())
+    kernel, steps = tuner(StepSize(), :step_size, kernel, state, target)
+    kernel, masses = tuner(mass, :inverse_mass, kernel, state, target)
     for (i, blocks) in enumerate(windows)
-        steps = StepSizeTuner(kernel.alg, kernel.params.step_size)
-        masses = InverseMassTuner(mass, kernel)
         for _ in 1:blocks
             (; stats) = run!(rngs, target, kernel, state, block; record, masses.recording)
             kernel = tune!!(kernel, steps, stats)
         end
-        kernel = adapted_step_size(kernel, steps)
+        kernel = adapted(kernel, steps, target)
         if 1 < i < length(windows)
-            kernel = fit_inverse_mass!!(kernel, masses, target)
+            kernel = fit!!(kernel, masses, target)
         end
+        kernel = restart!!(kernel, masses, state, target, ())
     end
     return kernel
 end
@@ -63,27 +67,27 @@ end
 
 As in nutpie, this fits a [`LowRankInverseMass`](@ref) often, after the blocks in `fits`, from the
 draws and gradients at the ends of the newer half of the blocks so far. The rule's recorders ask
-for that half, so the tuner frees the older blocks:
+for that half, so the tuner frees the older blocks. The kernel starts from a
+`LowRankInverseMass(diagonal; rank)`, whose rank the fits keep:
 
 ```julia
-using KineticSamplers: HistoryMassAdaptation, init_inverse_mass
+using KineticSamplers: LowRankMassAdaptation
 
 function low_rank_warmup!(
         rngs, target, kernel, state; block, blocks = 200, fits = [10:2:60; 70:10:160],
-        mass = HistoryMassAdaptation(; max_rank = 100, max_wide = 80, record_every = block),
+        mass = LowRankMassAdaptation(; record_every = block),
     )
     record = (; stats = RecordStats())
-    steps = StepSizeTuner(kernel.alg, kernel.params.step_size)
-    masses = InverseMassTuner(mass, kernel)
-    kernel = init_inverse_mass(kernel, masses, target)
+    kernel, steps = tuner(StepSize(), :step_size, kernel, state, target)
+    kernel, masses = tuner(mass, :inverse_mass, kernel, state, target)
     for b in 1:blocks
         (; stats) = run!(rngs, target, kernel, state, block; record, masses.recording)
         kernel = tune!!(kernel, steps, stats)
         if b in fits
-            kernel = fit_inverse_mass!!(kernel, masses, target)
+            kernel = fit!!(kernel, masses, target)
         end
     end
-    return adapted_step_size(kernel, steps)
+    return adapted(kernel, steps, target)
 end
 ```
 
@@ -91,24 +95,23 @@ Either loop takes any mass rule. While a rule has too few draws, the inverse mas
 
 ## Fitting the trajectory length
 
-An [`MCLMC`](@ref) kernel also has a trajectory length. After the low-rank loop, a
-[`KineticSamplers.TrajectoryTuner`](@ref) records a window of blocks at the adapted step size and
-inverse mass, and [`KineticSamplers.fit_trajectory_length!!`](@ref) fits the trajectory length
-from it by a trajectory rule (see [`AutocorrelationTrajectory`](@ref)):
+An [`MCLMC`](@ref) kernel also has a trajectory length. After the low-rank loop, the tuner of a
+trajectory rule (see [`AutocorrelationTrajectory`](@ref)) records a window of blocks at the
+adapted step size and inverse mass, and `fit!!` fits the trajectory length from it:
 
 ```julia
-using KineticSamplers: AutocorrelationTrajectory, TrajectoryTuner, fit_trajectory_length!!
+using KineticSamplers: AutocorrelationTrajectory
 
 function mclmc_warmup!(
         rngs, target, kernel, state; block, window_blocks = 30,
         trajectory = AutocorrelationTrajectory(),
     )
     kernel = low_rank_warmup!(rngs, target, kernel, state; block)
-    lengths = TrajectoryTuner(trajectory, kernel, state)
+    kernel, lengths = tuner(trajectory, :trajectory_length, kernel, state, target)
     for _ in 1:window_blocks
         run!(rngs, target, kernel, state, block; record = (;), lengths.recording)
     end
-    return fit_trajectory_length!!(kernel, lengths)
+    return fit!!(kernel, lengths, target)
 end
 ```
 
@@ -139,9 +142,10 @@ A step of [`MCLMC`](@ref) is one integrator step rather than a trajectory, so it
 blocks:
 
 ```julia
-using KineticSamplers: IsokineticParams, MCLMC
+using KineticSamplers: IsokineticParams, LowRankInverseMass, MCLMC
 
-kernel = KineticKernel(MCLMC(), IsokineticParams(sqrt(d) / 4, sqrt(d), ones(d)))
+inverse_mass = LowRankInverseMass(ones(d); rank = d)
+kernel = KineticKernel(MCLMC(), IsokineticParams(sqrt(d) / 4, sqrt(d), inverse_mass))
 state = init(rngs, ℓ, kernel, Θ)
 kernel = mclmc_warmup!(rngs, ℓ, kernel, state; block = 50)
 ```
@@ -152,3 +156,134 @@ Unlike [`PooledAdaptation`](@ref), these loops do not restart stuck chains or li
 step size by the curvature of the target. The low-rank loop holds the newer half of its records in
 host memory, which grows with the warmup, while `PooledAdaptation` holds at most `mass.capacity`
 draws.
+
+## Warmups in the style of other samplers
+
+An [`Adaptation`](@ref) runs a schedule of segments, so the warmups of other samplers are
+schedules with rules. `whole` rounds a length to whole blocks:
+
+```julia
+using KineticSamplers: Adaptation, Segment, DualAveraging,
+    EnergyNewton, MAMS, MicroSteps, VarianceTrajectory, walnutpie_step_size_rule, init_adaptation, warmup!
+
+whole(steps, block) = block * max(1, round(Int, steps / block))
+```
+
+**Stan.** An initial buffer of 75 steps, windows that start at 25 steps and double, the last
+stretched to meet a terminal buffer of 50 steps, and below 150 steps a split of 15%, 75% and
+10%, as Stan does. Each window ends with a fit of the regularized variances of its draws. Stan
+runs one chain at `block = 1`; with several chains, a block of 5 gives Stan's schedule in whole
+blocks.
+
+```julia
+function stan(N; block = 1)
+    init, term, base = 75, 50, 25
+    if init + term + base > N
+        init, term = round(Int, 0.15N), round(Int, 0.1N)
+        base = N - init - term
+    end
+    windows, start, size, stop = Int[], init, base, N - term
+    while start < stop
+        window = start + 3size > stop ? stop - start : size
+        push!(windows, window)
+        start += window
+        size *= 2
+    end
+    return [
+        Segment(whole(init, block), :step_size);
+        [Segment(whole(w, block), :step_size, :inverse_mass) for w in windows];
+        Segment(whole(term, block), :step_size)
+    ]
+end
+
+stan_rules = (; inverse_mass = KineticSamplers.VarianceMass(), step_size = StepSize(DualAveraging()))
+```
+
+`stan(1000)` has segments of 75, 25, 50, 100, 200, 500 and 50 steps, the five windows
+adapting the inverse mass with the step size. For [`MCLMC`](@ref), whose step is one integrator step, a
+longer warmup and a trajectory window follow:
+`[stan(10_000; block = 10); trajectory_windows(1500)]` with
+`trajectory_length = AutocorrelationTrajectory()`.
+
+**BlackJAX MCLMC** (`mclmc_find_L_and_step_size` with diagonal preconditioning and its ESS
+stage; `N` is the number of sampling steps). The second segment fits the inverse mass and then
+the trajectory length from the variances in the new preconditioned coordinates; the last fits
+it again from autocorrelation times:
+
+```julia
+blackjax_mclmc(N; block = 10) = [
+    Segment(whole(0.1N, block), :step_size),
+    Segment(whole(0.1N, block), :step_size, :inverse_mass, :trajectory_length),
+    Segment(whole(0.033N, block), :step_size),
+    Segment(
+        whole(0.1N, block), :trajectory_length;
+        trajectory_length = AutocorrelationTrajectory(; factor = 0.4, quantile = :mean),
+    ),
+]
+
+blackjax_mclmc_rules = (;
+    inverse_mass = KineticSamplers.VarianceMass(), trajectory_length = VarianceTrajectory(),
+    step_size = StepSize(EnergyNewton(); target = 5.0e-4),
+)
+```
+
+**BlackJAX MAMS** (`adjusted_mclmc_find_L_and_step_size` defaults): the trajectory length is two
+steps while the step size is tuned, and no trajectory rule runs:
+
+```julia
+blackjax_mams(N; block = 1) = [
+    Segment(whole(0.1N, block), :step_size),
+    Segment(whole(0.1N, block), :inverse_mass),
+    Segment(whole(0.1N, block), :step_size),
+]
+
+blackjax_mams_rules = (;
+    inverse_mass = KineticSamplers.VarianceMass(),
+    step_size = StepSize(DualAveraging(); target = 0.9, trajectory_steps = 2),
+)
+```
+
+**nutpie-like.** Frequent fits that only update the inverse mass, then a last stretch of step-size
+tuning:
+
+```julia
+nutpie(N) = [Segment(N - 150, :step_size, :inverse_mass; every = 10, restart = false), Segment(150, :step_size)]
+nutpie_rules = (; inverse_mass = KineticSamplers.DiagonalMassAdaptation())
+```
+
+**walnutpie.** One chain, a fit after every step, and the micro steps tuned as well; the last 100
+steps tune the step size and micro steps for the final inverse mass:
+
+```julia
+walnutpie(N) = [
+    Segment(N - 100, :step_size, :min_micro_steps, :inverse_mass; every = 1, restart = false),
+    Segment(100, :step_size, :min_micro_steps),
+]
+walnutpie_rules = (;
+    step_size = StepSize(walnutpie_step_size_rule()),
+    inverse_mass = KineticSamplers.DiagonalMassAdaptation(), min_micro_steps = MicroSteps(),
+)
+```
+
+Each runs as any other adaptation:
+
+```julia
+function adapted_kernel(alg, params, adaptation, Θ)
+    rngs = Xoshiro.(axes(Θ, 2))
+    kernel = KineticKernel(alg, params)
+    state = init(rngs, ℓ, kernel, Θ)
+    adapter = init_adaptation(rngs, ℓ, kernel, adaptation, state)
+    return warmup!(rngs, adapter, state, ℓ)
+end
+
+d = size(Θ, 1)
+walnuts, mclmc = WalnutsParams(0.5, ones(d)), IsokineticParams(sqrt(d) / 4, sqrt(d), ones(d))
+adapted_kernel(WALNUTS(), walnuts, Adaptation(stan(1000); stan_rules...), Θ[:, 1:1])
+adapted_kernel(MCLMC(), mclmc, Adaptation(blackjax_mclmc(2000); blackjax_mclmc_rules...), Θ[:, 1:1])
+adapted_kernel(
+    MAMS(), IsokineticParams(sqrt(d) / 5, sqrt(d), ones(d)),
+    Adaptation(blackjax_mams(1000); block = 1, blackjax_mams_rules...), Θ[:, 1:1]
+)
+adapted_kernel(WALNUTS(), walnuts, Adaptation(nutpie(1000); block = 10, nutpie_rules...), Θ)
+adapted_kernel(WALNUTS(), walnuts, Adaptation(walnutpie(500); block = 1, walnutpie_rules...), Θ[:, 1:1])
+```

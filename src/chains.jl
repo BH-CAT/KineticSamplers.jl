@@ -148,7 +148,7 @@ Rebuilt{W}(fields::F) where {W, F} = Rebuilt{W, F}(fields)
 skeleton(x::Union{AbstractArray, Number}) = Leaf()
 skeleton(x::Tuple) = map(skeleton, x)
 skeleton(x::NamedTuple{K}) where {K} = NamedTuple{K}(map(skeleton, values(x)))
-skeleton(x) = Rebuilt{constructor(typeof(x))}(map(skeleton, fields(x)))
+skeleton(x) = isempty(leaves(x)) ? x : Rebuilt{constructor(typeof(x))}(map(skeleton, fields(x)))
 
 constructor(::Type{T}) where {T} = Base.typename(T).wrapper
 
@@ -180,6 +180,9 @@ rebuild_from(template, new_leaves) = first(rebuild(skeleton(template), Tuple(new
 to_host(x) = isempty(leaves(x)) ? x : rebuild_from(x, map(host_leaf, leaves(x)))
 host_leaf(x::AbstractArray) = Array(x)
 host_leaf(x::Number) = x
+
+# `mass` with its arrays on the host, without a copy of those already there.
+on_host(mass) = rebuild_from(mass, map(x -> convert(Array, x), leaves(mass)))
 
 # The values of `xs`, one per chain, stacked leaf by leaf along a new trailing dimension.
 function stack_chains(xs)

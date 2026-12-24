@@ -1,5 +1,5 @@
-# Compares posteriordb reference draws with WALNUTS (with and without a relaxed opening phase of
-# adaptation) and with AdvancedHMC's NUTS under Stan's windowed adaptation.
+# Compares posteriordb reference draws with WALNUTS, MAMS and MCLMC and with AdvancedHMC's NUTS
+# under Stan's windowed adaptation.
 #
 #     julia -t 8 --project=benchmark/posteriordb benchmark/posteriordb/run.jl [posterior ...]
 #
@@ -41,7 +41,6 @@ const N_CHAINS = 4
 const N_WARMUP = 1000
 const N_DRAWS = 1000
 const Z_FLAG = 4
-const N_OPENING = 75
 const ISOKINETIC_GRADS = 50_000
 const SEED_OFFSET = parse(Int, get(ENV, "WALNUTS_PDB_SEED_OFFSET", "0"))
 """
@@ -53,29 +52,23 @@ end
 
 const SAMPLERS = (
     "walnuts" => (args...) -> run_walnuts(args...),
-    "walnuts_relaxed" => (args...) -> run_walnuts(args...; opening = N_OPENING),
-    "walnuts_relaxed90" =>
-        (args...) -> run_walnuts(args...; opening = N_OPENING, target_accept = 0.9),
-    "walnuts_relaxed95" =>
-        (args...) -> run_walnuts(args...; opening = N_OPENING, target_accept = 0.95),
     "walnuts_da_gen" => (args...) -> run_walnuts(
-        args...; opening = N_OPENING, step_size_rule = KineticSamplers.DualAveraging(),
-        uturn = KineticSamplers.GeneralizedUTurn()
+        args...; step_size_rule = KineticSamplers.DualAveraging(), uturn = KineticSamplers.GeneralizedUTurn()
     ),
     "walnuts_da_gen_lowrank" => (args...) -> run_walnuts(
-        args...; opening = N_OPENING, step_size_rule = KineticSamplers.DualAveraging(),
+        args...; step_size_rule = KineticSamplers.DualAveraging(),
         uturn = KineticSamplers.GeneralizedUTurn(), low_rank = true
     ),
     "walnuts_da_gen_h8" => (args...) -> run_walnuts(
-        args...; opening = N_OPENING, step_size_rule = KineticSamplers.DualAveraging(),
+        args...; step_size_rule = KineticSamplers.DualAveraging(),
         uturn = KineticSamplers.GeneralizedUTurn(), max_step_halvings = 8
     ),
     "walnuts_da_gen_h10" => (args...) -> run_walnuts(
-        args...; opening = N_OPENING, step_size_rule = KineticSamplers.DualAveraging(),
+        args...; step_size_rule = KineticSamplers.DualAveraging(),
         uturn = KineticSamplers.GeneralizedUTurn(), max_step_halvings = 10
     ),
     "walnuts_da_gen_lowrank_h10" => (args...) -> run_walnuts(
-        args...; opening = N_OPENING, step_size_rule = KineticSamplers.DualAveraging(),
+        args...; step_size_rule = KineticSamplers.DualAveraging(),
         uturn = KineticSamplers.GeneralizedUTurn(), low_rank = true, max_step_halvings = 10
     ),
     "walnuts_defaults" => (args...) -> run_walnuts(args...; defaults = true),
@@ -86,45 +79,28 @@ const SAMPLERS = (
     "walnuts_iso_h1" => (args...) -> run_walnuts(
         args...; defaults = true, dynamics = KineticSamplers.IsokineticDynamics(), max_step_halvings = 1
     ),
+    "walnuts_defaults_m1" => (args...) -> run_walnuts(
+        args...; defaults = true, adapt_min_micro_steps = false
+    ),
     "mams_autocorr" => (args...) -> run_isokinetic(args...; alg = KineticSamplers.MAMS(; integrator = KineticSamplers.McLachlan())),
     "mams_autocorr_lowrank" => (args...) -> run_isokinetic(
         args...; alg = KineticSamplers.MAMS(; integrator = KineticSamplers.McLachlan()), low_rank = true
     ),
-    "mams_fixed" => (args...) -> run_isokinetic(args...; alg = KineticSamplers.MAMS(; integrator = KineticSamplers.McLachlan()), trajectory = KineticSamplers.FixedTrajectory()),
+    "mams_fixed" => (args...) -> run_isokinetic(args...; alg = KineticSamplers.MAMS(; integrator = KineticSamplers.McLachlan()), trajectory = nothing),
     "mams_fixed_lowrank" => (args...) -> run_isokinetic(
-        args...; alg = KineticSamplers.MAMS(; integrator = KineticSamplers.McLachlan()), trajectory = KineticSamplers.FixedTrajectory(), low_rank = true
+        args...; alg = KineticSamplers.MAMS(; integrator = KineticSamplers.McLachlan()), trajectory = nothing, low_rank = true
     ),
     "mclmc_autocorr" => (args...) -> run_isokinetic(args...; alg = KineticSamplers.MCLMC(; integrator = KineticSamplers.McLachlan())),
     "mclmc_autocorr_lowrank" => (args...) -> run_isokinetic(
         args...; alg = KineticSamplers.MCLMC(; integrator = KineticSamplers.McLachlan()), low_rank = true
     ),
-    "mclmc_fixed" => (args...) -> run_isokinetic(args...; alg = KineticSamplers.MCLMC(; integrator = KineticSamplers.McLachlan()), trajectory = KineticSamplers.FixedTrajectory()),
+    "mclmc_fixed" => (args...) -> run_isokinetic(args...; alg = KineticSamplers.MCLMC(; integrator = KineticSamplers.McLachlan()), trajectory = nothing),
     "mams_fixed_lowrank_leapfrog" => (args...) -> run_isokinetic(
-        args...; alg = KineticSamplers.MAMS(; integrator = KineticSamplers.Leapfrog()), trajectory = KineticSamplers.FixedTrajectory(),
+        args...; alg = KineticSamplers.MAMS(; integrator = KineticSamplers.Leapfrog()), trajectory = nothing,
         low_rank = true
     ),
     "mclmc_autocorr_lowrank_leapfrog" => (args...) -> run_isokinetic(
         args...; alg = KineticSamplers.MCLMC(; integrator = KineticSamplers.Leapfrog()), low_rank = true
-    ),
-    "mams_autocorr_lowrank_noopening" => (args...) -> run_isokinetic(
-        args...; alg = KineticSamplers.MAMS(; integrator = KineticSamplers.McLachlan()), low_rank = true, opening = 0
-    ),
-    "mclmc_autocorr_lowrank_noopening" => (args...) -> run_isokinetic(
-        args...; alg = KineticSamplers.MCLMC(; integrator = KineticSamplers.McLachlan()), low_rank = true, opening = 0
-    ),
-    "walnuts_defaults_m1" => (args...) -> run_walnuts(
-        args...; defaults = true, adapt_min_micro_steps = false
-    ),
-    "walnuts_da_mean" => (args...) -> run_walnuts(
-        args...; opening = N_OPENING, step_size_rule = KineticSamplers.DualAveraging(),
-        step_size_update = :transition, uturn = KineticSamplers.GeneralizedUTurn(), low_rank = true
-    ),
-    "walnuts_da_macro" => (args...) -> run_walnuts(
-        args...; opening = N_OPENING, step_size_rule = KineticSamplers.DualAveraging(),
-        step_size_update = :macro_step, uturn = KineticSamplers.GeneralizedUTurn(), low_rank = true
-    ),
-    "walnuts_adam_macro" => (args...) -> run_walnuts(
-        args...; opening = N_OPENING, uturn = KineticSamplers.GeneralizedUTurn(), low_rank = true
     ),
     "pooled_mclmc" => Pooled(
         (args...) -> run_pooled(
@@ -224,89 +200,138 @@ function initial_point(rng, problem)
 end
 
 """
-MAMS or MCLMC tuned by `KineticSamplers.warmup` (1000 MAMS transitions or 5000 MCLMC steps), then
-enough draws for about `ISOKINETIC_GRADS` sampling gradients per chain (1000 to 50,000 draws).
+    start_params(alg, d, inverse_mass)
+
+The parameters the warmups of `alg` in `d` dimensions start from: step size 1 for WALNUTS,
+`√d / 5` for MAMS and `√d / 4` for MCLMC, and trajectory length `√d`.
+"""
+start_params(::KineticSamplers.WALNUTS, d, inverse_mass) = KineticSamplers.WalnutsParams(1.0, inverse_mass)
+start_params(::KineticSamplers.MAMS, d, inverse_mass) = KineticSamplers.IsokineticParams(sqrt(d) / 5, sqrt(d), inverse_mass)
+start_params(::KineticSamplers.MCLMC, d, inverse_mass) = KineticSamplers.IsokineticParams(sqrt(d) / 4, sqrt(d), inverse_mass)
+
+"""
+    start_inverse_mass(d, low_rank)
+
+A unit inverse mass in `d` dimensions, low-rank (of rank at most 100) when `low_rank`.
+"""
+start_inverse_mass(d, low_rank) = low_rank ? KineticSamplers.LowRankInverseMass(ones(d); rank = min(d, 100)) : ones(d)
+
+"""
+    warmed_chains(rngs, ℓ, alg, params, adaptation, Θ)
+
+The chains of `alg` started from the columns of `Θ` at `params` after the warmup
+`adaptation`, as `(chains, kernel, stats, history)`: the kernel it tunes, the stats of every
+warmup step by name, each `steps × chains`, and its `KineticSamplers.warmup_history`.
+"""
+function warmed_chains(rngs, ℓ, alg, params, adaptation, Θ)
+    kernel = KineticSamplers.KineticKernel(alg, params)
+    chains = KineticSamplers.init(rngs, ℓ, kernel, Θ)
+    record = (; stats = KineticSamplers.RecordStats(; storage = KineticSamplers.Host()))
+    adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, adaptation, chains; record)
+    kernel = KineticSamplers.warmup!(rngs, adapter, chains, ℓ)
+    segments = [r.stats for r in KineticSamplers.recorded(adapter)]
+    stats = map((columns...) -> reduce(vcat, columns), segments...)
+    return chains, kernel, stats, KineticSamplers.warmup_history(adapter)
+end
+
+"""
+MAMS or MCLMC tuned by `KineticSamplers.Adaptation` (1000 MAMS transitions or 5000 MCLMC steps)
+with `trajectory` fitting the trajectory length (`nothing` keeps it at `√d`), then enough draws
+for about `ISOKINETIC_GRADS` sampling gradients per chain (1000 to 50,000 draws).
 """
 function run_isokinetic(
-        problem, θ0, chain; alg, trajectory = KineticSamplers.AutocorrelationTrajectory(),
-        low_rank = false, opening = 75
+        problem, θ0, chain; alg, trajectory = KineticSamplers.AutocorrelationTrajectory(), low_rank = false
     )
-    rng = Xoshiro(SEED_OFFSET + chain)
+    rngs = [Xoshiro(SEED_OFFSET + chain)]
     num_warmup = alg isa KineticSamplers.MAMS ? 1000 : 5000
+    d = length(θ0)
     mass = low_rank ? KineticSamplers.LowRankMassAdaptation() : KineticSamplers.DiagonalMassAdaptation()
-    adapt = KineticSamplers.IsokineticAdaptation(num_warmup; opening, trajectory, mass)
+    adaptation = KineticSamplers.Adaptation(num_warmup; inverse_mass = mass, trajectory_length = trajectory)
     ℓ = CountedProblem(problem)
     warmup_time = @elapsed begin
-        state, params, traces = KineticSamplers.warmup(rng, ℓ, adapt, alg, copy(θ0))
+        chains, kernel, warmup, _ = warmed_chains(
+            rngs, ℓ, alg, start_params(alg, d, start_inverse_mass(d, low_rank)), adaptation, reshape(copy(θ0), :, 1)
+        )
     end
+    params = KineticSamplers.to_host(kernel.params)
     warmup_calls = ℓ.num_grads
-    warmup_grads = sum(sum(t.num_grads) for t in traces)
     grads_per_draw = KineticSamplers.gradients_per_step(alg) *
         (alg isa KineticSamplers.MAMS ? max(params.trajectory_length / params.step_size, 1) : 1)
     n = clamp(round(Int, ISOKINETIC_GRADS / grads_per_draw), 1000, 50_000)
     @info "chain $chain: step size $(params.step_size), trajectory length $(params.trajectory_length), $n draws"
     sampling_time = @elapsed begin
-        trace = sample_chain(rng, ℓ, alg, params, state, n)
+        trace = sample_chain(rngs, ℓ, kernel, chains, n)
     end
     failed(t) = haskey(t, :leaf_failed) ? count(t.leaf_failed) :
         alg isa KineticSamplers.MAMS ? count(!, t.accepted) : count(t.diverged)
     return (;
-        positions = trace.positions, warmup_time, sampling_time, warmup_grads,
+        positions = trace.positions, warmup_time, sampling_time, warmup_grads = sum(warmup.num_grads),
         sampling_grads = sum(trace.num_grads), warmup_calls,
         sampling_calls = ℓ.num_grads - warmup_calls, ℓ.num_errors, ℓ.first_error,
         params.step_size, min_micro_steps = 1, mean_depth = 0.0,
-        divergences = failed(trace), warmup_divergences = sum(failed(t) for t in traces),
+        divergences = failed(trace), warmup_divergences = failed(warmup),
         mean_accept = alg isa KineticSamplers.MAMS ? mean(trace.accept_prob) :
             var(trace.energy_error) / length(θ0),
     )
 end
 
 """
-WALNUTS with `KineticSamplers.init`'s defaults (unit inverse mass, step size 1) and `N_WARMUP`
-adaptation iterations, the first `opening` of them relaxed; `step_size_rule` is an
+    walnuts_adaptation(alg; defaults, target_accept, step_size_rule, low_rank, adapt_min_micro_steps)
+
+The `N_WARMUP`-step `KineticSamplers.Adaptation` of WALNUTS: the default step-size rule and a
+low-rank inverse mass with `defaults`, otherwise the step size by the Optimisers.jl rule
+`step_size_rule` and a low-rank or diagonal inverse mass by `low_rank`; with
+`adapt_min_micro_steps`, the micro steps per macro step adapt with the step size.
+"""
+function walnuts_adaptation(alg; defaults, target_accept, step_size_rule, low_rank, adapt_min_micro_steps)
+    step_size = KineticSamplers.StepSize(defaults ? nothing : step_size_rule; target = target_accept)
+    inverse_mass = defaults || low_rank ? KineticSamplers.LowRankMassAdaptation() :
+        KineticSamplers.DiagonalMassAdaptation()
+    adapt_min_micro_steps || return KineticSamplers.Adaptation(N_WARMUP; step_size, inverse_mass)
+    block = KineticSamplers.default_block(alg, N_WARMUP)
+    schedule = KineticSamplers.refit_stage(N_WARMUP; block, fields = (:step_size, :min_micro_steps))
+    return KineticSamplers.Adaptation(
+        schedule; block, step_size, inverse_mass, min_micro_steps = KineticSamplers.MicroSteps()
+    )
+end
+
+"""
+WALNUTS from unit inverse mass and step size 1 (`√d` for isokinetic dynamics) with the
+`N_WARMUP`-step adaptation of `walnuts_adaptation`; `step_size_rule` is an
 Optimisers.jl rule, and `low_rank` adapts a low-rank inverse mass. With `defaults`, the
-package's `WALNUTS()` and `WalnutsAdaptation(N_WARMUP)` instead.
+package's `WALNUTS()` and the rules of its default adaptation instead; `adapt_min_micro_steps`
+adds `MicroSteps` to either.
 """
 function run_walnuts(
-        problem, θ0, chain; opening = 0, target_accept = 0.8,
+        problem, θ0, chain; target_accept = 0.8,
         step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
-        step_size_update = KineticSamplers.default_step_size_update(step_size_rule),
         low_rank = false, uturn = KineticSamplers.EndpointUTurn(), max_step_halvings = 5,
         defaults = false, adapt_min_micro_steps = true,
         dynamics = KineticSamplers.EuclideanDynamics()
     )
-    rng = Xoshiro(SEED_OFFSET + chain)
+    rngs = [Xoshiro(SEED_OFFSET + chain)]
     alg = defaults ? KineticSamplers.WALNUTS(; dynamics, max_step_halvings) :
         KineticSamplers.WALNUTS(; uturn, max_step_halvings, dynamics)
-    adapt = defaults ?
-        KineticSamplers.WalnutsAdaptation(N_WARMUP; adapt_min_micro_steps, target_accept) :
-        KineticSamplers.WalnutsAdaptation(
-            N_WARMUP; target_accept, step_size_rule, step_size_update, opening,
-            mass = low_rank ? KineticSamplers.LowRankMassAdaptation() :
-            KineticSamplers.DiagonalMassAdaptation()
-        )
+    adaptation = walnuts_adaptation(alg; defaults, target_accept, step_size_rule, low_rank, adapt_min_micro_steps)
+    d = length(θ0)
+    h0 = dynamics isa KineticSamplers.IsokineticDynamics ? sqrt(d) : 1.0
+    params = KineticSamplers.WalnutsParams(h0, start_inverse_mass(d, defaults || low_rank))
     ℓ = CountedProblem(problem)
     warmup_time = @elapsed begin
-        h0 = dynamics isa KineticSamplers.IsokineticDynamics ? sqrt(length(θ0)) : 1.0
-        astate, wtrace = KineticSamplers.run(
-            rng, ℓ, adapt, alg,
-            KineticSamplers.init(rng, ℓ, adapt, alg, copy(θ0); step_size = h0), N_WARMUP
-        )
+        chains, kernel, warmup, history = warmed_chains(rngs, ℓ, alg, params, adaptation, reshape(copy(θ0), :, 1))
     end
-    @info "chain $chain step size: warmup max $(maximum(wtrace.step_size)), final $(KineticSamplers.parameters(adapt, astate).step_size)"
-    warmup_grads = sum(wtrace.num_grads)
-    warmup_leaf_failures = sum(wtrace.leaf_failed)
+    params = KineticSamplers.to_host(kernel.params)
+    @info "chain $chain step size: warmup max $(maximum(history.tuned.step_size.value)), final $(params.step_size)"
     warmup_calls = ℓ.num_grads
-    params = KineticSamplers.parameters(adapt, astate)
     sampling_time = @elapsed begin
-        trace = sample_chain(rng, ℓ, alg, params, astate.state, N_DRAWS)
+        trace = sample_chain(rngs, ℓ, kernel, chains, N_DRAWS)
     end
     return (;
-        positions = trace.positions, warmup_time, sampling_time, warmup_grads,
+        positions = trace.positions, warmup_time, sampling_time, warmup_grads = sum(warmup.num_grads),
         sampling_grads = sum(trace.num_grads), warmup_calls,
         sampling_calls = ℓ.num_grads - warmup_calls, ℓ.num_errors, ℓ.first_error,
         params.step_size, params.min_micro_steps, mean_depth = mean(trace.depth),
-        leaf_failures = sum(trace.leaf_failed), warmup_leaf_failures,
+        leaf_failures = sum(trace.leaf_failed), warmup_leaf_failures = sum(warmup.leaf_failed),
         mean_accept = mean(trace.accept_stat),
     )
 end
@@ -364,18 +389,23 @@ total_error_mclmc(problem, integrator) = KineticSamplers.MCLMC(;
 
 """
 MAMS, MCLMC or WALNUTS with one set of parameters for all `N_CHAINS` chains, tuned by
-`KineticSamplers.warmup` with `PooledAdaptation(num_warmup)` steps per chain, then `N_DRAWS`
+`KineticSamplers.Adaptation(num_warmup)` steps per chain, then `N_DRAWS`
 WALNUTS draws or about `ISOKINETIC_GRADS` sampling gradients per chain (1000 to 50,000 draws)
 for MAMS and MCLMC. The chains step in turn on one thread, so each chain is given a share of
 the total time.
 """
-function run_pooled(problem, inits; alg, num_warmup, curvature_cap = nothing)
+function run_pooled(problem, inits; alg, num_warmup, curvature_cap = true)
     rngs = [Xoshiro(SEED_OFFSET + chain) for chain in 1:N_CHAINS]
-    adapt = KineticSamplers.PooledAdaptation(num_warmup; curvature_cap)
+    adaptation = curvature_cap ? KineticSamplers.Adaptation(num_warmup) :
+        KineticSamplers.Adaptation(num_warmup; step_size = KineticSamplers.StepSize())
     ℓ = CountedProblem(problem)
+    d = LogDensityProblems.dimension(ℓ)
     warmup_time = @elapsed begin
-        chains, params, history = KineticSamplers.warmup(rngs, ℓ, adapt, alg, reduce(hcat, inits))
+        chains, kernel, _, history = warmed_chains(
+            rngs, ℓ, alg, start_params(alg, d, start_inverse_mass(d, true)), adaptation, reduce(hcat, inits)
+        )
     end
+    params = KineticSamplers.to_host(kernel.params)
     warmup_calls = ℓ.num_grads
     walnuts = alg isa KineticSamplers.WALNUTS
     n = if walnuts
@@ -385,9 +415,9 @@ function run_pooled(problem, inits; alg, num_warmup, curvature_cap = nothing)
             (alg isa KineticSamplers.MAMS ? max(params.trajectory_length / params.step_size, 1) : 1)
         clamp(round(Int, ISOKINETIC_GRADS / grads_per_draw), 1000, 50_000)
     end
-    @info "pooled $(nameof(typeof(alg))): step size $(params.step_size), $(count(history.refit)) refits, $n draws"
+    @info "pooled $(nameof(typeof(alg))): step size $(params.step_size), $(length(history.block)) blocks, $n draws"
     sampling_time = @elapsed begin
-        recorded = KineticSamplers.run!(rngs, ℓ, KineticSamplers.KineticKernel(alg, params), chains, n)
+        recorded = KineticSamplers.run!(rngs, ℓ, kernel, chains, n)
         trace = (; recorded.positions, recorded.stats...)
     end
     sampling_calls = ℓ.num_grads - warmup_calls
@@ -616,16 +646,14 @@ function run_posterior(pdb, name)
 end
 
 """
-    sample_chain(rng, ℓ, alg, params, state, n)
+    sample_chain(rngs, ℓ, kernel, chains, n)
 
-The positions and stats of `n` transitions of `alg` with `params` from the warmed-up `state`
-of one chain, whose log density is a number, in one named tuple.
+The positions (`d × n`) and stats (each a vector) of `n` steps of `kernel` from the warmed-up
+`chains`, one chain, in one named tuple.
 """
-function sample_chain(rng, ℓ, alg, params, state, n)
-    leaves = map(x -> x isa Number ? fill(x) : copy(x), KineticSamplers.leaves(state))
-    chain = KineticSamplers.rebuild_from(state, leaves)
-    recorded = KineticSamplers.run!(rng, ℓ, KineticSamplers.KineticKernel(alg, params), chain, n)
-    return (; recorded.positions, recorded.stats...)
+function sample_chain(rngs, ℓ, kernel, chains, n)
+    recorded = KineticSamplers.run!(rngs, ℓ, kernel, chains, n)
+    return (; positions = recorded.positions[:, :, 1], map(vec, recorded.stats)...)
 end
 
 """
@@ -635,12 +663,16 @@ compilation.
 function precompile_samplers(pdb, name)
     _, problem = load_problem(pdb, name)
     θ0 = initial_point(Xoshiro(0), problem)
-    alg, adapt = KineticSamplers.WALNUTS(), KineticSamplers.WalnutsAdaptation(4; opening = 2)
+    alg = KineticSamplers.WALNUTS()
     ℓ = CountedProblem(problem)
-    astate, _ = KineticSamplers.run(
-        Xoshiro(0), ℓ, adapt, alg, KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0), 4
+    rngs = [Xoshiro(0)]
+    adaptation = KineticSamplers.Adaptation(
+        [KineticSamplers.Segment(4, :step_size, :inverse_mass)];
+        block = 1, inverse_mass = KineticSamplers.DiagonalMassAdaptation()
     )
-    sample_chain(Xoshiro(0), ℓ, alg, KineticSamplers.parameters(adapt, astate), astate.state, 2)
+    params = KineticSamplers.WalnutsParams(1.0, ones(length(θ0)))
+    chains, kernel, _, _ = warmed_chains(rngs, ℓ, alg, params, adaptation, reshape(θ0, :, 1))
+    sample_chain(rngs, ℓ, kernel, chains, 2)
     metric = DiagEuclideanMetric(length(θ0))
     integrator = Leapfrog(find_good_stepsize(Xoshiro(0), Hamiltonian(metric, ℓ), θ0))
     kernel = HMCKernel(Trajectory{MultinomialTS}(integrator, GeneralisedNoUTurn(; max_depth = 10)))

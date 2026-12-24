@@ -35,9 +35,8 @@ KineticSamplers.info_vectors(::MALA, θ, indices) = (;
     num_grads = similar(θ, Int, indices), accept_prob = similar(θ, indices),
     accepted = similar(θ, Bool, indices),
 )
-KineticSamplers.kernel_params(::MALA, step_size, inverse_mass) = (; step_size, inverse_mass)
 const MALA_CHECK_THROWS = Ref(false)
-KineticSamplers.warmup_check(::MALA, adapter) =
+KineticSamplers.warmup_check(::MALA, stats, adapter) =
     MALA_CHECK_THROWS[] ? error("the MALA warmup check failed") : nothing
 
 # A mass rule fitting the diagonal of the inverse mass from a Device() moments recorder,
@@ -64,8 +63,6 @@ function KineticSamplers.fit_inverse_mass!!(rule::DiagonalFromMoments, target, r
     mean = vec(sum(sums; dims = 2)) ./ n
     return vec(sum(square_sums; dims = 2)) ./ n .- mean .^ 2
 end
-
-struct NoMassFit end
 
 # A mass rule that keeps the names of what each fit gets, and the inverse mass as it is.
 struct KeepNames
@@ -133,12 +130,14 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
     A = randn(Xoshiro(2), d, d)
     ℓ = CorrelatedGaussian(zeros(d), A * A' / d + 0.1I)
     Θ = randn(Xoshiro(1), d, K)
+    Adaptation, Segment, StepSize = KineticSamplers.Adaptation, KineticSamplers.Segment, KineticSamplers.StepSize
+    diagonal_warmup(n; kwargs...) = Adaptation(n; block = 10, inverse_mass = KineticSamplers.VarianceMass(), kwargs...)
     samplers = [
         ("WALNUTS", WALNUTS(), :acceptance),
         ("MAMS", MAMS(; thin = 2, shared_steps = false), :acceptance),
         ("MCLMC", MCLMC(), :energy_variance),
     ]
-    stat_names(statistic) = (:phase, :block, :steps, :step_size, :trajectory_length, statistic)
+    total_steps(adapter) = sum(run -> run.segment.steps, adapter.segments)
 
     function start(alg, adapt; rngs = Xoshiro.(1:K), kwargs...)
         kernel = KineticKernel(alg, start_params(alg, d))
@@ -147,14 +146,14 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
     end
 
     @testset "a block per step_warmup!: $name" for (name, alg, statistic) in samplers
-        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
+        adapt = diagonal_warmup(3000)
         rngs = Xoshiro.(1:K)
         kernel, state, adapter = start(alg, adapt; rngs)
         @test !KineticSamplers.warmup_done(adapter)
         stats = KineticSamplers.getstats(adapter)
-        @test keys(stats) == stat_names(statistic)
-        @test (stats.phase, stats.block, stats.steps) == (:adaptation, 0, 0)
-        @test isnan(getfield(stats, statistic))
+        @test keys(stats) == (:segment, :block, :steps, :stuck, :restarted, :all_stuck, :tuned)
+        @test (stats.segment, stats.block, stats.steps) == (1, 0, 0)
+        @test isnan(getfield(stats.tuned.step_size, statistic))
         θ = KineticSamplers.getparams(state)
         blocks = 0
         while !KineticSamplers.warmup_done(adapter)
@@ -162,48 +161,30 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
             blocks += 1
             @test kernel.alg === alg
         end
-        @test blocks == 300
+        @test blocks == total_steps(adapter) ÷ 10
         @test KineticSamplers.getparams(state) === θ
-        @test count(KineticSamplers.warmup_history(adapter).refit) > 0
-        @test KineticSamplers.warmup_history(adapter).windows == ()
         stats = KineticSamplers.getstats(adapter)
-        @test (stats.phase, stats.block, stats.steps) == (:adaptation, 300, 3000)
-        @test stats.step_size == kernel.params.step_size
-        @test !isnan(getfield(stats, statistic))
-        @test_throws "the warmup is done" KineticSamplers.step_warmup!(rngs, adapter, state, ℓ)
+        @test (stats.segment, stats.block, stats.steps) == (length(adapter.segments), blocks, total_steps(adapter))
+        @test stats.tuned.step_size.value == kernel.params.step_size
+        @test !isnan(getfield(stats.tuned.step_size, statistic))
+        @test kernel.params.inverse_mass != ones(d)
 
         rngs = Xoshiro.(1:K)
         kernel, other_state, other = start(alg, adapt; rngs)
         @test KineticSamplers.warmup!(rngs, other, other_state, ℓ).params.step_size ==
-            stats.step_size
+            stats.tuned.step_size.value
         @test same_state(other_state, state)
         @test same_adapter(other, adapter)
     end
 
     windowed = [
-        ("MAMS", MAMS(; thin = 2, shared_steps = false), KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, window_iterations = 2)),
-        ("MCLMC, refit windows", MCLMC(), KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, window_iterations = 2, refit_window = 100)),
-        ("MCLMC, all coordinates", MCLMC(), KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all))),
+        ("MAMS", MAMS(; thin = 2, shared_steps = false), diagonal_warmup(3000)),
+        ("MCLMC", MCLMC(), diagonal_warmup(3000)),
+        (
+            "MCLMC, all coordinates", MCLMC(),
+            diagonal_warmup(3000; trajectory_length = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all)),
+        ),
     ]
-    @testset "the windows of a PooledAdaptation: $name" for (name, alg, adapt) in windowed
-        phases = Symbol[]
-        state, params, history = pooled_warmup(
-            Xoshiro.(1:K), ℓ, adapt, alg, Θ; each_block = stats -> begin
-                @test !isnan(alg isa MAMS ? stats.acceptance : stats.energy_variance)
-                push!(phases, stats.phase)
-            end
-        )
-        @test :window in phases && last(phases) === (alg isa MAMS ? :final : :window)
-        @test length(history.windows) == adapt.window_iterations
-        rngs = Xoshiro.(1:K)
-        kernel, other_state, adapter = start(alg, adapt; rngs)
-        kernel = KineticSamplers.warmup!(rngs, adapter, other_state, ℓ)
-        @test KineticSamplers.leaves(kernel.params) == KineticSamplers.leaves(params)
-        @test same_state(other_state, state)
-        @test isequal(KineticSamplers.warmup_history(adapter), history)
-        @test KineticSamplers.getstats(adapter).block == length(phases)
-    end
-
     @testset "recorders in the warmup: $name" for (name, alg, adapt) in windowed
         Host = KineticSamplers.Host()
         record = (;
@@ -214,30 +195,28 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         state, params, history = pooled_warmup(Xoshiro.(1:K), ℓ, adapt, alg, Θ)
         rngs = Xoshiro.(1:K)
         kernel, recorded_state, adapter = start(alg, adapt; rngs, record)
-        steps = Dict{Symbol, Int}()
         saved = nothing
         while !KineticSamplers.warmup_done(adapter)
             kernel = KineticSamplers.step_warmup!(rngs, adapter, recorded_state, ℓ)
             stats = KineticSamplers.getstats(adapter)
-            steps[stats.phase] = get(steps, stats.phase, 0) + adapt.block
-            last_phase = KineticSamplers.recorded(adapter)[stats.phase]
-            @test last_phase.positions[:, end, :] == recorded_state.θ
-            @test last_phase.stats.logp[end, :] == recorded_state.logp
+            last_segment = KineticSamplers.recorded(adapter)[stats.segment]
+            @test last_segment.positions[:, end, :] == recorded_state.θ
+            @test last_segment.stats.logp[end, :] == recorded_state.logp
             stats.block == 150 && (saved = (copy.(rngs), deepcopy(recorded_state), KineticSamplers.to_host(adapter)))
         end
         @test KineticSamplers.leaves(kernel.params) == KineticSamplers.leaves(params)
         @test same_state(recorded_state, state)
         @test isequal(KineticSamplers.warmup_history(adapter), history)
         recorded = KineticSamplers.recorded(adapter)
-        @test Set(keys(recorded)) == Set(keys(steps))
-        for (phase, n) in steps
-            r = recorded[phase]
+        @test length(recorded) == length(adapter.segments)
+        for (r, run) in zip(recorded, adapter.segments)
+            n = run.segment.steps
             @test size(r.positions) == (d, n, K)
             @test size(r.stats.logp) == (n ÷ 2, K)
             @test dropdims(sum(r.positions; dims = 2); dims = 2) ≈ r.moments.sums
             @test dropdims(sum(abs2, r.positions; dims = 2); dims = 2) ≈ r.moments.square_sums
         end
-        @test recorded.adaptation.positions !== KineticSamplers.recorded(adapter).adaptation.positions
+        @test recorded[1].positions !== KineticSamplers.recorded(adapter)[1].positions
 
         saved_rngs, saved_state, saved_adapter = saved
         at_save = KineticSamplers.recorded(saved_adapter)
@@ -258,48 +237,34 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         variances = [0.01, 1.0, 4.0, 100.0]
         diagonal = CorrelatedGaussian(zeros(d), Diagonal(variances))
         rule = DiagonalFromMoments()
-        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, mass = rule)
+        adapt = Adaptation(3000; block = 10, inverse_mass = rule)
         kernel = KineticKernel(MCLMC(), start_params(MCLMC(), d))
         rngs = Xoshiro.(1:K)
         state = KineticSamplers.init(rngs, diagonal, kernel, Θ)
         adapter = KineticSamplers.init_adaptation(rngs, diagonal, kernel, adapt, state)
         kernel = KineticSamplers.warmup!(rngs, adapter, state, diagonal)
-        history = KineticSamplers.warmup_history(adapter)
-        refits = findall(history.refit)
-        @test !isempty(refits)
+        fitting = [run.segment for run in adapter.segments if :inverse_mass in run.segment.fields]
+        @test !isempty(fitting)
         @test all(rule.agree)
-        @test length(rule.steps) == length(refits)
-        since = [findfirst(!, history.burn_in) - 1; refits[begin:(end - 1)]]
-        @test rule.steps == (refits .- since) .* adapt.block
+        @test rule.steps == reduce(vcat, [collect(every:every:s.steps) for s in fitting for every in (something(s.every, s.steps),)])
         @test kernel.params.inverse_mass isa Vector{Float64}
         @test all(0.5 .< kernel.params.inverse_mass ./ variances .< 2)
-        @test_throws "mass must be a rule with a method of KineticSamplers.fit_inverse_mass!!" KineticSamplers.PooledAdaptation(
-            100; mass = NoMassFit()
-        )
     end
 
-    @testset "the warmup stores only the records it reads: curvature_cap = $curvature_cap" for
-        curvature_cap in (true, false)
-
+    @testset "a mass rule's fits get only its own records: curvature cap = $capped" for capped in (true, false)
         rule = KeepNames([])
-        adapt = KineticSamplers.PooledAdaptation(
-            3000; block = 10, mass = rule, window = 0, curvature_cap
-        )
+        limit = capped ? KineticSamplers.CurvatureCap() : nothing
+        adapt = Adaptation(3000; block = 10, inverse_mass = rule, step_size = StepSize(; limit))
         kernel = KineticKernel(MCLMC(), start_params(MCLMC(), d))
         rngs = Xoshiro.(1:K)
         state = KineticSamplers.init(rngs, ℓ, kernel, Θ)
         adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, adapt, state; check = false)
-        while adapter.steps < 1500
+        while adapter.total_steps < 1500
             KineticSamplers.step_warmup!(rngs, adapter, state, ℓ)
         end
         @test !isempty(rule.names)
         @test all(==((:moments,)), rule.names)
-        history = KineticSamplers.warmup_history(adapter)
-        @test length(rule.names) == count(history.refit)
-        @test any(history.record) == curvature_cap
-        @test isempty(adapter.store.positions) == !curvature_cap
-        @test isempty(adapter.store.grads)
-        @test isnothing(history.curvature) == !curvature_cap
+        @test isnothing(KineticSamplers.recording(adapter.tuners.step_size)) == !capped
     end
 
     @testset "fits that overwrite the one before leave the caller's inverse mass" begin
@@ -310,16 +275,16 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         )
         rngs = Xoshiro.(1:K)
         state = KineticSamplers.init(rngs, ℓ, kernel, Θ)
-        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, mass = rule)
+        adapt = Adaptation(3000; block = 10, inverse_mass = rule)
         adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, adapt, state; check = false)
         warmed = KineticSamplers.warmup!(rngs, adapter, state, ℓ)
-        @test count(KineticSamplers.warmup_history(adapter).refit) > 1
         @test warmed.params.inverse_mass != ones(d)
+        @test inverse_mass == ones(d)
 
-        tuner = KineticSamplers.InverseMassTuner(rule, kernel)
+        _, tuner = KineticSamplers.tuner(rule, :inverse_mass, kernel, state, ℓ)
         fits = map(1:2) do _
             KineticSamplers.run!(rngs, ℓ, warmed, state, 100; record = (;), tuner.recording)
-            KineticSamplers.fit_inverse_mass!!(kernel, tuner, ℓ).params.inverse_mass
+            KineticSamplers.fit!!(kernel, tuner, ℓ).params.inverse_mass
         end
         @test fits[1] === fits[2] != ones(d)
         @test inverse_mass == kernel.params.inverse_mass == ones(d)
@@ -327,40 +292,25 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
 
     @testset "a trajectory rule of the user's" begin
         rule = SpreadTrajectory()
-        adapt = KineticSamplers.PooledAdaptation(
-            3000; block = 10, window = 200, window_iterations = 2, refit_window = 100,
-            trajectory = rule
-        )
+        schedule = [Segment(500, :step_size); KineticSamplers.trajectory_windows(200; iterations = 2)]
+        adapt = Adaptation(schedule; block = 10, step_size = StepSize(), trajectory_length = rule)
         rngs = Xoshiro.(1:K)
         kernel, state, adapter = start(MCLMC(), adapt; rngs)
         saved = nothing
         while !KineticSamplers.warmup_done(adapter)
             kernel = KineticSamplers.step_warmup!(rngs, adapter, state, ℓ)
-            stats = KineticSamplers.getstats(adapter)
-            # Halfway through the first window of the window stage.
-            adapter.segment.phase === :window && isempty(adapter.windows) && stats.steps == 100 &&
-                (saved = (copy.(rngs), deepcopy(state), KineticSamplers.to_host(adapter)))
+            # Halfway through the first window.
+            adapter.total_steps == 600 && (saved = (copy.(rngs), deepcopy(state), KineticSamplers.to_host(adapter)))
         end
-        history = KineticSamplers.warmup_history(adapter)
-        refit_windows, windows = history.refit_windows, history.windows
-        @test !isempty(refit_windows) && length(windows) == 2
-        fits = copy(rule.fits)
-        @test length(fits) == length(refit_windows) + 2
-        @test all(f -> f.agree && all(==(f.counted), f.steps), fits)
-        for (w, f) in zip(refit_windows, fits)
-            @test w.estimate ≈ sqrt(sum(w.reported.variances))
-            @test f.counted == 100
-            @test keys(w) == (:steps, :estimate, :trajectory_length, :reported)
-        end
-        first_window, second = windows
-        @test keys(second) == (:steps, :trajectory_length, :reported)
-        @test keys(second.reported) == (:variances,)
-        @test [f.counted for f in fits[(end - 1):end]] == [first_window.steps, second.steps]
-        @test second.steps == 2 * first_window.steps
-        @test fits[end].trajectory_length == first_window.trajectory_length
-        @test kernel.params.trajectory_length == second.trajectory_length ≈ sqrt(sum(second.reported.variances))
+        reported = KineticSamplers.warmup_history(adapter).fits.trajectory_length
+        @test length(reported) == length(rule.fits) == 2
+        first_fit, second = rule.fits
+        @test all(f -> f.agree && all(==(f.counted), f.steps), rule.fits)
+        @test [f.counted for f in rule.fits] == [200, 400]
+        @test all(r -> keys(r) == (:variances, :estimate) && r.estimate ≈ sqrt(sum(r.variances)), reported)
+        @test second.trajectory_length == first(reported).estimate
+        @test kernel.params.trajectory_length == last(reported).estimate
 
-        # A checkpoint inside the window stage resumes with the rule's recordings.
         @test !isnothing(saved)
         saved_rngs, saved_state, saved_adapter = saved
         resumed = KineticSamplers.to_backend(KineticSamplers.Target(ℓ), saved_adapter)
@@ -368,19 +318,6 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         KineticSamplers.warmup!(copy.(saved_rngs), resumed, resumed_state, ℓ)
         @test same_state(resumed_state, state)
         @test same_adapter(resumed, adapter)
-
-        @test_throws "trajectory must be FixedTrajectory() or a rule with a method of KineticSamplers.fit_trajectory_length" KineticSamplers.PooledAdaptation(
-            100; trajectory = NoMassFit()
-        )
-        @test_throws "the trajectory rule" start(
-            WALNUTS(), KineticSamplers.PooledAdaptation(3000; block = 10, trajectory = rule)
-        )
-        @test_throws "AutocorrelationTrajectory sets the trajectory length of MAMS and MCLMC" start(
-            WALNUTS(),
-            KineticSamplers.PooledAdaptation(
-                3000; block = 10, trajectory = KineticSamplers.AutocorrelationTrajectory()
-            )
-        )
     end
 
     @testset "a trajectory rule's fit is checked" begin
@@ -392,50 +329,15 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         @test_throws "returned the trajectory length NaN" fit((; trajectory_length = NaN))
     end
 
-    @testset "FixedTrajectory keeps the trajectory length: $name" for (name, alg, kw) in (
-            ("MCLMC", MCLMC(), (;)),
-            ("MAMS, the kernel's", MAMS(; thin = 2, shared_steps = false), (; trajectory_steps = nothing)),
-            ("MAMS, tied", MAMS(; thin = 2, shared_steps = false), (;)),
-        )
-        adapt = KineticSamplers.PooledAdaptation(
-            3000; block = 10, trajectory = KineticSamplers.FixedTrajectory(), kw...
-        )
-        phases = Set{Symbol}()
-        _, params, history = pooled_warmup(
-            Xoshiro.(1:K), ℓ, adapt, alg, Θ; each_block = stats -> push!(phases, stats.phase)
-        )
-        @test :window ∉ phases && isempty(history.windows) && isempty(history.refit_windows)
-        L = name == "MAMS, tied" ? adapt.trajectory_steps * params.step_size : sqrt(d)
-        @test params.trajectory_length ≈ L
-        @test history.trajectory_length == params.trajectory_length
-        @test_throws "FixedTrajectory runs no window" KineticSamplers.PooledAdaptation(
-            3000; trajectory = KineticSamplers.FixedTrajectory(), window = 200
-        )
-        @test_throws "FixedTrajectory runs no refit window" KineticSamplers.PooledAdaptation(
-            3000; trajectory = KineticSamplers.FixedTrajectory(), refit_window = 100
-        )
-    end
-
-    @testset "the first MAMS window runs at the trajectory length of the adaptation" begin
+    @testset "the first MAMS window runs at the trajectory length of the refit stage" begin
         rule = SpreadTrajectory()
-        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, trajectory = rule)
-        pooled_warmup(Xoshiro.(1:K), ℓ, adapt, MAMS(), Θ)
+        pooled_warmup(Xoshiro.(1:K), ℓ, diagonal_warmup(3000; trajectory_length = rule), MAMS(), Θ)
         window = first(rule.fits)
-        @test window.trajectory_length ≈ adapt.trajectory_steps * window.step_size
-    end
-
-    @testset "MAMS records are spaced by the kernel's trajectory length when untied" begin
-        untied = KineticSamplers.PooledAdaptation(100; trajectory_steps = nothing)
-        @test KineticSamplers.block_time(untied, MAMS(), 0.1, 2.0, 10) == 20.0
-        @test KineticSamplers.block_time(KineticSamplers.PooledAdaptation(100), MAMS(), 0.1, 2.0, 10) ==
-            10 * 10 * 0.1
-        @test_throws "trajectory_steps must be positive or nothing" KineticSamplers.PooledAdaptation(
-            100; trajectory_steps = 0
-        )
+        @test window.trajectory_length ≈ 10 * window.step_size
     end
 
     @testset "a Device() recorder of a warmup with a steps dimension throws" begin
-        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 0)
+        adapt = diagonal_warmup(3000)
         @test_throws "the recorder positions has Device() storage" start(
             MCLMC(), adapt; record = (; positions = KineticSamplers.RecordPositions())
         )
@@ -446,7 +348,7 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
     end
 
     @testset "moves between blocks" begin
-        adapt = KineticSamplers.PooledAdaptation(3000; block = 10, window = 200)
+        adapt = diagonal_warmup(3000)
         state, params, history = pooled_warmup(Xoshiro.(1:K), ℓ, adapt, MCLMC(), Θ)
         rngs = Xoshiro.(1:K)
         kernel, moved, adapter = start(MCLMC(), adapt; rngs)
@@ -469,50 +371,46 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
     end
 
     @testset "a warmup algorithm of the kernel's type" begin
-        adapt = KineticSamplers.PooledAdaptation(
-            3000; block = 10, window = 200, refit_window = 100,
-            warmup_alg = MCLMC(; max_step_halvings = 0)
-        )
         state, params, history = pooled_warmup(
-            Xoshiro.(1:K), ℓ, KineticSamplers.PooledAdaptation(3000; block = 10, window = 200, refit_window = 100),
-            MCLMC(; max_step_halvings = 0), Θ; check = false
+            Xoshiro.(1:K), ℓ, diagonal_warmup(3000), MCLMC(; max_step_halvings = 0), Θ; check = false
         )
         rngs = Xoshiro.(1:K)
+        adapt = diagonal_warmup(3000; warmup_alg = MCLMC(; max_step_halvings = 0))
         kernel, other_state, adapter = start(MCLMC(), adapt; rngs, check = false)
         kernel = KineticSamplers.warmup!(rngs, adapter, other_state, ℓ)
         @test kernel.alg == MCLMC()
         @test KineticSamplers.leaves(kernel.params) == KineticSamplers.leaves(params)
         @test same_state(other_state, state)
         @test isequal(KineticSamplers.warmup_history(adapter), history)
-        @test_throws "does not have the type of the kernel's algorithm" start(
-            MAMS(), KineticSamplers.PooledAdaptation(3000; warmup_alg = MCLMC())
-        )
     end
 
-    @testset "an algorithm that defines only step_single! and kernel_params" begin
-        adapt = KineticSamplers.PooledAdaptation(2000; block = 10, window = 0, target_accept = 0.57)
+    mala_schedule(n) = [Segment(n ÷ 2, :step_size), Segment(n ÷ 4, :step_size, :inverse_mass), Segment(n ÷ 4, :step_size)]
+    mala_warmup(n) = Adaptation(
+        mala_schedule(n); block = 10, step_size = StepSize(; target = 0.57), inverse_mass = KineticSamplers.VarianceMass()
+    )
+
+    @testset "an algorithm that defines only step_single!" begin
         rngs = Xoshiro.(1:K)
         kernel = KineticKernel(MALA(), (; step_size = 0.5, inverse_mass = ones(d)))
         state = KineticSamplers.init(rngs, ℓ, kernel, Θ)
-        adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, adapt, state)
+        adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, mala_warmup(2000), state)
         kernel = KineticSamplers.warmup!(rngs, adapter, state, ℓ)
         @test kernel.alg == MALA()
         stats = KineticSamplers.getstats(adapter)
-        @test stats.step_size == kernel.params.step_size
-        @test isnothing(stats.trajectory_length)
-        @test abs(stats.acceptance - 0.57) < 0.2
-        @test count(KineticSamplers.warmup_history(adapter).refit) > 0
-        @test_throws "no default step-size target for MALA: set target_accept" KineticSamplers.init_adaptation(
-            rngs, ℓ, kernel, KineticSamplers.PooledAdaptation(2000), state
+        @test stats.tuned.step_size.value == kernel.params.step_size
+        @test keys(stats.tuned) == (:step_size,)
+        @test abs(stats.tuned.step_size.acceptance - 0.57) < 0.2
+        @test kernel.params.inverse_mass != ones(d)
+        @test_throws "there is no default step-size target for MALA: give StepSize a target" KineticSamplers.init_adaptation(
+            rngs, ℓ, kernel, Adaptation(mala_schedule(2000); block = 10, step_size = StepSize(), inverse_mass = KineticSamplers.VarianceMass()), state
         )
     end
 
     @testset "a warmup check that throws leaves the warmup not done" begin
-        adapt = KineticSamplers.PooledAdaptation(200; block = 10, window = 0, target_accept = 0.57)
         rngs = Xoshiro.(1:K)
         kernel = KineticKernel(MALA(), (; step_size = 0.5, inverse_mass = ones(d)))
         state = KineticSamplers.init(rngs, ℓ, kernel, Θ)
-        adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, adapt, state)
+        adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, mala_warmup(200), state)
         MALA_CHECK_THROWS[] = true
         try
             @test_throws "the MALA warmup check failed" KineticSamplers.warmup!(rngs, adapter, state, ℓ)
@@ -520,6 +418,6 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
             MALA_CHECK_THROWS[] = false
         end
         @test !KineticSamplers.warmup_done(adapter)
-        @test KineticSamplers.getstats(adapter).steps == 200
+        @test adapter.total_steps == 200
     end
 end

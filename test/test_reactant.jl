@@ -111,6 +111,27 @@ function KineticSamplers.fit_inverse_mass!!(::DeviceVariance, target, recorded, 
     return variances[:, 1]
 end
 
+"""
+    compiled_warmup(rngs, target, adaptation, alg, Θ; inverse_mass = LowRankInverseMass(ones(d); rank = d), kwargs...)
+
+The warmup of `adaptation` for `alg` from the `d × K` positions `Θ` with the default step size
+and `inverse_mass`, as `(state, params, history, adapter)` with `params` on the host.
+"""
+function compiled_warmup(rngs, target, adaptation, alg, Θ; inverse_mass = full_rank(size(Θ, 1)), kwargs...)
+    kernel = with_inverse_mass(alg, size(Θ, 1), inverse_mass)
+    state = KineticSamplers.init(rngs, target, kernel, Θ)
+    adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state; kwargs...)
+    kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
+    return state, KineticSamplers.to_host(kernel.params), KineticSamplers.warmup_history(adapter), adapter
+end
+
+full_rank(d) = LowRankInverseMass(ones(d); rank = d)
+
+with_inverse_mass(alg, d, inverse_mass) =
+    KineticSamplers.with_params(KineticSamplers.KineticKernel(alg, start_params(alg, d)), (; inverse_mass))
+
+program_kinds(target) = sort(collect(first.(keys(target.programs))))
+
 @testset "KineticSamplers under Reactant" begin
     targets = [
         (
@@ -233,47 +254,6 @@ end
         end
     end
 
-    @testset "compiled isokinetic adaptation matches the CPU: $tname, $alg, $mass" for
-        (tname, ℓ, θ0, h) in targets, alg in isokinetic_algs, mass in (:diagonal, :low_rank)
-        low_rank = mass === :low_rank
-        n = low_rank ? 10 : 40
-        d = length(θ0)
-        m = alg isa KineticSamplers.MAMS ? alg.thin : 1
-        # Dual averaging amplifies the rounding differences, as in the WALNUTS adaptation.
-        rtol = low_rank || alg isa KineticSamplers.MAMS ? 1.0e-4 : 1.0e-8
-        adapt = KineticSamplers.IsokineticAdaptation(
-            100;
-            mass = low_rank ?
-                KineticSamplers.LowRankMassAdaptation() :
-                KineticSamplers.DiagonalMassAdaptation()
-        )
-        astate = KineticSamplers.init(Xoshiro(11), ℓ, adapt, alg, θ0; step_size = h)
-        draws() = ScriptedDraws(
-            randn(Xoshiro(1), d, 2n * m), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 2n * m)
-        )
-        expected_astate, expected = KineticSamplers.run(draws(), ℓ, adapt, alg, astate, n)
-
-        tune(draws, astate) = KineticSamplers.run(draws, ℓ, adapt, alg, astate, n)
-        args = (Reactant.to_rarray(draws()), traced(astate))
-        new_astate, trace = (@compile tune(args...))(args...)
-        @test Array(trace.step_size) ≈ expected.step_size rtol = rtol
-        @test Array(trace.positions) ≈ expected.positions rtol = rtol atol = rtol
-        params = KineticSamplers.parameters(adapt, new_astate)
-        expected_params = KineticSamplers.parameters(adapt, expected_astate)
-        @test params.step_size ≈ expected_params.step_size rtol = rtol
-        @test params.trajectory_length ≈ expected_params.trajectory_length rtol = rtol
-        inv_mass = params.inverse_mass
-        if low_rank
-            concrete = LowRankInverseMass(
-                Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals)
-            )
-            @test dense_inverse_mass(concrete) ≈
-                dense_inverse_mass(expected_params.inverse_mass) rtol = rtol
-        else
-            @test Array(inv_mass) ≈ expected_params.inverse_mass rtol = rtol
-        end
-    end
-
     @testset "compiled run records failures as on the CPU" begin
         ℓ = EnzymeTarget(TestLogp(:stepped), 3)
         alg = WALNUTS(; record_failures = true)
@@ -317,77 +297,44 @@ end
         @test Array(new_state.θ) ≈ expected_state.θ rtol = 1.0e-9 atol = 1.0e-9
     end
 
-    @testset "compiled adaptation matches the CPU: $tname, max_min_micro_steps = $cap" for
-        (tname, ℓ, θ0, h) in targets, cap in (typemax(Int), 1)
-        n = 60
-        d = length(θ0)
-        alg = WALNUTS()
-        # A small target so that min_micro_steps changes during the run.
-        adapt = WalnutsAdaptation(
-            1000;
-            opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
-            mass = KineticSamplers.DiagonalMassAdaptation(), max_macro_steps_target = 4.0,
-            max_min_micro_steps = cap
-        )
-        astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
-        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, astate, n)
-        tune(draws, astate) = KineticSamplers.run(draws, ℓ, adapt, alg, astate, n)
-        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(astate))
-        new_astate, trace = (@compile tune(args...))(args...)
-        for name in (:depth, :num_grads, :leaf_failed, :min_micro_steps)
-            @test Array(getfield(trace, name)) == getfield(expected, name)
-        end
-        @test Array(trace.step_size) ≈ expected.step_size rtol = 1.0e-10
-        @test maximum(expected.min_micro_steps) <= cap
-        @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-10 atol = 1.0e-10
-        params = KineticSamplers.parameters(adapt, new_astate)
-        expected_params = KineticSamplers.parameters(adapt, expected_astate)
-        @test Array(params.inverse_mass) ≈ expected_params.inverse_mass rtol = 1.0e-10
-        @test params.step_size ≈ expected_params.step_size rtol = 1.0e-10
-    end
-
     # With 12 draws in 60 dimensions the covariances are ill-conditioned, and XLA's and LAPACK's
     # decompositions agree only to about 1e-4.
-    estimate_cases = [
-        ("full space", 5, (;), 1.0e-8),
-        ("span of the draws, max_rank = 3", 60, (; max_window = 8, max_rank = 3), 1.0e-3),
-    ]
-    @testset "compiled low-rank estimate matches the CPU: $name" for (name, d, caps, rtol) in
-        estimate_cases
+    @testset "compiled low-rank fit matches the CPU: $name" for (name, d, rank, settings, rtol) in [
+            ("full space", 5, 5, (;), 1.0e-8),
+            ("span of the draws, rank 3", 60, 3, (; max_fit_draws = 12), 1.0e-3),
+        ]
         n = 12
-        la = scheduled_low_rank(100; caps...)
+        rule = KineticSamplers.LowRankMassAdaptation(; settings...)
         rng = Xoshiro(4)
         mixing = randn(rng, d, d)
-        draws = zeros(d, la.capacity)
-        grads = zeros(d, la.capacity)
-        draws[:, 1:n] = mixing * randn(rng, d, n)
-        grads[:, 1:n] = -(inv(mixing * mixing') * draws[:, 1:n]) .+ 0.1 .* randn(rng, d, n)
-        previous = KineticSamplers.initial_low_rank(la, ones(d), zeros(d))
-        estimate(draws, grads, slots, previous) =
-            first(KineticSamplers.estimate_low_rank(la, draws, grads, slots, 0, n, previous))
-        args = Reactant.to_rarray.((draws, grads, collect(1:la.capacity), previous))
+        draws = reshape(mixing * randn(rng, d, n), d, n, 1)
+        grads = -(inv(mixing * mixing') * draws[:, :, 1]) .+ 0.1 .* randn(rng, d, n)
+        grads = reshape(grads, d, n, 1)
+        previous = LowRankInverseMass(ones(d); rank)
+        estimate(draws, grads, steps, previous) =
+            first(KineticSamplers.fit_low_rank(rule, draws, grads, steps, n, previous))
+        args = Reactant.to_rarray.((draws, grads, collect(1:n), previous))
         compiled = (@compile estimate(args...))(args...)
         concrete = LowRankInverseMass(Array(compiled.stds), Array(compiled.vecs), Array(compiled.vals))
         @test dense_inverse_mass(concrete) ≈
-            dense_inverse_mass(estimate(draws, grads, collect(1:la.capacity), previous)) rtol = rtol
+            dense_inverse_mass(estimate(draws, grads, collect(1:n), previous)) rtol = rtol
     end
 
-    @testset "compiled estimate over several row blocks matches the CPU" begin
+    @testset "compiled low-rank fit over several row blocks matches the CPU" begin
         d, n = 2 * KineticSamplers.FIT_BLOCK_ROWS + 100, 12
-        la = scheduled_low_rank(100; max_window = 8, max_rank = 6, gamma = 1.0)
+        rule = KineticSamplers.LowRankMassAdaptation(; max_fit_draws = 12, gamma = 1.0)
         rng = Xoshiro(16)
         scale = exp.(0.5 .* randn(rng, d))
         U = Matrix(qr(randn(rng, d, 2)).Q)
         z = randn(rng, d, n)
-        draws, grads = zeros(d, la.capacity), zeros(d, la.capacity)
-        draws[:, 1:n] = scale .* (z .+ U * ([999.0, -0.999] .* (U' * z))) .+ 1
-        grads[:, 1:n] = -(z .+ U * ([-0.999, 999.0] .* (U' * z))) ./ scale
-        previous = KineticSamplers.initial_low_rank(la, ones(d), zeros(d))
-        estimate(draws, grads, slots, previous) =
-            first(KineticSamplers.estimate_low_rank(la, draws, grads, slots, 0, n, previous))
-        expected = estimate(draws, grads, collect(1:la.capacity), previous)
+        draws = reshape(scale .* (z .+ U * ([999.0, -0.999] .* (U' * z))) .+ 1, d, n, 1)
+        grads = reshape(-(z .+ U * ([-0.999, 999.0] .* (U' * z))) ./ scale, d, n, 1)
+        previous = LowRankInverseMass(ones(d); rank = 6)
+        estimate(draws, grads, steps, previous) =
+            first(KineticSamplers.fit_low_rank(rule, draws, grads, steps, n, previous))
+        expected = estimate(draws, grads, collect(1:n), previous)
         @test count(!=(1), expected.vals) == 6
-        args = Reactant.to_rarray.((draws, grads, collect(1:la.capacity), previous))
+        args = Reactant.to_rarray.((draws, grads, collect(1:n), previous))
         compiled = (@compile estimate(args...))(args...)
         @test Array(compiled.stds) ≈ expected.stds rtol = 1.0e-10
         @test sort(Array(compiled.vals)) ≈ sort(expected.vals) rtol = 1.0e-8
@@ -397,30 +344,23 @@ end
         @test apply(concrete, probes) ≈ apply(expected, probes) rtol = 1.0e-8
     end
 
-    @testset "compiled estimate with stiff directions matches the CPU" begin
+    @testset "compiled low-rank fit with stiff directions matches the CPU" begin
         d, n = 200, 20
         rng = Xoshiro(5)
         U = Matrix(qr(randn(rng, d, 3)).Q)
         precision(v) = v .+ U * (9 .* (U' * v))
-        stiff =
-            KineticSamplers.StiffDirections(
-            (x, v) -> precision(v); draws = 4, iterations = 4,
-            from = 0.5
-        )
-        la = scheduled_low_rank(100; max_window = n, max_rank = 4, stiff)
-        draws = zeros(d, la.capacity)
-        grads = zeros(d, la.capacity)
+        stiff = KineticSamplers.StiffDirections((x, v) -> precision(v); draws = 4, iterations = 4)
+        rule = KineticSamplers.LowRankMassAdaptation(; max_fit_draws = n, stiff)
         z = randn(rng, d, n)
-        draws[:, 1:n] = z .+ U * ((1 / sqrt(10) - 1) .* (U' * z))
-        grads[:, 1:n] = -precision(draws[:, 1:n])
-        previous = KineticSamplers.initial_low_rank(la, ones(d), zeros(d))
-        estimate(draws, grads, slots, previous, draw) =
-            KineticSamplers.estimate_low_rank(la, draws, grads, slots, 0, n, previous, draw)
-        expected, expected_summary = estimate(draws, grads, collect(1:la.capacity), previous, 80)
+        draws = z .+ U * ((1 / sqrt(10) - 1) .* (U' * z))
+        grads = reshape(-precision(draws), d, n, 1)
+        draws = reshape(draws, d, n, 1)
+        previous = LowRankInverseMass(ones(d); rank = 4 + stiff.directions)
+        estimate(draws, grads, steps, previous) =
+            KineticSamplers.fit_low_rank(rule, draws, grads, steps, n, previous)
+        expected, expected_summary = estimate(draws, grads, collect(1:n), previous)
         @test count(<(0.2), expected.vals) == 3
-        args = (
-            Reactant.to_rarray.((draws, grads, collect(1:la.capacity), previous))..., traced(80),
-        )
+        args = Reactant.to_rarray.((draws, grads, collect(1:n), previous))
         compiled, summary = (@compile estimate(args...))(args...)
         concrete = LowRankInverseMass(Array(compiled.stds), Array(compiled.vecs), Array(compiled.vals))
         # As above, XLA's and LAPACK's decompositions of the ill-conditioned covariances agree
@@ -431,174 +371,6 @@ end
         @test Array(summary.curvatures) ≈ expected_summary.curvatures rtol = 1.0e-4
         @test Float64(summary.bulk) ≈ expected_summary.bulk rtol = 1.0e-4
         @test Float64(summary.cap) ≈ expected_summary.cap rtol = 1.0e-4
-    end
-
-    # The Gaussian keeps the estimates well conditioned; on the funnel, the first estimates
-    # from a few draws agree between XLA's and LAPACK's decompositions only to about 1e-4.
-    # Dual averaging's early updates multiply the rounding differences between XLA's and
-    # Julia's matrix products by about sqrt(t) / gamma per iteration, so its run is short.
-    low_rank_cases = [
-        ("Adam", KineticSamplers.walnutpie_step_size_rule(), 40, 1.0e-6),
-        ("dual averaging", KineticSamplers.DualAveraging(), 8, 1.0e-5),
-    ]
-    @testset "compiled low-rank adaptation matches the CPU: $sname" for
-        (sname, rule, n, rtol) in low_rank_cases
-        (_, ℓ, θ0, h) = first(targets)
-        d = length(θ0)
-        alg = WALNUTS(; uturn = GeneralizedUTurn())
-        adapt = WalnutsAdaptation(
-            40;
-            opening = 0, step_size_rule = rule, mass = KineticSamplers.LowRankMassAdaptation()
-        )
-        astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
-        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, astate, n)
-        tune(draws, astate) = KineticSamplers.run(draws, ℓ, adapt, alg, astate, n)
-        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(astate))
-        new_astate, trace = (@compile tune(args...))(args...)
-        for name in (:depth, :num_grads, :leaf_failed, :min_micro_steps)
-            @test Array(getfield(trace, name)) == getfield(expected, name)
-        end
-        @test Array(trace.positions) ≈ expected.positions rtol = rtol atol = rtol
-        params = KineticSamplers.parameters(adapt, new_astate)
-        expected_params = KineticSamplers.parameters(adapt, expected_astate)
-        @test params.step_size ≈ expected_params.step_size rtol = rtol
-        inv_mass = params.inverse_mass
-        concrete = LowRankInverseMass(Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals))
-        @test dense_inverse_mass(concrete) ≈ dense_inverse_mass(expected_params.inverse_mass) rtol = rtol
-    end
-
-    @testset "compiled history adaptation matches the CPU: vecs_eltype = $E" for
-        E in (nothing, Float32)
-        (_, ℓ, θ0, h) = first(targets)
-        d, n = length(θ0), 40
-        alg = WALNUTS(; uturn = GeneralizedUTurn())
-        # A small store, so that it halves, and frequent fits from few draws.
-        mass = KineticSamplers.HistoryMassAdaptation(;
-            record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
-            capacity = 8, first_fit = 5, early_every = 3, late_every = 4, vecs_eltype = E
-        )
-        adapt = WalnutsAdaptation(
-            n;
-            opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(), mass
-        )
-        astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
-        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, astate, n)
-        @test expected_astate.mass.stride > 1
-        tune(draws, astate) = KineticSamplers.run(draws, ℓ, adapt, alg, astate, n)
-        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(astate))
-        new_astate, trace = (@compile tune(args...))(args...)
-        @test Array(new_astate.mass.records) == expected_astate.mass.records
-        # The run reuses the buffers of the stored draws instead of copying them.
-        @test Array(args[2].mass.draws) == Array(new_astate.mass.draws)
-        @test new_astate.mass.stride == expected_astate.mass.stride
-        # XLA's and LAPACK's decompositions of estimates from a few draws agree to about 1e-5.
-        @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-4 atol = 1.0e-4
-        inv_mass = KineticSamplers.parameters(adapt, new_astate).inverse_mass
-        concrete = LowRankInverseMass(Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals))
-        @test eltype(concrete.vecs) == something(E, Float64)
-        @test dense_inverse_mass(concrete) ≈
-            dense_inverse_mass(
-            KineticSamplers.parameters(
-                adapt,
-                expected_astate
-            ).inverse_mass
-        ) rtol = 1.0e-4
-    end
-
-    @testset "compiled runs with the store on the host match the CPU" begin
-        (_, ℓ, θ0, h) = first(targets)
-        d, n = length(θ0), 40
-        alg = WALNUTS(; uturn = GeneralizedUTurn())
-        history = KineticSamplers.HistoryMassAdaptation(;
-            record_every = 1, skip_unmoved = false, min_draws = 4, max_fit_draws = 6,
-            capacity = 8, first_fit = 5, early_every = 3, late_every = 4, vecs_eltype = Float32
-        )
-        adapt = WalnutsAdaptation(
-            n;
-            opening = 0, step_size_rule = KineticSamplers.walnutpie_step_size_rule(),
-            mass = KineticSamplers.HostMassAdaptation(history)
-        )
-        expected_astate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, θ0; step_size = h)
-        expected_store = KineticSamplers.HostMassStore(adapt, expected_astate)
-        astate = traced(expected_astate)
-        store = KineticSamplers.HostMassStore(adapt, astate)
-        ends = unique([0; findall(done -> KineticSamplers.fit_due(adapt.mass.history, done), 1:n); n])
-        compiled = Dict{Int, Any}()
-        for len in diff(ends)
-            expected_astate, expected = KineticSamplers.run(
-                chunk_draws(d, len), ℓ, adapt, alg, expected_astate, len
-            )
-            expected_astate =
-                KineticSamplers.refit!(expected_store, adapt, expected_astate, expected)
-            args = (Reactant.to_rarray(chunk_draws(d, len)), astate)
-            tune = get!(compiled, len) do
-                @compile (
-                    (draws, astate) ->
-                    KineticSamplers.run(draws, ℓ, adapt, alg, astate, len)
-                )(args...)
-            end
-            astate, trace = tune(args...)
-            @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-4 atol = 1.0e-4
-            @test Array(trace.grads) ≈ expected.grads rtol = 1.0e-4 atol = 1.0e-4
-            astate = KineticSamplers.refit!(store, adapt, astate, trace; device = traced)
-        end
-        @test store.mass.records == expected_store.mass.records
-        inv_mass = KineticSamplers.parameters(adapt, astate).inverse_mass
-        @test inv_mass.vecs isa Reactant.ConcreteRArray{Float32}
-        concrete = LowRankInverseMass(Array(inv_mass.stds), Array(inv_mass.vecs), Array(inv_mass.vals))
-        @test dense_inverse_mass(concrete) ≈
-            dense_inverse_mass(
-            KineticSamplers.parameters(
-                adapt,
-                expected_astate
-            ).inverse_mass
-        ) rtol = 1.0e-4
-    end
-
-    @testset "compiled adaptation with an opening matches the CPU: $mname" for (mname, mass) in
-        [
-            ("diagonal", KineticSamplers.DiagonalMassAdaptation()),
-            ("low-rank", KineticSamplers.LowRankMassAdaptation()),
-        ]
-        (_, ℓ, θ0, h) = first(targets)
-        n, d = 30, length(θ0)
-        alg = WALNUTS()
-        adapt = WalnutsAdaptation(n; opening = 10, mass)
-        ostate = KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, 3 .* θ0; step_size = h)
-        expected_astate, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, adapt, alg, ostate, n)
-        tune(draws, ostate) = KineticSamplers.run(draws, ℓ, adapt, alg, ostate, n)
-        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(ostate))
-        new_astate, trace = (@compile tune(args...))(args...)
-        for name in (:depth, :num_grads, :leaf_failed, :min_micro_steps)
-            @test Array(getfield(trace, name)) == getfield(expected, name)
-        end
-        @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-6 atol = 1.0e-6
-        @test KineticSamplers.parameters(adapt, new_astate).step_size ≈
-            KineticSamplers.parameters(adapt, expected_astate).step_size rtol = 1.0e-6
-        @test new_astate.iteration == expected_astate.iteration == n - 10
-    end
-
-    @testset "compiled adaptation then sampling with ReactantRNG" begin
-        scales = collect(range(0.1, 10.0; length = 10))
-        ℓ = EnzymeTarget(gaussian_logp(scales), 10)
-        alg = WALNUTS()
-        adapt = WalnutsAdaptation(1000; opening = 0, mass = KineticSamplers.DiagonalMassAdaptation())
-        rng = ReactantRNG(Reactant.to_rarray(UInt64[3, 5]))
-        tune(rng, astate) = KineticSamplers.run(rng, ℓ, adapt, alg, astate, 500)
-        tune_args = (rng, traced(KineticSamplers.init(Xoshiro(0), ℓ, adapt, alg, ones(10))))
-        astate, _ = (@compile tune(tune_args...))(tune_args...)
-        params = KineticSamplers.parameters(adapt, astate)
-        @test Array(params.inverse_mass) ≈ scales .^ 2 rtol = 0.1
-
-        sample(rng, params, state) = KineticSamplers.run(rng, ℓ, alg, params, state, 4000)
-        sample_args = (rng, params, astate.state)
-        _, trace = (@compile sample(sample_args...))(sample_args...)
-        draws = permutedims(Array(trace.positions))
-        for j in axes(draws, 2)
-            x = draws[:, j]
-            @test abs(mean(x) / mcse(x)) < 5
-            @test abs((mean(abs2, x) - scales[j]^2) / mcse(abs2.(x))) < 5
-        end
     end
 
     @testset "one loop per level and one copy of the gradient" begin
@@ -1126,38 +898,32 @@ end
         @test length(target.programs) == 1
     end
 
-    @testset "pooled warmup with a compiled target" begin
+    @testset "a warmup with a compiled target" begin
         d, K, n = 6, 2, 20
         scales = collect(range(0.5, 2.0; length = d))
         ℓ = EnzymeTarget(gaussian_logp(scales), d)
         alg = KineticSamplers.MCLMC()
-        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
-        adapt = KineticSamplers.PooledAdaptation(
-            4000; block = n, mass, window = 200, trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates = 3)
+        adaptation = KineticSamplers.Adaptation(
+            4000; block = n, trajectory_length = KineticSamplers.AutocorrelationTrajectory(; coordinates = 3)
         )
         Θ = randn(Xoshiro(1), d, K)
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
-        phases = Symbol[]
-        hook(info) = (push!(phases, info.phase))
-        chains, params, history = pooled_warmup(
-            rngs, target, adapt, alg, Θ; each_block = hook
-        )
-        @test sort(collect(first.(keys(target.programs)))) == [:block, :block, :curvature, :restart, :start]
+        chains, params, history, _ = compiled_warmup(rngs, target, adaptation, alg, Θ)
+        @test program_kinds(target) == [:block, :curvature, :restart, :start]
         L = stack(i -> KineticSamplers.unwhitened(params.inverse_mass, Float64.(1:d .== i)), 1:d)
         λ = eigmax(Symmetric(L' * Diagonal(1 ./ scales .^ 2) * L))
-        @test all(x -> isapprox(x, λ; rtol = 1.0e-10), history.curvature.curvatures)
-        @test params.step_size <= history.curvature.step_size_cap
-        @test count(history.refit) == length(adapt.refits)
-        @test count(==(:adaptation), phases) == length(history.step_size)
-        @test count(==(:window), phases) > 0
+        cap = last(history.fits.step_size)
+        @test all(x -> isapprox(x, λ; rtol = 1.0e-10), cap.curvatures)
+        @test params.step_size <= cap.step_size_cap
         @test isfinite(params.trajectory_length) && params.trajectory_length > 0
-        @test all(isfinite, only(history.windows).reported.projections)
+        @test all(w -> all(isfinite, w.projections), history.fits.trajectory_length)
         @test chains.θ isa Reactant.ConcreteRArray
         @test !all(isone, params.inverse_mass.stds)
         # A block that records the positions compiles its own program.
+        programs = length(target.programs)
         advanced(rngs, target, alg, params, chains, n)
-        @test length(target.programs) == 6
+        @test length(target.programs) == programs + 1
         # The window block records the rows and projections of the positions of a run, and runs
         # in the memory of its chains and trace.
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
@@ -1175,9 +941,9 @@ end
         (; stds, vecs) = params.inverse_mass
         @test Array(window.projections) ≈
             reshape(vecs' * (reshape(positions, d, :) ./ stds), :, n, K)
-        @test length(target.programs) == 7
+        @test length(target.programs) == programs + 2
         # Equal host generators give equal warmups.
-        host_warmup() = pooled_warmup([Xoshiro(k) for k in 1:K], target, adapt, alg, Θ)
+        host_warmup() = compiled_warmup([Xoshiro(k) for k in 1:K], target, adaptation, alg, Θ)
         first_chains, first_params, first_history = host_warmup()
         second_chains, second_params, second_history = host_warmup()
         @test Array(first_chains.θ) == Array(second_chains.θ)
@@ -1188,20 +954,15 @@ end
         freezing = FreezingTarget(
             KineticSamplers.Target(ℓ; backend = AutoReactant()); frozen = typemax(Int)
         )
-        frozen =
-            KineticSamplers.PooledAdaptation(
-            4000; block = n, mass, window = 0,
-            curvature_cap = false
+        frozen = KineticSamplers.Adaptation(
+            [KineticSamplers.Segment(400, :step_size)]; block = n, step_size = KineticSamplers.StepSize()
         )
-        _, _, history = @test_logs (:warn, r"no refit of the inverse mass ran") (
-            :warn, r"restarts of stuck chains after the burn-in",
-        ) pooled_warmup(
-            rngs, KineticSamplers.Target(freezing), frozen, alg, Θ;
-            check = false
+        _, _, history, _ = compiled_warmup(
+            rngs, KineticSamplers.Target(freezing), frozen, alg, Θ; inverse_mass = ones(d), check = false
         )
         @test all(==(1), history.restarted)
         @test length(freezing.starts) == 1 + length(history.restarted)
-        @test sort(collect(first.(keys(freezing.target.programs)))) == [:block, :restart, :start]
+        @test program_kinds(freezing.target) == [:block, :restart, :start]
     end
 
     @testset "a compiled block flags the chains it leaves where they started" begin
@@ -1233,8 +994,7 @@ end
         )
         rngs = Θ isa AbstractVector ? Xoshiro(1) : Xoshiro.(axes(Θ, 2))
         state = KineticSamplers.init(rngs, target, kernel, Θ)
-        tuner = KineticSamplers.InverseMassTuner(DeviceVariance(), kernel)
-        (; inverse_mass) = KineticSamplers.init_inverse_mass(kernel, tuner, target).params
+        (; inverse_mass) = first(KineticSamplers.tuner(DeviceVariance(), :inverse_mass, kernel, state, target)).params
         @test inverse_mass isa Reactant.ConcreteRArray && Array(inverse_mass) == [1.0, 2.0]
         recording = KineticSamplers.Recording(
             (;
@@ -1264,9 +1024,9 @@ end
         )
         rngs = Xoshiro.(1:3)
         state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(4), d, 3))
-        masses = KineticSamplers.InverseMassTuner(DeviceVariance(), kernel)
-        lengths = KineticSamplers.TrajectoryTuner(
-            KineticSamplers.AutocorrelationTrajectory(), kernel, state
+        _, masses = KineticSamplers.tuner(DeviceVariance(), :inverse_mass, kernel, state, target)
+        kernel, lengths = KineticSamplers.tuner(
+            KineticSamplers.AutocorrelationTrajectory(), :trajectory_length, kernel, state, target
         )
         for _ in 1:4
             KineticSamplers.run!(
@@ -1276,9 +1036,84 @@ end
         end
         @test count(==(:block), first.(keys(target.programs))) == 1
         @test all(==(400), Array(KineticSamplers.recorded(masses.recording).moments.steps))
-        fitted = KineticSamplers.fit_trajectory_length!!(kernel, lengths)
+        fitted = KineticSamplers.fit!!(kernel, lengths, target)
         @test fitted.params.trajectory_length > 0 && length(lengths.reported) == 1
         @test fitted.params.inverse_mass === kernel.params.inverse_mass
+    end
+
+    @testset "a compiled run! records for the mass rules: $(nameof(typeof(rule)))" for rule in (
+            KineticSamplers.VarianceMass(), KineticSamplers.DiagonalMassAdaptation(),
+            KineticSamplers.LowRankMassAdaptation(; store_eltype = Float32, max_fit_draws = 24),
+        )
+        d, K, block = 4, 3, 10
+        target = KineticSamplers.Target(
+            EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d);
+            backend = AutoReactant()
+        )
+        diagonal = fill(1.5, d)
+        inverse_mass = rule isa KineticSamplers.LowRankMassAdaptation ?
+            KineticSamplers.LowRankInverseMass(diagonal; rank = d) : diagonal
+        start = KineticSamplers.KineticKernel(
+            KineticSamplers.MCLMC(), KineticSamplers.IsokineticParams(0.5, 2.0, inverse_mass)
+        )
+        rngs = Xoshiro.(1:K)
+        state = KineticSamplers.init(rngs, target, start, randn(Xoshiro(4), d, K))
+        kernel, masses = KineticSamplers.tuner(rule, :inverse_mass, start, state, target; steps = 200)
+        rule isa KineticSamplers.VarianceMass && @test KineticSamplers.recording(masses).recorders.moments.center ≈
+            vec(sum(Array(state.θ); dims = 2)) ./ K
+        positions = map(1:20) do _
+            run = KineticSamplers.run!(
+                rngs, target, kernel, state, block; record = (; positions = KineticSamplers.RecordPositions()),
+                recording = KineticSamplers.recording(masses)
+            )
+            Array(run.positions)
+        end
+        @test count(==(:block), first.(keys(target.programs))) == 1
+        fitted = KineticSamplers.fit!!(kernel, masses, target).params.inverse_mass
+        @test typeof(fitted) == typeof(kernel.params.inverse_mass)
+        draws = reshape(cat(positions...; dims = 2), d, :)
+        if rule isa KineticSamplers.VarianceMass
+            n = size(draws, 2)
+            @test Array(fitted) ≈ n / (n + 5) .* vec(var(draws; dims = 2)) .+ 1.0e-3 * 5 / (n + 5) rtol = 1.0e-10
+        elseif rule isa KineticSamplers.DiagonalMassAdaptation
+            @test all(x -> isfinite(x) && x > 0, Array(fitted)) && Array(fitted) != fill(1.5, d)
+        else
+            # A record per 7 steps: every 5th step of a block, and a block per 14 steps.
+            ends = filter(s -> s ÷ 14 > (s - block) ÷ 14, block:block:200)
+            ends = ends[(length(ends) ÷ 2 + 1):end]
+            ends = sort!([ends .- 5; ends])
+            kept = KineticSamplers.recorded(KineticSamplers.recording(masses)).draws
+            @test kept == Float32.(cat(positions...; dims = 2)[:, ends, :])
+            @test Array(fitted.stds) != fill(sqrt(1.5), d)
+        end
+    end
+
+    @testset "a compiled run! records the curvature cap's ring" begin
+        d, K, block = 4, 3, 10
+        scales = collect(range(0.5, 2.0; length = d))
+        target = KineticSamplers.Target(EnzymeTarget(gaussian_logp(scales), d); backend = AutoReactant())
+        start = KineticSamplers.KineticKernel(
+            KineticSamplers.MCLMC(), KineticSamplers.IsokineticParams(0.5, 2.0, ones(d))
+        )
+        rngs = Xoshiro.(1:K)
+        state = KineticSamplers.init(rngs, target, start, randn(Xoshiro(4), d, K))
+        kernel, steps = KineticSamplers.tuner(
+            KineticSamplers.StepSize(; limit = KineticSamplers.CurvatureCap(; positions = 6)),
+            :step_size, start, state, target
+        )
+        ends = map(1:3) do _
+            run = KineticSamplers.run!(
+                rngs, target, kernel, state, block;
+                record = (; positions = KineticSamplers.RecordPositions()),
+                recording = KineticSamplers.recording(steps)
+            )
+            Array(run.positions)[:, end, :]
+        end
+        @test count(==(:block), first.(keys(target.programs))) == 1
+        X, chains = KineticSamplers.ring_positions(KineticSamplers.recording(steps))
+        @test chains == K && X == reshape(stack((ends[3], ends[2]); dims = 2), d, :)
+        kernel = KineticSamplers.restart!!(kernel, steps, state, target, (:inverse_mass,))
+        @test only(steps.caps).step_size_cap ≈ 1.2 * sqrt(d) * minimum(scales) rtol = 1.0e-6
     end
 
     @testset "a recorder's array can be the kernel's inverse mass or another" begin
@@ -1303,41 +1138,37 @@ end
         end
     end
 
-    @testset "a compiled warmup holds one device copy of the inverse mass: $name" for (name, mass) in
+    @testset "a compiled warmup holds one device copy of the inverse mass: $name" for (name, mass, inverse_mass) in
         (
-            ("host fit", KineticSamplers.HistoryMassAdaptation(; max_rank = 4, max_wide = 2, min_draws = 4)),
-            ("device fit", DeviceVariance()),
+            ("host fit", KineticSamplers.LowRankMassAdaptation(; max_wide = 2, min_draws = 4), full_rank(6)),
+            ("device fit", DeviceVariance(), ones(6)),
         )
         d, K = 6, 2
         scales = collect(range(0.5, 2.0; length = d))
         target = KineticSamplers.Target(EnzymeTarget(gaussian_logp(scales), d); backend = AutoReactant())
         alg = KineticSamplers.MCLMC()
-        adapt = KineticSamplers.PooledAdaptation(
-            4000; block = 20, mass, window = 200, refit_window = 60,
-            trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all)
+        adaptation = KineticSamplers.Adaptation(
+            4000; block = 20, inverse_mass = mass,
+            trajectory_length = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all)
         )
         rngs = Xoshiro.(1:K)
-        kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
+        kernel = with_inverse_mass(alg, d, inverse_mass)
         state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(1), d, K))
-        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state)
+        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state)
         compiled = Set(keys(target.programs))
-        shares(x) = all(map(===, KineticSamplers.leaves(x), KineticSamplers.leaves(adapter.mass)))
+        shares(x) = all(map(===, KineticSamplers.leaves(x), KineticSamplers.leaves(adapter.kernel.params.inverse_mass)))
         shared = Bool[]
         saved = nothing
         while !KineticSamplers.warmup_done(adapter)
             kernel = KineticSamplers.step_warmup!(rngs, adapter, state, target)
             push!(shared, shares(kernel.params.inverse_mass))
-            isnothing(adapter.window_record) ||
-                push!(shared, shares(adapter.window_record.recorders.rows.inverse_mass))
-            if isnothing(saved) && count(record -> record.refit, adapter.history) == 3
-                saved = map(KineticSamplers.to_host, (state, adapter))
-                saved = (copy.(rngs), saved...)
+            if isnothing(saved) && adapter.total_steps == 1200
+                saved = (copy.(rngs), map(KineticSamplers.to_host, (state, adapter))...)
             end
         end
         @test all(shared)
         @test Set(keys(target.programs)) == compiled
-        @test any(record -> record.refit, adapter.history)
-        @test holds_device(adapter.fit) == (mass isa DeviceVariance)
+        @test holds_device(adapter.tuners.inverse_mass.fit) == (mass isa DeviceVariance)
         history = KineticSamplers.warmup_history(adapter)
 
         saved_rngs, saved_state, saved_adapter = saved
@@ -1349,52 +1180,46 @@ end
         @test isequal(KineticSamplers.warmup_history(resumed), history)
     end
 
-    @testset "compiled warmup blocks reuse the state's memory: $name" for (name, window) in
-        (("no window", (; window = 0)), ("windows", (; window = 200, window_iterations = 2, refit_window = 60, trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all))))
+    @testset "compiled warmup blocks reuse the state's memory: $name" for (name, rules) in (
+            ("no window", (; trajectory_length = nothing)),
+            ("windows", (; trajectory_length = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all))),
+        )
         d, K, n = 6, 2, 20
         scales = collect(range(0.5, 2.0; length = d))
         ℓ = EnzymeTarget(gaussian_logp(scales), d)
         alg = KineticSamplers.MCLMC()
-        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
-        adapt = KineticSamplers.PooledAdaptation(4000; block = n, mass, window...)
+        adaptation = KineticSamplers.Adaptation(4000; block = n, rules...)
         Θ = randn(Xoshiro(1), d, K)
         rngs = [ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
-        kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
-        state = KineticSamplers.init(rngs, target, kernel, Θ)
-        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state)
+        state = KineticSamplers.init(rngs, target, with_inverse_mass(alg, d, full_rank(d)), Θ)
+        adapter = KineticSamplers.init_adaptation(rngs, target, with_inverse_mass(alg, d, full_rank(d)), adaptation, state)
         chain_leaves = KineticSamplers.leaves(state)
         warmup_trace = adapter.trace
-        phases = Symbol[]
+        kernel = nothing
         while !KineticSamplers.warmup_done(adapter)
             kernel = KineticSamplers.step_warmup!(rngs, adapter, state, target)
-            push!(phases, KineticSamplers.getstats(adapter).phase)
         end
         @test all(map(===, KineticSamplers.leaves(state), chain_leaves))
         @test adapter.trace === warmup_trace
         @test kernel.params.step_size isa ConcreteRNumber
-        history = KineticSamplers.warmup_history(adapter)
-        @test count(history.refit) > 0
-        if KineticSamplers.window_length(adapt) == 0
-            @test sort(collect(first.(keys(target.programs)))) == [:block, :curvature, :restart, :start]
-        else
-            @test :window in phases
-            @test length(history.refit_windows) > 0
-            @test length(history.windows) == 2
-        end
+        @test program_kinds(target) == [:block, :curvature, :restart, :start]
+        fits = KineticSamplers.warmup_history(adapter).fits
+        @test isnothing(rules.trajectory_length) ? !haskey(fits, :trajectory_length) :
+            length(fits.trajectory_length) == 1
     end
 
     @testset "the kernel of a warmup runs in a compiled step!" begin
         d, K, m = 6, 2, 5
         ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
         alg = KineticSamplers.MCLMC()
-        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
-        adapt = KineticSamplers.PooledAdaptation(4000; block = 20, mass)
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
         Θ = randn(Xoshiro(1), d, K)
-        kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
-        state = KineticSamplers.init(Xoshiro.(1:K), target, kernel, Θ)
-        adapter = KineticSamplers.init_adaptation(Xoshiro.(1:K), target, kernel, adapt, state)
+        state = KineticSamplers.init(Xoshiro.(1:K), target, with_inverse_mass(alg, d, full_rank(d)), Θ)
+        adapter = KineticSamplers.init_adaptation(
+            Xoshiro.(1:K), target, with_inverse_mass(alg, d, full_rank(d)),
+            KineticSamplers.Adaptation(4000; block = 20), state
+        )
         kernel = KineticSamplers.warmup!(Xoshiro.(1:K), adapter, state, target)
         @test kernel.params.inverse_mass isa LowRankInverseMass
         bounds = KineticSamplers.draws_per_step(alg)
@@ -1423,52 +1248,83 @@ end
         @test Array(fresh.logp) ≈ expected.logp rtol = 1.0e-9
     end
 
-    @testset "init_adaptation compiles the programs of the warmup" begin
+    @testset "init_adaptation compiles the programs of the warmup: coordinates = $coordinates" for coordinates in (3, :all)
         d, K, n = 6, 2, 20
-        scales = collect(range(0.5, 2.0; length = d))
-        ℓ = EnzymeTarget(gaussian_logp(scales), d)
+        ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
         alg = KineticSamplers.MCLMC()
-        stiff = KineticSamplers.StiffDirections(; directions = 2, block = 4, from = 0.1)
-        @testset "coordinates = $coordinates" for coordinates in (3, :all)
-            mass = KineticSamplers.HistoryMassAdaptation(;
-                max_rank = 100, max_wide = 80, min_draws = 4, stiff
-            )
-            adapt = KineticSamplers.PooledAdaptation(
-                4000; block = n, mass, window = 200, window_iterations = 2, refit_window = 60,
-                trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates)
-            )
-            target = KineticSamplers.Target(ℓ; backend = AutoReactant())
-            rngs = [Xoshiro(k) for k in 1:K]
-            kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
-            state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(1), d, K))
-            adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state)
-            compiled = Set(keys(target.programs))
-            @test sort(first.(collect(compiled))) ==
-                [:block, :block, :curvature, :hvp, :restart, :start]
-            KineticSamplers.warmup!(rngs, adapter, state, target)
-            @test Set(keys(target.programs)) == compiled
-        end
+        stiff = KineticSamplers.StiffDirections(; directions = 2, block = 4)
+        adaptation = KineticSamplers.Adaptation(
+            4000; block = n, inverse_mass = KineticSamplers.LowRankMassAdaptation(; stiff),
+            trajectory_length = KineticSamplers.AutocorrelationTrajectory(; coordinates)
+        )
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        rngs = [Xoshiro(k) for k in 1:K]
+        kernel = with_inverse_mass(alg, d, full_rank(d))
+        state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(1), d, K))
+        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state)
+        compiled = Set(keys(target.programs))
+        @test program_kinds(target) == [:block, :curvature, :hvp, :restart, :start]
+        KineticSamplers.warmup!(rngs, adapter, state, target)
+        @test Set(keys(target.programs)) == compiled
+    end
+
+    @testset "Adaptation compiles its block programs at init: $name" for (name, alg, N, K, adaptation, blocks, low_rank) in [
+            ("WALNUTS", KineticSamplers.WALNUTS(), 600, 2, KineticSamplers.Adaptation(600), 1, true),
+            ("MCLMC", KineticSamplers.MCLMC(), 2000, 2, KineticSamplers.Adaptation(2000), 1, true),
+            ("MAMS", KineticSamplers.MAMS(), 1000, 2, KineticSamplers.Adaptation(1000), 1, true),
+            (
+                "an override with its own cap", KineticSamplers.MCLMC(), 1000, 2, KineticSamplers.Adaptation(
+                    [
+                        KineticSamplers.Segment(500, :step_size, :inverse_mass),
+                        KineticSamplers.Segment(
+                            500, :step_size; step_size = KineticSamplers.StepSize(; limit = KineticSamplers.CurvatureCap(; iterations = 8))
+                        ),
+                    ]; block = 10
+                ), 1, true,
+            ),
+            (
+                "walnutpie", KineticSamplers.WALNUTS(), 100, 1, KineticSamplers.Adaptation(
+                    [
+                        KineticSamplers.Segment(80, :step_size, :min_micro_steps, :inverse_mass; every = 1, restart = false),
+                        KineticSamplers.Segment(20, :step_size, :min_micro_steps),
+                    ]; block = 1,
+                    step_size = KineticSamplers.StepSize(KineticSamplers.walnutpie_step_size_rule()),
+                    inverse_mass = KineticSamplers.DiagonalMassAdaptation(),
+                    min_micro_steps = KineticSamplers.MicroSteps(),
+                ), 1, false,
+            ),
+        ]
+        d = 6
+        ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        rngs = [Xoshiro(k) for k in 1:K]
+        inverse_mass = low_rank ? KineticSamplers.LowRankInverseMass(ones(d); rank = d) : ones(d)
+        kernel = KineticSamplers.with_params(KineticSamplers.KineticKernel(alg, start_params(alg, d)), (; inverse_mass))
+        state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(1), d, K))
+        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state)
+        compiled = Set(keys(target.programs))
+        @test count(key -> first(key) === :block, compiled) == blocks
+        warmed = KineticSamplers.warmup!(rngs, adapter, state, target)
+        @test Set(keys(target.programs)) == compiled
+        @test isfinite(KineticSamplers.host_leaf(warmed.params.step_size))
     end
 
     @testset "recorders in a compiled warmup" begin
         d, K, n = 6, 2, 20
         ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
         alg = KineticSamplers.MCLMC()
-        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
-        adapt = KineticSamplers.PooledAdaptation(
-            4000; block = n, mass, window = 200, window_iterations = 2, refit_window = 60
-        )
+        adaptation = KineticSamplers.Adaptation(4000; block = n)
         Θ = randn(Xoshiro(1), d, K)
         record = (;
             positions = KineticSamplers.RecordPositions(; storage = KineticSamplers.Host()),
             moments = KineticSamplers.RecordMoments(), maximum = MaxLogp(),
         )
         function warm(record)
-            rngs = [Xoshiro(k) for k in 1:K]
             target = KineticSamplers.Target(ℓ; backend = AutoReactant())
-            kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
+            rngs = [Xoshiro(k) for k in 1:K]
+            kernel = with_inverse_mass(alg, d, full_rank(d))
             state = KineticSamplers.init(rngs, target, kernel, Θ)
-            adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state; record)
+            adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state; record)
             compiled = Set(keys(target.programs))
             KineticSamplers.warmup!(rngs, adapter, state, target)
             @test Set(keys(target.programs)) == compiled
@@ -1479,14 +1335,14 @@ end
         @test same_state(recorded_state, state)
         @test same_adapter(recorded_adapter, adapter)
         recorded = KineticSamplers.recorded(recorded_adapter)
-        @test keys(recorded) == (:adaptation, :window)
+        @test length(recorded) == length(recorded_adapter.segments)
         for r in recorded
             @test r.positions isa Array
             P = r.positions
             @test Array(r.moments.sums) ≈ dropdims(sum(P; dims = 2); dims = 2)
             @test all(isfinite, Array(r.maximum))
         end
-        @test recorded.window.positions[:, end, :] ≈ Array(recorded_state.θ)
+        @test last(recorded).positions[:, end, :] ≈ Array(recorded_state.θ)
         host = KineticSamplers.to_host(recorded_adapter)
         @test !holds_device(host)
         @test map(r -> map(Array ∘ first ∘ KineticSamplers.leaves, r), KineticSamplers.recorded(host)) ==
@@ -1499,21 +1355,19 @@ end
         ℓ = EnzymeTarget(gaussian_logp(scales), d)
         alg = KineticSamplers.MCLMC()
         rule = DiagonalFromMoments()
-        adapt = KineticSamplers.PooledAdaptation(4000; block = n, mass = rule)
+        adaptation = KineticSamplers.Adaptation(4000; block = n, inverse_mass = rule)
         rngs = [Xoshiro(k) for k in 1:K]
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
         kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
         state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(1), d, K))
-        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state)
+        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state)
         compiled = Set(keys(target.programs))
         kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
         @test Set(keys(target.programs)) == compiled
-        history = KineticSamplers.warmup_history(adapter)
-        refits = findall(history.refit)
-        @test !isempty(refits)
+        fitting = [run.segment for run in adapter.segments if :inverse_mass in run.segment.fields]
+        @test !isempty(fitting)
         @test all(rule.agree)
-        since = [findfirst(!, history.burn_in) - 1; refits[begin:(end - 1)]]
-        @test rule.steps == (refits .- since) .* n
+        @test rule.steps == reduce(vcat, [collect(every:every:s.steps) for s in fitting for every in (something(s.every, s.steps),)])
         @test all(0.5 .< Array(kernel.params.inverse_mass) ./ scales .^ 2 .< 2)
         @test !holds_device(KineticSamplers.to_host(adapter))
     end
@@ -1524,38 +1378,33 @@ end
         ℓ = EnzymeTarget(gaussian_logp(scales), d)
         alg = KineticSamplers.MCLMC()
         rule = SpreadTrajectory()
-        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
-        adapt = KineticSamplers.PooledAdaptation(
-            4000; block = n, mass, window = 200, window_iterations = 2, refit_window = 60,
-            trajectory = rule
-        )
+        schedule = [
+            KineticSamplers.refit_stage(4000; block = n);
+            KineticSamplers.trajectory_windows(200; iterations = 2)
+        ]
+        adaptation = KineticSamplers.Adaptation(schedule; block = n, trajectory_length = rule)
         rngs = [Xoshiro(k) for k in 1:K]
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
-        kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
+        kernel = with_inverse_mass(alg, d, full_rank(d))
         state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(1), d, K))
-        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state)
+        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state)
         compiled = Set(keys(target.programs))
+        # Halfway through the first window.
+        checkpoint = sum(run -> run.segment.steps, adapter.segments) - 300
         saved = nothing
         while !KineticSamplers.warmup_done(adapter)
             kernel = KineticSamplers.step_warmup!(rngs, adapter, state, target)
-            # Halfway through the first window of the window stage.
-            adapter.segment.phase === :window && isempty(adapter.windows) &&
-                KineticSamplers.getstats(adapter).steps == 100 && (
-                saved = (
-                    copy.(rngs), KineticSamplers.to_host(state), KineticSamplers.to_host(adapter),
-                )
-            )
+            adapter.total_steps == checkpoint &&
+                (saved = (copy.(rngs), KineticSamplers.to_host(state), KineticSamplers.to_host(adapter)))
         end
         @test Set(keys(target.programs)) == compiled
         history = KineticSamplers.warmup_history(adapter)
-        @test !isempty(history.refit_windows) && length(history.windows) == 2
-        @test length(rule.fits) == length(history.refit_windows) + 2
+        reported = history.fits.trajectory_length
+        @test length(reported) == length(rule.fits) == 2
         @test all(f -> f.agree && all(==(f.counted), f.steps), rule.fits)
-        second = last(history.windows)
-        @test KineticSamplers.to_host(kernel.params).trajectory_length ≈
-            sqrt(sum(second.reported.variances))
+        @test KineticSamplers.to_host(kernel.params).trajectory_length ≈ sqrt(sum(last(reported).variances))
         @test !holds_device(KineticSamplers.to_host(adapter))
-        # A checkpoint inside the window stage holds the rule's device sums and resumes.
+        # A checkpoint inside a window holds the rule's device sums and resumes.
         saved_rngs, saved_state, saved_adapter = saved
         @test !holds_device(saved_adapter)
         resumed_target = KineticSamplers.Target(ℓ; backend = AutoReactant())
@@ -1566,39 +1415,38 @@ end
         @test Array(resumed_state.θ) == Array(state.θ)
     end
 
-    @testset "pooled warmup with a compiled target and batch means over every coordinate" begin
+    @testset "a warmup with a compiled target and batch means over every coordinate" begin
         d, K, n = 6, 2, 20
         scales = collect(range(0.5, 2.0; length = d))
         ℓ = EnzymeTarget(gaussian_logp(scales), d)
         alg = KineticSamplers.MCLMC()
-        mass = KineticSamplers.HistoryMassAdaptation(; max_rank = 100, max_wide = 80, min_draws = 4)
-        adapt = KineticSamplers.PooledAdaptation(
-            4000; block = n, mass, window = 200, window_iterations = 2, refit_window = 60,
-            trajectory = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all, quantile = 1, factor = 1)
+        refits = KineticSamplers.refit_stage(4000; block = n)
+        adaptation = KineticSamplers.Adaptation(
+            [refits; KineticSamplers.trajectory_windows(200; iterations = 2)]; block = n,
+            trajectory_length = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all, quantile = 1, factor = 1)
         )
         Θ = randn(Xoshiro(1), d, K)
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
-        warm(; kwargs...) = pooled_warmup([Xoshiro(k) for k in 1:K], target, adapt, alg, Θ; kwargs...)
-        positions = []
-        chains, params, history = warm(; each_block = position -> push!(positions, position))
-        # One block program serves the adaptation, and one the refit and final windows.
-        @test sort(collect(first.(keys(target.programs)))) == [:block, :block, :curvature, :restart, :start]
-        for w in map(w -> w.reported, history.windows)
+        warm() = compiled_warmup([Xoshiro(k) for k in 1:K], target, adaptation, alg, Θ)
+        chains, params, history, _ = warm()
+        @test program_kinds(target) == [:block, :curvature, :restart, :start]
+        windows = history.fits.trajectory_length
+        @test length(windows) == 2
+        for w in windows
             @test length(w.coordinates) == d && all(isfinite, w.coordinates)
             @test all(isfinite, w.projections) && all(>(0), w.errors.coordinates)
         end
-        @test last(history.windows).steps == 2 * first(history.windows).steps
         @test isfinite(params.trajectory_length) && params.trajectory_length > 0
-        @test params.trajectory_length == last(history.windows).trajectory_length
+        @test params.trajectory_length == last(windows).estimate
         # Equal host generators give equal warmups.
-        _, again_params, again_history = warm()
+        _, again_params, again_history, _ = warm()
         @test KineticSamplers.leaves(again_params) == KineticSamplers.leaves(params)
         @test isequal(again_history, history)
         # A saved state and adapter resume on a fresh target, with host and device generators.
         function warm_saving(rngs, blocks)
-            kernel = KineticSamplers.KineticKernel(alg, start_params(alg, d))
+            kernel = with_inverse_mass(alg, d, full_rank(d))
             state = KineticSamplers.init(rngs, target, kernel, Θ)
-            adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adapt, state)
+            adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state)
             saved = Dict{Int, Vector{UInt8}}()
             while !KineticSamplers.warmup_done(adapter)
                 kernel = KineticSamplers.step_warmup!(rngs, adapter, state, target)
@@ -1625,13 +1473,14 @@ end
             state, adapter = resumed(bytes, rngs)
             return same_state(state, expected) && same_adapter(adapter, expected_adapter)
         end
-        in_refit_window = findfirst(p -> p.phase === :window, positions) + 1
-        in_window = findlast(p -> p.phase === :adaptation, positions) + 3
+        # A block inside the second segment of the refit stage, and one inside the windows.
+        in_refits = first(refits).steps ÷ n + 1
+        in_window = sum(segment -> segment.steps, refits) ÷ n + 3
         expected_rngs = [Xoshiro(k) for k in 1:K]
-        expected, expected_adapter, saved = warm_saving(expected_rngs, (in_refit_window, in_window))
+        expected, expected_adapter, saved = warm_saving(expected_rngs, (in_refits, in_window))
         @test Array(KineticSamplers.getparams(expected)) == Array(chains.θ)
         @test isequal(KineticSamplers.warmup_history(expected_adapter), history)
-        for block in (in_refit_window, in_window)
+        for block in (in_refits, in_window)
             resumed_rngs = [Xoshiro(0) for _ in 1:K]
             @test resumes(saved[block], resumed_rngs, expected, expected_adapter)
             @test resumed_rngs == expected_rngs
@@ -1668,7 +1517,8 @@ end
         ℓ = EnzymeTarget(TestLogp(:correlated; A = inv(Matrix(Σ))), d)
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
         rngs = Xoshiro.(1:K)
-        start = KineticSamplers.KineticKernel(WALNUTS(), WalnutsParams(0.5, ones(d)))
+        inverse_mass = name == "windowed" ? ones(d) : LowRankInverseMass(ones(d); rank = d)
+        start = KineticSamplers.KineticKernel(WALNUTS(), WalnutsParams(0.5, inverse_mass))
         state = KineticSamplers.init(rngs, target, start, randn(Xoshiro(0), d, K))
         kernel = warm!(rngs, target, start, state; block = 5)
         @test sort(collect(first.(keys(target.programs)))) == [:block, :start]

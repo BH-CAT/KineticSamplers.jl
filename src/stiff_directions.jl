@@ -1,13 +1,11 @@
 """
     StiffDirections(hvp=nothing; draws=2, directions=8, block=directions + 8, iterations=3,
-                    power=8, level=1, from=0.3)
+                    power=8, level=1)
 
-Stiff directions added by a [`LowRankMassAdaptation`](@ref) to each estimate from the
-fraction `from` of its warmup on. `hvp(θ, V)` returns the Hessian of the negative log
+Stiff directions added by a [`LowRankMassAdaptation`](@ref) to each of its estimates. `hvp(θ, V)` returns the Hessian of the negative log
 density at `θ` times each column of the matrix `V`; under Reactant it must trace. Without
-`hvp`, the warmup of a [`PooledAdaptation`](@ref) takes the product from its
-[`KineticSamplers.Target`](@ref) (see
-[`KineticSamplers.has_hessian_vector_product`](@ref)), and the other adaptations reject the directions.
+`hvp`, the fit takes the product from its [`KineticSamplers.Target`](@ref) (see
+[`KineticSamplers.has_hessian_vector_product`](@ref)).
 
 In the coordinates whitened by the estimate, a block of `block` orthonormal columns takes
 `iterations` steps of subspace iteration on the Hessians at `draws` of the held draws, evenly
@@ -21,8 +19,8 @@ curvatures are the stiff directions, with curvatures `ψ`, and the bulk curvatur
 largest curvature among the others. Along the stiff directions with `ψ > level κ`, the inverse
 mass is scaled by `level κ / ψ`, so they no longer limit the step size.
 
-Each estimate costs `iterations draws` calls of `hvp` on `block` columns; `update_every` of the
-[`LowRankMassAdaptation`](@ref) spaces the estimates.
+Each estimate costs `iterations draws` calls of `hvp` on `block` columns. To add them only to
+later estimates, give the rule with `stiff` to a later [`KineticSamplers.Segment`](@ref) only.
 """
 struct StiffDirections{H, T}
     hvp::H
@@ -32,9 +30,8 @@ struct StiffDirections{H, T}
     iterations::Int
     power::T
     level::T
-    from::T
     function StiffDirections{H, T}(
-            hvp, draws, directions, block, iterations, power, level, from
+            hvp, draws, directions, block, iterations, power, level
         ) where {H, T}
         draws >= 1 || throw(ArgumentError("draws must be at least 1, got $draws"))
         directions >= 1 ||
@@ -46,22 +43,19 @@ struct StiffDirections{H, T}
             throw(ArgumentError("iterations must be at least 1, got $iterations"))
         power >= 1 || throw(ArgumentError("power must be at least 1, got $power"))
         level > 0 || throw(ArgumentError("level must be positive, got $level"))
-        0 <= from < 1 || throw(ArgumentError("from must be in [0, 1), got $from"))
-        return new{H, T}(hvp, draws, directions, block, iterations, power, level, from)
+        return new{H, T}(hvp, draws, directions, block, iterations, power, level)
     end
 end
 
-function StiffDirections(hvp, draws, directions, block, iterations, power, level, from)
-    T = float(promote_type(typeof(power), typeof(level), typeof(from)))
-    return StiffDirections{typeof(hvp), T}(
-        hvp, draws, directions, block, iterations, power, level, from
-    )
+function StiffDirections(hvp, draws, directions, block, iterations, power, level)
+    T = float(promote_type(typeof(power), typeof(level)))
+    return StiffDirections{typeof(hvp), T}(hvp, draws, directions, block, iterations, power, level)
 end
 
 StiffDirections(
     hvp = nothing; draws = 2, directions = 8, block = directions + 8, iterations = 3,
-    power = 8, level = 1, from = 0.3
-) = StiffDirections(hvp, draws, directions, block, iterations, power, level, from)
+    power = 8, level = 1
+) = StiffDirections(hvp, draws, directions, block, iterations, power, level)
 
 stiff_slots(::Nothing) = 0
 stiff_slots(stiff::StiffDirections) = stiff.directions
@@ -76,7 +70,7 @@ stiff_with_products(stiff, target) = stiff
 
 stiff_with_products(stiff::StiffDirections{Nothing}, target) = StiffDirections(
     negative_hessian_products(target), stiff.draws, stiff.directions,
-    stiff.block, stiff.iterations, stiff.power, stiff.level, stiff.from
+    stiff.block, stiff.iterations, stiff.power, stiff.level
 )
 
 check_stiff_products(stiff) = nothing
@@ -84,7 +78,7 @@ check_stiff_products(stiff) = nothing
 check_stiff_products(::StiffDirections{Nothing}) = throw(
     ArgumentError(
         "StiffDirections without `hvp` take the Hessian-vector product from the " *
-            "KineticSamplers.Target of a pooled warmup only; pass `hvp` to StiffDirections"
+            "KineticSamplers.Target of a warmup only; pass `hvp` to StiffDirections"
     )
 )
 
@@ -135,9 +129,8 @@ end
 WhitenedHessian{S, T}(hvp) where {S, T} = WhitenedHessian{S, T, typeof(hvp)}(hvp)
 
 function (op::WhitenedHessian{S, T})(V, stds, vecs, vals, x) where {S, T}
-    factor = LowRankInverseMass(stds, vecs, vals)
-    U = unwhitened(factor, V)
-    return whitened(factor, as_eltype(T, op.hvp(as_eltype(S, x), as_eltype(S, U))))
+    products(U) = as_eltype(T, op.hvp(as_eltype(S, x), as_eltype(S, U)))
+    return whitened_products(products, LowRankInverseMass(stds, vecs, vals), V)
 end
 
 """

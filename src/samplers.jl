@@ -89,13 +89,3 @@ replace_fields(x::NamedTuple, changes) = merge(x, changes)
 replace_fields(x::T, changes) where {T} =
     constructor(T)(map(name -> get(changes, name, getfield(x, name)), fieldnames(T))...)
 
-"""
-    KineticSamplers.kernel_params(alg, step_size, inverse_mass)
-
-The kernel parameters of `alg` with step size `step_size` and inverse mass `inverse_mass`, which
-a [`PooledAdaptation`](@ref) builds from the values it adapts. An algorithm defines a method to
-be warmed up by it; its parameters must also have the fields `step_size` and `inverse_mass`,
-which the warmup starts from. [`MAMS`](@ref) and [`MCLMC`](@ref), whose parameters also hold an
-adapted trajectory length, are built by the adaptation itself.
-"""
-function kernel_params end

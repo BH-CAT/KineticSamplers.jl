@@ -94,23 +94,26 @@ against the rounding error, of order `ε / t`.
 function whitened_hessian_products(ℓ, inverse_mass, X)
     Base.require_one_based_indexing(X)
     if has_hessian_vector_product(ℓ)
-        return function (V)
-            U = unwhitened(inverse_mass, V)
-            HU = stack(axes(X, 2)) do p
-                last(logdensity_and_hessian_vector_product(ℓ, X[:, p], U[:, p]))
-            end
-            return whitened(inverse_mass, -HU)
+        products(U) = -stack(axes(X, 2)) do p
+            last(logdensity_and_hessian_vector_product(ℓ, X[:, p], U[:, p]))
         end
+        return V -> whitened_products(products, inverse_mass, V)
     end
     T = float(eltype(X))
     t = cbrt(eps(T)) .* (1 .+ map(norm, eachcol(X ./ mass_scale(inverse_mass))))'
     gradients(Y) = stack(p -> last(logdensity_and_gradient(ℓ, Y[:, p])), axes(Y, 2))
-    return function (V)
-        U = unwhitened(inverse_mass, V)
-        G = gradients(X .- t .* U) .- gradients(X .+ t .* U)
-        return whitened(inverse_mass, G ./ (2 .* t))
-    end
+    differences(U) = (gradients(X .- t .* U) .- gradients(X .+ t .* U)) ./ (2 .* t)
+    return V -> whitened_products(differences, inverse_mass, V)
 end
+
+"""
+    whitened_products(products, inverse_mass, V)
+
+`Lᵀ A L V` for the factor `L` of `inverse_mass` (see `whitened`) and the operator `A` with
+`products(U) = A U`: the products of a Hessian in the coordinates the inverse mass whitens.
+"""
+whitened_products(products, inverse_mass, V) =
+    whitened(inverse_mass, products(unwhitened(inverse_mass, V)))
 
 """
     HESSIAN_VECTOR_GRADIENTS
@@ -203,6 +206,141 @@ function mode_phase(adapt, alg)
         ArgumentError("max_mode_bias sets the curvature cap of MCLMC, got $(nameof(typeof(alg)))")
     )
     return mode_phase_for_bias(alg.integrator, adapt.max_mode_bias)
+end
+
+"""
+    KineticSamplers.CurvatureCap(; positions = 200, iterations = 12, quantile = 0.99,
+                                  max_mode_phase = nothing, max_mode_bias = nothing)
+
+The `limit` of a [`KineticSamplers.StepSize`](@ref) of an unadjusted sampler (see
+[`KineticSamplers.metropolis_adjusted`](@ref)): caps the step size at `x★ √d / √λ_q`, the step
+size at which a harmonic mode of curvature `λ_q` advances by the phase `x★` per step (see
+[Stiff modes in MCLMC](@ref)). `λ_q` is the `quantile` quantile of the largest eigenvalues
+`λ_max` of the Hessian of the negative log density, in the coordinates whitened by the inverse
+mass, at the chains' latest block-end positions, `⌈positions / K⌉` per chain for `K` chains,
+each by `iterations` Lanczos steps. `x★` is `max_mode_phase`; without it, the largest phase at
+which the stationary variance of a harmonic mode is within `max_mode_bias` of the target's (see
+[`KineticSamplers.mode_phase_for_bias`](@ref)), or without either
+[`KineticSamplers.default_mode_phase`](@ref)`(alg)`.
+
+The cap is computed again whenever the step-size tuner restarts after the inverse mass changed,
+and at its [`KineticSamplers.adapted`](@ref) if none has been computed. It costs one
+Hessian-vector product per Lanczos step and position.
+"""
+struct CurvatureCap{T}
+    positions::Int
+    iterations::Int
+    quantile::T
+    max_mode_phase::Union{T, Nothing}
+    max_mode_bias::Union{T, Nothing}
+    function CurvatureCap{T}(positions, iterations, quantile, max_mode_phase, max_mode_bias) where {T}
+        positions >= 1 || throw(ArgumentError("positions must be at least 1, got $positions"))
+        iterations >= 1 || throw(ArgumentError("iterations must be at least 1, got $iterations"))
+        0 <= quantile <= 1 || throw(ArgumentError("quantile must be in [0, 1], got $quantile"))
+        isnothing(max_mode_phase) || max_mode_phase > 0 ||
+            throw(ArgumentError("max_mode_phase must be positive or nothing, got $max_mode_phase"))
+        isnothing(max_mode_bias) || max_mode_bias > 0 ||
+            throw(ArgumentError("max_mode_bias must be positive or nothing, got $max_mode_bias"))
+        isnothing(max_mode_phase) || isnothing(max_mode_bias) || throw(
+            ArgumentError("max_mode_phase and max_mode_bias both set the phase of the curvature cap; set one")
+        )
+        return new{T}(positions, iterations, quantile, max_mode_phase, max_mode_bias)
+    end
+end
+
+CurvatureCap(positions, iterations, quantile, max_mode_phase, max_mode_bias) =
+    CurvatureCap{float(typeof(quantile))}(positions, iterations, quantile, max_mode_phase, max_mode_bias)
+CurvatureCap(; positions = 200, iterations = 12, quantile = 0.99, max_mode_phase = nothing, max_mode_bias = nothing) =
+    CurvatureCap(positions, iterations, quantile, max_mode_phase, max_mode_bias)
+
+"""
+    CapRecord{T}
+
+A curvature cap of the step size: the steps per chain its tuner had recorded when it was
+computed, the step size before it, the cap, the curvature `λ_q` it is from, the median, 0.9 and
+0.99 quantiles and the maximum of the curvatures `λ_max`, the number of positions, the gradients
+per chain it cost, and `λ_max` at each position.
+"""
+struct CapRecord{T}
+    steps::Int
+    step_size::T
+    step_size_cap::T
+    curvature::T
+    median::T
+    p90::T
+    p99::T
+    max::T
+    positions::Int
+    gradients::Int
+    curvatures::Vector{T}
+end
+
+cap_fields(x::CapRecord) = ntuple(i -> getfield(x, i), fieldcount(typeof(x)))
+Base.:(==)(a::CapRecord, b::CapRecord) = cap_fields(a) == cap_fields(b)
+Base.isequal(a::CapRecord, b::CapRecord) = isequal(cap_fields(a), cap_fields(b))
+Base.hash(x::CapRecord, h::UInt) = hash(cap_fields(x), hash(CapRecord, h))
+
+"""
+    BlockEnds(slots, block)
+
+Records each chain's position at the end of every block of `block` steps into a ring of
+`slots` positions per chain, `positions` (`d × slots`, or `d × slots × K`), the newest in place
+of the oldest, and counts the blocks recorded in `blocks`.
+"""
+struct BlockEnds
+    slots::Int
+    block::Int
+end
+
+for_block(recorder::BlockEnds, n) = BlockEnds(recorder.slots, n)
+
+init_buffer(recorder::BlockEnds, state, info, capacity) = (;
+    positions = fill!(steps_buffer(state.θ, state, recorder.slots), 0),
+    blocks = fill!(similar(state.θ, Int, 1), 0),
+)
+
+# Every step of a block writes the same slot, so the block's last step stays there.
+function record!(recorder::BlockEnds, buffer, i, state, info)
+    slot = @allowscalar(buffer.blocks[1]) % recorder.slots + 1
+    record_step!(buffer.positions, slot, state.θ, state)
+    buffer.blocks .+= ifelse(i == recorder.block, 1, 0)
+    return nothing
+end
+
+# A recording of the ring of block-end positions of `CurvatureCap` `limit` for `K` chains.
+block_ends_recording(limit::CurvatureCap, K) = Recording((; ends = BlockEnds(cld(limit.positions, K), 0)))
+
+# The positions the ring of `recording` holds, as the columns of a host matrix, and the number
+# of chains; `nothing` before a block has run.
+function ring_positions(recording::Recording)
+    recording.steps > 0 || return nothing
+    (; positions, blocks) = recording.buffers.ends
+    X = Array(positions)
+    held = min(only(Array(blocks)), size(X, 2))
+    return reshape(X[:, 1:held, :], size(X, 1), :), size(X, 3)
+end
+
+"""
+    curvature_cap(limit::CurvatureCap, alg, target, inverse_mass, recording, h)
+
+The [`KineticSamplers.CapRecord`](@ref) of the cap of `limit` for the sampler `alg` from the
+step size `h`, at the positions held by the ring `recording` (see `BlockEnds`) and the inverse
+mass `inverse_mass`, by `largest_curvatures` on one position per chain at a time; `nothing`
+before a block has run.
+"""
+function curvature_cap(limit::CurvatureCap, alg, target, inverse_mass, recording, h)
+    held = ring_positions(recording)
+    isnothing(held) && return nothing
+    X, K = held
+    λ, products = largest_curvatures(
+        target, inverse_mass, X; iterations = limit.iterations, width = K
+    )
+    curvature = quantile_of(λ, limit.quantile)
+    return CapRecord{typeof(h)}(
+        recording.steps, h, mode_step_size(curvature, size(X, 1), mode_phase(limit, alg)),
+        curvature, quantile_of(λ, 0.5), quantile_of(λ, 0.9), quantile_of(λ, 0.99), maximum(λ),
+        size(X, 2), cld(HESSIAN_VECTOR_GRADIENTS * products, K), λ
+    )
 end
 
 """

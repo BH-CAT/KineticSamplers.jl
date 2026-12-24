@@ -53,6 +53,12 @@ function loop_covariances(d)
 end
 
 @testset "warmups written as loops" begin
+    @testset "Stan's schedule" begin
+        steps(schedule) = map(segment -> segment.steps, schedule)
+        @test steps(WarmupLoops.stan(1000)) == [75, 25, 50, 100, 200, 500, 50]
+        @test steps(WarmupLoops.stan(100)) == [15, 75, 10]
+        @test steps(WarmupLoops.stan(1000; block = 5)) == [75, 25, 50, 100, 200, 500, 50]
+    end
     @testset "the page's example" begin
         @test size(WarmupLoops.trace.positions) == (3, 1000, 4)
         @test all(x -> 0.85 < x < 1.15, vec(std(WarmupLoops.trace.positions; dims = (2, 3))) ./ [0.1, 1.0, 10.0])
@@ -66,7 +72,9 @@ end
         d, K = size(Σ, 1), 4
         ℓ = CorrelatedGaussian(zeros(d), Matrix(Σ))
         rngs = Xoshiro.(1:K)
+        inverse_mass = name == "windowed" ? ones(d) : LowRankInverseMass(ones(d); rank = d)
         start = KineticSamplers.KineticKernel(alg, start_params(alg, d))
+        start = KineticSamplers.with_params(start, (; inverse_mass))
         state = KineticSamplers.init(rngs, ℓ, start, randn(Xoshiro(0), d, K))
         kernel = warm!(rngs, ℓ, start, state; block)
         (; inverse_mass) = kernel.params
@@ -83,19 +91,20 @@ end
         @test all(x -> 0.7 < x < 1.4, vec(var(positions; dims = (2, 3))) ./ diag(Σ))
     end
 
-    @testset "the MCLMC loop fits a trajectory length near the pooled warmup's on a $shape Gaussian" for
+    @testset "the MCLMC loop fits a trajectory length near the default warmup's on a $shape Gaussian" for
         (shape, Σ) in pairs(loop_covariances(10))
 
         d, K = size(Σ, 1), 4
         ℓ = CorrelatedGaussian(zeros(d), Matrix(Σ))
         start = KineticSamplers.KineticKernel(KineticSamplers.MCLMC(), start_params(KineticSamplers.MCLMC(), d))
+        low_rank = KineticSamplers.with_params(start, (; inverse_mass = LowRankInverseMass(ones(d); rank = d)))
         chains() = (rngs = Xoshiro.(1:K);
-            (rngs, KineticSamplers.init(rngs, ℓ, start, randn(Xoshiro(0), d, K))))
+            (rngs, KineticSamplers.init(rngs, ℓ, low_rank, randn(Xoshiro(0), d, K))))
         rngs, state = chains()
-        kernel = WarmupLoops.mclmc_warmup!(rngs, ℓ, start, state; block = 50)
+        kernel = WarmupLoops.mclmc_warmup!(rngs, ℓ, low_rank, state; block = 50)
         pooled_rngs, pooled_state = chains()
         adapter = KineticSamplers.init_adaptation(
-            pooled_rngs, ℓ, start, KineticSamplers.PooledAdaptation(10_000), pooled_state
+            pooled_rngs, ℓ, low_rank, KineticSamplers.Adaptation(10_000), pooled_state
         )
         pooled = KineticSamplers.warmup!(pooled_rngs, adapter, pooled_state, ℓ)
         @test 0.5 < kernel.params.trajectory_length / pooled.params.trajectory_length < 2
@@ -108,7 +117,7 @@ end
         Σ = loop_covariances(10).correlated
         ℓ = CorrelatedGaussian(zeros(10), Matrix(Σ))
         rngs = [Xoshiro(1)]
-        start = KineticSamplers.KineticKernel(WALNUTS(), start_params(WALNUTS(), 10))
+        start = KineticSamplers.KineticKernel(WALNUTS(), WalnutsParams(1.0, LowRankInverseMass(ones(10); rank = 10)))
         state = KineticSamplers.init(rngs, ℓ, start, randn(Xoshiro(0), 10, 1))
         (; params) = WarmupLoops.low_rank_warmup!(rngs, ℓ, start, state; block = 5)
         ratios = eigvals(Symmetric(Matrix(Σ)), Symmetric(dense_inverse_mass(params.inverse_mass)))

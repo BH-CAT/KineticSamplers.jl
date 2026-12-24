@@ -4,8 +4,8 @@
 The supertype of the integrators of the isokinetic dynamics, [`Leapfrog`](@ref),
 [`McLachlan`](@ref) and [`BAOAB`](@ref). An integrator `integrator` defines
 `isokinetic_step(integrator, ℓ, inv_mass, state, step, g)` (see `isokinetic_step`) and
-`integrator_gradients(integrator)`, its gradients per step; for [`MCLMC`](@ref) with a curvature
-cap (see [`PooledAdaptation`](@ref)), also `harmonic_mode_phase(integrator)` (see
+`integrator_gradients(integrator)`, its gradients per step; for [`MCLMC`](@ref) with a
+[`KineticSamplers.CurvatureCap`](@ref), also `harmonic_mode_phase(integrator)` (see
 `default_mode_phase`).
 """
 abstract type IsokineticIntegrator end
@@ -99,8 +99,7 @@ Each step's `info` has fields `num_steps`, `num_grads`, `energy_error` (`ΔE` of
 proposal), `accept_prob` and `accepted`. A proposal with a non-finite `ΔE` is rejected.
 
 With `thin = K`, each [`KineticSamplers.step!`](@ref) is a block of `K` transitions, so
-[`KineticSamplers.run!`](@ref) records every `K`-th state and an [`IsokineticAdaptation`](@ref)
-updates once per block. `num_steps` and `num_grads` are then summed over the transitions,
+[`KineticSamplers.run!`](@ref) records every `K`-th state. `num_steps` and `num_grads` are then summed over the transitions,
 `energy_error` and `accept_prob` averaged, and `accepted` is whether any proposal was accepted.
 
 With `shared_steps`, `K` chains stepped together share each transition's number of steps: the first
@@ -210,6 +209,44 @@ MCLMC(;
 ) = MCLMC(integrator, divergence_threshold, max_error, max_step_halvings)
 
 metropolis_adjusted(::MCLMC) = false
+
+default_adaptation(::MCLMC, num_warmup, block) = (;
+    schedule = [
+        refit_stage(num_warmup; block);
+        trajectory_windows(whole_blocks(0.15 * num_warmup, block))
+    ],
+    rules = (;
+        step_size = StepSize(; limit = CurvatureCap()), inverse_mass = LowRankMassAdaptation(),
+        trajectory_length = AutocorrelationTrajectory(),
+    ),
+)
+
+default_adaptation(::MAMS, num_warmup, block) = (;
+    schedule = [
+        refit_stage(num_warmup; block, step_size = StepSize(; trajectory_steps = 10));
+        trajectory_windows(whole_blocks(0.15 * num_warmup, block));
+        Segment(whole_blocks(0.1 * num_warmup, block), :step_size)
+    ],
+    rules = (;
+        step_size = StepSize(), inverse_mass = LowRankMassAdaptation(),
+        trajectory_length = AutocorrelationTrajectory(),
+    ),
+)
+
+# A velocity is a unit vector in whitened coordinates, so it needs a restart only when they change.
+function refresh_chains!(rngs, state, target, old::KineticKernel{<:AbstractIsokinetic}, new)
+    same_value(old.params.inverse_mass, new.params.inverse_mass) && return state
+    return restart_chains!(rngs, target, new.alg, state, collect(axes(getparams(state), 2)))
+end
+
+function warmup_check(alg::MCLMC, stats, adapter)
+    tuner = get(final_tuners(adapter), :step_size, nothing)
+    target_energy_var = tuner isa StepSizeTuner ? tuner.target : step_size_target(alg)
+    problem = energy_problem(energy_statistics(stats, adapter.dimension); target_energy_var)
+    isnothing(problem) ||
+        @warn "sampling at the warmup's step size may give biased draws: in its last segment, $problem"
+    return nothing
+end
 
 gradients_per_step(alg::AbstractIsokinetic) = integrator_gradients(alg.integrator)
 

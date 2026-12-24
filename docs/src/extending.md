@@ -96,7 +96,7 @@ has_window
 sampler_parameters
 PooledState
 BlockRecord
-CurvatureCap
+CapRecord
 window_parameters
 window_factor
 window_trajectory_length

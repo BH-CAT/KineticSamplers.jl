@@ -459,10 +459,9 @@ host_array(x) = Array(x)
 
 # The function `V ->` the matrix whose column `p` is `Lᵀ H(x_p) L V[:, p]` (see
 # `KineticSamplers.whitened_hessian_products`), with the products of all columns batched.
-whitened_hessian(ℓ, mode, inverse_mass, X) = function (V)
-    U = KineticSamplers.unwhitened(inverse_mass, V)
-    HU = batch_chains((_, x, u) -> hessian_product(ℓ, mode, x, u), size(X, 2), (;), X, U)
-    return KineticSamplers.whitened(inverse_mass, -HU)
+function whitened_hessian(ℓ, mode, inverse_mass, X)
+    products(U) = -batch_chains((_, x, u) -> hessian_product(ℓ, mode, x, u), size(X, 2), (;), X, U)
+    return V -> KineticSamplers.whitened_products(products, inverse_mass, V)
 end
 
 function KineticSamplers.negative_hessian_products(target::ReactantTarget)

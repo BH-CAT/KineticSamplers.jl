@@ -166,13 +166,6 @@ select_leaves(condition, a, b) =
 select_leaf(condition, x::AbstractArray, y) = select(condition, x, y)
 select_leaf(condition, x, y) = ifelse(condition, x, y)
 
-"""
-The adaptation state a run advances: a copy of `astate`, or under Reactant `astate` itself,
-whose buffers the compiled run updates in place so that Reactant reuses them for the result
-instead of holding a second copy of the stored draws.
-"""
-working_copy(astate) = within_compile() ? astate : copy(astate)
-
 sampler_trace(alg, θ, n) =
     (; positions = similar(θ, (axes(θ, 1), Base.OneTo(n))), step_trace(alg, θ, n)...)
 
@@ -192,14 +185,6 @@ function step_trace(alg, θ, n)
     return (; logp = similar(θ, indices), info_vectors(alg, θ, indices)...)
 end
 
-function adaptation_trace(adapt, alg, θ, n)
-    indices = Base.OneTo(n)
-    return (;
-        sampler_trace(alg, θ, n)..., step_size = similar(θ, indices),
-        adaptation_vectors(adapt, θ, indices)...,
-    )
-end
-
 """
 Steps `i + 1` to `stop` of `advance` (`state -> (state′, info)`) from `state`, recorded in
 `trace`. Returns the last state and `stop`.
@@ -208,13 +193,10 @@ function record_steps!(trace, advance, state, i, stop)
     @trace track_numbers = false while i < stop
         i += 1
         state, info = advance(state)
-        trace_step!(trace, i, chain_state(state), info)
+        trace_step!(trace, i, state, info)
     end
     return state, i
 end
-
-# The chain's state in a state that holds it, such as an adaptation state.
-chain_state(state) = state
 
 function trace_step!(trace, i, state, info)
     trace.positions[:, i] = state.θ

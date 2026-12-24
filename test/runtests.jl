@@ -1,6 +1,6 @@
 using KineticSamplers
 using KineticSamplers: ScriptedDraws, StepSizeAdapter, WALNUTS, WalnutsParams, WalnutsState,
-    WalnutsAdaptation, LowRankInverseMass, GeneralizedUTurn, EndpointUTurn, DeterministicSelection,
+    LowRankInverseMass, GeneralizedUTurn, EndpointUTurn, DeterministicSelection,
     RandomizedSelection, EuclideanDynamics, IsokineticDynamics
 using LinearAlgebra: Diagonal, I, Symmetric, diag, dot, eigen, eigvals, normalize, qr, svd
 using MCMCDiagnosticTools: mcse
@@ -11,20 +11,13 @@ using Serialization: deserialize, serialize
 
 include("targets.jl")
 
-scheduled_low_rank(num_warmup; kwargs...) = KineticSamplers.scheduled_mass(
-    KineticSamplers.LowRankMassAdaptation(; kwargs...), num_warmup
-)
-scheduled_history(num_warmup; kwargs...) = KineticSamplers.scheduled_mass(
-    KineticSamplers.HistoryMassAdaptation(; kwargs...), num_warmup
-)
 include("reference_walnuts.jl")
 
-# The kernel parameters a warmup of `alg` in `d` dimensions starts from: the default step size, unit
+# The kernel parameters the warmups of the tests of `alg` in `d` dimensions start from: unit
 # inverse mass and, for MAMS and MCLMC, trajectory length `√d`.
-start_params(alg::WALNUTS, d) = WalnutsParams(KineticSamplers.default_step_size(alg, d), ones(d))
-start_params(alg, d) = KineticSamplers.IsokineticParams(
-    KineticSamplers.default_step_size(alg, d), sqrt(d), ones(d)
-)
+start_params(alg::WALNUTS, d) = WalnutsParams(1.0, ones(d))
+start_params(alg::KineticSamplers.MAMS, d) = KineticSamplers.IsokineticParams(sqrt(d) / 5, sqrt(d), ones(d))
+start_params(alg, d) = KineticSamplers.IsokineticParams(sqrt(d) / 4, sqrt(d), ones(d))
 
 """
     pooled_warmup(rngs, ℓ, adapt, alg, Θ; each_block = nothing, check = true)
@@ -83,10 +76,11 @@ same_adapter(a, b) =
     include("test_recorders.jl")
     include("test_interface.jl")
     include("test_involution.jl")
-    include("test_adaptation.jl")
-    include("test_pooled_adaptation.jl")
     include("test_warmup_loops.jl")
     include("test_tuners.jl")
+    include("test_mass_rules.jl")
+    include("test_schedule.jl")
+    include("test_warmup.jl")
     include("test_bias_check.jl")
     include("compare_walnutpie.jl")
     include("test_reactant.jl")

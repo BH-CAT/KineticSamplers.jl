@@ -1,5 +1,6 @@
 """
     LowRankInverseMass(stds, vecs, vals)
+    LowRankInverseMass(diagonal; rank, vecs_eltype = eltype(diagonal))
 
 The inverse mass matrix `Σ = D (I + U (Λ - I) Uᵀ) D`, with `D = Diagonal(stds)`, `U = vecs`
 (orthonormal columns) and `Λ = Diagonal(vals)`: a diagonal scaling with a correction in the
@@ -7,6 +8,9 @@ span of `U`. A column with eigenvalue 1 leaves `Σ` unchanged. Products with `U`
 in the element type of `vecs`, which may be narrower than that of `stds`, such as `Float32`
 columns for `Float64` positions. Use it as the `inverse_mass` of [`WalnutsParams`](@ref);
 a vector there is the diagonal of the inverse mass.
+
+The second form is the diagonal inverse mass `diagonal` with `rank` columns of element type
+`vecs_eltype` and eigenvalue 1, the start of a fit of that rank.
 """
 struct LowRankInverseMass{V, M, W}
     stds::V
@@ -29,6 +33,12 @@ end
 
 LowRankInverseMass(stds, vecs, vals) =
     LowRankInverseMass{typeof(stds), typeof(vecs), typeof(vals)}(stds, vecs, vals)
+
+function LowRankInverseMass(diagonal::AbstractVector; rank::Integer, vecs_eltype::Type = eltype(diagonal))
+    rank >= 1 || throw(ArgumentError("rank must be at least 1, got $rank"))
+    vecs = fill!(similar(diagonal, vecs_eltype, (axes(diagonal, 1), Base.OneTo(rank))), 0)
+    return LowRankInverseMass(sqrt.(diagonal), vecs, fill!(similar(diagonal, rank), 1))
+end
 
 Base.copy(inv_mass::LowRankInverseMass) =
     LowRankInverseMass(copy(inv_mass.stds), copy(inv_mass.vecs), copy(inv_mass.vals))

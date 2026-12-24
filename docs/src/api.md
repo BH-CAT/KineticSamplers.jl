@@ -67,56 +67,8 @@ warmup
 replay_failure
 ```
 
-## Adaptation
-
-```@docs
-WalnutsAdaptation
-IsokineticAdaptation
-TrajectoryRule
-FixedTrajectory
-AutocorrelationTrajectory
-TrajectoryTuner
-fit_trajectory_length!!
-PooledAdaptation
-```
-
-### Inverse mass
-
-```@docs
-DiagonalMassAdaptation
-LowRankMassAdaptation
-HistoryMassAdaptation
-HostMassAdaptation
-HostMassStore
-InverseMassTuner
-refit!
-StiffDirections
-```
-
-### Step size
-
-```@docs
-StepSizeTuner
-tune!!
-adapted_step_size
-DualAveraging
-walnutpie_step_size_rule
-EnergyNewton
-```
-
-### Tuners
-
-```@docs
-tuner
-recording
-fit!!
-restart!!
-adapted
-restarts
-online
-StepSize
-MicroSteps
-```
+The warmup by [`Adaptation`](@ref), its rules, tuners and schedule are on the page
+[Warmup API](@ref).
 
 ## Parameters
 

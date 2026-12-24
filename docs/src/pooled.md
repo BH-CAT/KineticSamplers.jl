@@ -202,18 +202,16 @@ mass and the trajectory length of an MCLMC or MAMS kernel again from a run of `n
 of `block`, whose draws remain valid draws of the kernel that made them:
 
 ```julia
-using KineticSamplers: AutocorrelationTrajectory, FixedTrajectory, HistoryMassAdaptation,
-    IsokineticParams, KineticKernel, PooledAdaptation, fit_inverse_mass!!,
-    fit_trajectory_length, fitted_mass, getparams, init_adaptation, init_inverse_mass, recorders,
-    run!, to_host, warmup!
+using KineticSamplers: Adaptation, AutocorrelationTrajectory, IsokineticParams, KineticKernel,
+    LowRankMassAdaptation, Segment, fit_inverse_mass!!, fit_trajectory_length, fitted_mass,
+    getparams, init_adaptation, init_inverse_mass, recorders, run!, to_host, warmup!
 
 (; alg) = kernel
 params = to_host(kernel.params)
-mass = HistoryMassAdaptation(; max_rank = 100, max_wide = 80, record_every = block, discard = 0)
+Θ = Array(getparams(state))
+mass = LowRankMassAdaptation(; record_every = block, discard = 0)
 trajectory = AutocorrelationTrajectory()
-record = (;
-    recorders(mass, alg)..., recorders(trajectory, alg, params, Array(getparams(state)))...,
-)
+record = (; recorders(mass, alg, params, Θ)..., recorders(trajectory, alg, params, Θ)...)
 out = run!(rngs, target, kernel, state, n; record, block)
 
 fit = fit_inverse_mass!!(mass, target, out, init_inverse_mass(mass, params.inverse_mass))
@@ -221,23 +219,22 @@ fit = fit_inverse_mass!!(mass, target, out, init_inverse_mass(mass, params.inver
 ```
 
 `target` is a [`KineticSamplers.Target`](@ref) or a log density. The rules' settings must be
-those of the warmup where they set array sizes, such as `max_rank`. If the run has fewer than
+those of the warmup where they set array sizes; the fit keeps the rank of the kernel's
+[`LowRankInverseMass`](@ref). If the run has fewer than
 `mass.min_draws` draws, `fit` holds the kernel's own inverse mass. The step size suits the old
-inverse mass, so adapt it again at the new one, by a short warmup without refits or windows:
+inverse mass, so adapt it again at the new one, by a short warmup that adapts only the step size:
 
 ```julia
 kernel = KineticKernel(
     alg, IsokineticParams(params; inverse_mass = fitted_mass(fit), trajectory_length)
 )
-adapt = PooledAdaptation(
-    5000; mass, refits = (), trajectory = FixedTrajectory(), trajectory_steps = nothing
-)
+adapt = Adaptation([Segment(5000, :step_size)]; block)
 kernel = warmup!(rngs, init_adaptation(rngs, target, kernel, adapt, state), state, target)
 ```
 
 For MCLMC this warmup also caps the step size by the curvature (see
-[The curvature cap](@ref)). A [`StepSizeTuner`](@ref) in a loop over `run!` adapts the step size
-without the cap (see [Writing a warmup](@ref)).
+[The curvature cap](@ref)). A [`KineticSamplers.StepSize`](@ref) tuner in a loop over `run!`
+adapts the step size without the cap (see [Writing a warmup](@ref)).
 
 ## The burn-in
 

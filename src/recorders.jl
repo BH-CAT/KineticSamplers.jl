@@ -249,7 +249,9 @@ centered(Y, center) = Y .- center
 
 Records the sums over the steps of the chains' monitored coordinates (see
 `monitored_coordinates`) under `inverse_mass`, minus `center` (a vector of length `J` or
-`nothing`), as `sums` and of their squares as `square_sums`, `J × K`.
+`nothing`), as `sums` and of their squares as `square_sums`, `J × K`. Its result, from
+[`KineticSamplers.run!`](@ref) or a [`KineticSamplers.Recording`](@ref), also holds
+`inverse_mass`, on the host.
 """
 struct MonitoredMoments{C, M, S}
     center::C
@@ -273,7 +275,7 @@ start_buffer!(recorder::Union{RecordMoments, MonitoredMoments}, buffer) =
 
 The storage of a [`MonitoredMoments`](@ref) recorder whose buffer holds the sums of one block,
 started afresh each block: the warmup and [`KineticSamplers.run!`](@ref) add them to a
-`BatchMeans` on the host, which is the recorder's result.
+`BatchMeans` on the host, the recorder's result `batches`.
 """
 struct Batched end
 
@@ -285,7 +287,9 @@ keep_host!(kept::BatchMeans, buffer) =
 
 Records the coordinates `rows` of the positions as `coordinates`, `length(rows) × n × K`,
 and their projections on the directions of `inverse_mass` as `projections`, `r × n × K` (see
-`window_projections`; `r = 0` for a diagonal `inverse_mass`).
+`window_projections`; `r = 0` for a diagonal `inverse_mass`). Its result, from
+[`KineticSamplers.run!`](@ref) or a [`KineticSamplers.Recording`](@ref), also holds
+`inverse_mass`, on the host.
 """
 struct WindowCoordinates{R, M, S}
     rows::R
@@ -421,11 +425,19 @@ function run!(
         end
         foreach(keep_block!, recordings)
     end
-    return map(run_result, buffers, host)
+    return map((r, b, h) -> recorder_result(r, run_result(b, h)), record, buffers, host)
 end
 
 run_result(buffer, ::Nothing) = buffer
 run_result(buffer, host) = host
+
+recorder_result(recorder, result) = result
+# The projections of these recorders mean something only with the inverse mass they used.
+recorder_result(recorder::Union{WindowCoordinates, MonitoredMoments}, result) =
+    merge(named_result(result), (; inverse_mass = to_host(recorder.inverse_mass)))
+
+named_result(result::NamedTuple) = result
+named_result(batches::BatchMeans) = (; batches)
 
 chain_generators(backend, rngs::AbstractVector) = backend_rngs(backend, rngs)
 chain_generators(backend, rng) = only(backend_rngs(backend, [rng]))

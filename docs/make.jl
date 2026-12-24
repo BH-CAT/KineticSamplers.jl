@@ -16,6 +16,7 @@ makedocs(;
     pages = [
         "Home" => "index.md",
         "API" => "api.md",
+        "Warmup API" => "warmup_api.md",
         "Pooled adaptation" => "pooled.md",
         "Writing a warmup" => "warmups.md",
         "Adding an algorithm" => "extending.md",
