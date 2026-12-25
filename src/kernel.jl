@@ -843,16 +843,11 @@ end
 step_single!(rng, state, ℓ, kernel::KineticKernel{<:WALNUTS}) =
     step_in_place!(rng, state, ℓ, kernel)
 
-info_vectors(alg::WALNUTS, θ, indices) =
-    (;
-    depth = similar(θ, Int, indices), trajectory_size = similar(θ, Int, indices),
-    num_macro_steps = similar(θ, Int, indices), num_grads = similar(θ, Int, indices),
-    accept_stat = similar(θ, indices), leaf_failed = similar(θ, Bool, indices),
-    selected_index = similar(θ, Int, indices), failure_vectors(alg, θ, indices)...,
+info_prototype(alg::WALNUTS, θ) = (;
+    depth = 0, trajectory_size = 0, num_macro_steps = 0, num_grads = 0,
+    accept_stat = zero(eltype(θ)), leaf_failed = false, selected_index = 0,
+    failure_info(alg, θ)...,
 )
 
-failure_vectors(alg, θ, indices) = record_failures(alg) ?
-    (;
-        failure_θ = similar(θ, (axes(θ, 1), indices)),
-        failure_ρ = similar(θ, (axes(θ, 1), indices)), failure_step = similar(θ, indices),
-    ) : (;)
+failure_info(alg, θ) = record_failures(alg) ?
+    (; failure_θ = similar(θ), failure_ρ = similar(θ), failure_step = zero(eltype(θ))) : (;)

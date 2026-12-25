@@ -202,7 +202,12 @@ end
 
 function record!(recorder::RecordStats, buffer, i, state, info)
     j = thinned_step(i, recorder.thin)
-    foreach((b, x) -> record_step!(b, j, x, state), buffer, stats(state, info))
+    values = stats(state, info)
+    map(value_eltype, values) == map(value_eltype, buffer) || throw(ArgumentError(
+        "the info of a step, $(map(value_eltype, values)), does not match its columns from " *
+            "KineticSamplers.info_prototype, $(map(value_eltype, buffer))"
+    ))
+    foreach((b, x) -> record_step!(b, j, x, state), buffer, values)
     return nothing
 end
 
@@ -403,7 +408,7 @@ function run!(
     rngs = chain_generators(backend, rngs)
     record = settings_on(backend, record)
     kernel = KineticKernel(kernel.alg, to_backend(backend, kernel.params))
-    info = info_prototype(kernel.alg, state.θ)
+    info = chains_info(kernel.alg, state.θ)
     blocks = n ÷ block
     buffers = map(r -> init_buffer(r, state, info, block_capacity(storage(r), n, block)), record)
     discarded = map(r -> discarded_blocks(storage(r), blocks), record)
@@ -441,13 +446,6 @@ named_result(batches::BatchMeans) = (; batches)
 
 chain_generators(backend, rngs::AbstractVector) = backend_rngs(backend, rngs)
 chain_generators(backend, rng) = only(backend_rngs(backend, [rng]))
-
-# The `info` of a step of `alg` for chains at `θ` (`d` or `d × K`), with unspecified values.
-info_prototype(alg, θ::AbstractVector) = map(
-    x -> ndims(x) == 1 ? zero(eltype(x)) : similar(x, axes(x, 1)),
-    info_vectors(alg, θ, Base.OneTo(1))
-)
-info_prototype(alg, Θ::AbstractMatrix) = info_vectors(alg, similar(Θ, axes(Θ, 1)), axes(Θ, 2))
 
 # A recorder's buffer as stored: for all the call's steps on the device, or for one block.
 block_capacity(::Device, n, block) = n
@@ -574,6 +572,6 @@ end
 ```
 """
 function init_buffers(record, state, alg, capacity)
-    info = info_prototype(alg, state.θ)
+    info = chains_info(alg, state.θ)
     return map(r -> init_buffer(r, state, info, capacity), record)
 end

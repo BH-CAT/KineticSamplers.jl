@@ -37,7 +37,7 @@ function KineticSamplers.step_single!(rng, state, ℓ, kernel::KineticKernel{Dir
     end
 end
 
-KineticSamplers.info_vectors(::DirectionSlice, θ, indices) = (; shrinks = similar(θ, Int, indices))
+KineticSamplers.info_prototype(::DirectionSlice, θ) = (; shrinks = 0)
 
 # An online rule for the slice width: wider while the mean shrinks per step are below `target`.
 struct WidthRule

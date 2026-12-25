@@ -59,7 +59,7 @@ function start_recording!(recording::Recording, backend, alg, state, n)
     if recording.block == 0
         recording.spacing *= maximum(r -> chosen_steps(r, n), recording.recorders; init = 1)
         record = map(r -> for_block(r, n), settings_on(backend, recording.recorders))
-        info = info_prototype(alg, state.θ)
+        info = chains_info(alg, state.θ)
         recording.dims = recording_dimensions(record, state, info, n)
         recording.buffers = map(r -> init_buffer(r, state, info, n), record)
         recording.blocks = map((r, b) -> host_blocks(storage(r), b, n), record, recording.buffers)

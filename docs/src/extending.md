@@ -25,7 +25,7 @@ must be constructible from its fields in order (the default constructor). The st
 
 [`KineticSamplers.step!`](@ref), [`KineticSamplers.run!`](@ref) and the warmup blocks of an
 [`Adaptation`](@ref) all step an algorithm one chain at a time. An algorithm defines
-[`KineticSamplers.init`](@ref), [`info_vectors`](@ref), and either a method of
+[`KineticSamplers.init`](@ref), [`info_prototype`](@ref), and either a method of
 `step_single!(rng, state, ℓ, kernel::KineticKernel{<:MyAlg})` or, with
 [`LoopedStep`](@ref) as its [`stepping_style`](@ref), the five functions of the loop. It may
 define [`metropolis_adjusted`](@ref). `K` chains under Reactant also need
@@ -44,7 +44,7 @@ may_advance
 advancing
 advance_step
 finish_step
-info_vectors
+info_prototype
 metropolis_adjusted
 draws_per_step
 draw_momentum

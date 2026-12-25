@@ -149,11 +149,25 @@ select_leaf(condition, x::AbstractArray, y) = select(condition, x, y)
 select_leaf(condition, x, y) = ifelse(condition, x, y)
 
 """
-    KineticSamplers.info_vectors(alg, θ, indices)
+    KineticSamplers.info_prototype(alg, θ)
 
-A named tuple with one column per field of the `info` of a step of `alg`, for the steps
-`indices`: `similar(θ, T, indices)` for a number of type `T`, `similar(θ, (axes(θ, 1), indices))`
-for a vector with the axes of `θ`. [`KineticSamplers.RecordStats`](@ref) and the warmup's traces
-record each step's `info` in such columns.
+The `info` of a step of `alg` for one chain at `θ` (a vector), with placeholder values: the
+fields that [`KineticSamplers.step_single!`](@ref) returns, in the same order, each a value of
+the same type, such as `0` for an `Int` count, `zero(eltype(θ))` for a real number and
+`similar(θ)` for a vector with the axes of `θ`. Recorders, among them the warmup's, allocate
+their columns from it, and [`KineticSamplers.RecordStats`](@ref) throws when a step's `info`
+differs from it in its fields or their types. [`KineticSamplers.step!`](@ref) does not need it.
+The fields depend on `alg` alone, not on the kernel's parameters, which the warmup replaces
+while the columns persist.
 """
-function info_vectors end
+function info_prototype end
+
+# The `info` of a step of the chains at `θ` (`d` or `d × K`), with unspecified values.
+chains_info(alg, θ::AbstractVector) = info_prototype(alg, θ)
+chains_info(alg, Θ::AbstractMatrix) = map(info_prototype(alg, similar(Θ, axes(Θ, 1)))) do x
+    x isa AbstractArray ? similar(Θ, eltype(x), (axes(x)..., axes(Θ, 2))) :
+        similar(Θ, typeof(x), axes(Θ, 2))
+end
+
+# The element type of a recorded value; the Reactant extension unwraps traced values.
+value_eltype(x) = eltype(x)

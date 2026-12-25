@@ -31,10 +31,18 @@ function KineticSamplers.step_single!(rng, state, ℓ, kernel::KineticKernel{<:M
 end
 
 KineticSamplers.draws_per_step(::MALA) = (1, 0, 1)
-KineticSamplers.info_vectors(::MALA, θ, indices) = (;
-    num_grads = similar(θ, Int, indices), accept_prob = similar(θ, indices),
-    accepted = similar(θ, Bool, indices),
-)
+KineticSamplers.info_prototype(::MALA, θ) =
+    (; num_grads = 0, accept_prob = zero(eltype(θ)), accepted = false)
+# MALA's steps, with their info declared as `info`.
+struct DeclaredMALA{I} <: KineticSamplers.AbstractKineticAlgorithm
+    info::I
+end
+
+KineticSamplers.init(rng, ℓ, ::DeclaredMALA, θ) = KineticSamplers.init(rng, ℓ, MALA(), θ)
+KineticSamplers.step_single!(rng, state, ℓ, kernel::KineticKernel{<:DeclaredMALA}) =
+    KineticSamplers.step_single!(rng, state, ℓ, KineticKernel(MALA(), kernel.params))
+KineticSamplers.info_prototype(alg::DeclaredMALA, θ) = alg.info
+
 const MALA_CHECK_THROWS = Ref(false)
 KineticSamplers.warmup_check(::MALA, stats, adapter) =
     MALA_CHECK_THROWS[] ? error("the MALA warmup check failed") : nothing
@@ -420,5 +428,22 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         end
         @test !KineticSamplers.warmup_done(adapter)
         @test adapter.total_steps == 200
+    end
+end
+
+@testset "a step's info is checked against info_prototype" begin
+    ℓ = DiagonalGaussian(ones(3))
+    params = (; step_size = 0.5, inverse_mass = ones(3))
+    function sampled(alg, rng, θ)
+        kernel = KineticKernel(alg, params)
+        return KineticSamplers.run!(rng, ℓ, kernel, KineticSamplers.init(rng, ℓ, kernel, θ), 4)
+    end
+    mismatch = "does not match its columns from KineticSamplers.info_prototype"
+    for (rng, θ) in ((Xoshiro(1), zeros(3)), (Xoshiro.(1:2), zeros(3, 2)))
+        declared = sampled(DeclaredMALA((; num_grads = 0, accept_prob = 0.0, accepted = false)), rng, θ)
+        @test declared.stats == sampled(MALA(), rng isa Xoshiro ? Xoshiro(1) : Xoshiro.(1:2), θ).stats
+        @test_throws mismatch sampled(DeclaredMALA((; accept_prob = 0.0, num_grads = 0, accepted = false)), rng, θ)
+        @test_throws mismatch sampled(DeclaredMALA((; num_grads = 0, accept_prob = 0.0f0, accepted = false)), rng, θ)
+        @test_throws mismatch sampled(DeclaredMALA((; num_grads = 0, accept_prob = 0.0)), rng, θ)
     end
 end

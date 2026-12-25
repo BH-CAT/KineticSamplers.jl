@@ -687,13 +687,10 @@ function finish_step(rng, alg::MCLMC, params, state, m)
     return new_state, info
 end
 
-info_vectors(::MAMS, θ, indices) = (;
-    num_steps = similar(θ, Int, indices), num_grads = similar(θ, Int, indices),
-    energy_error = similar(θ, indices), accept_prob = similar(θ, indices),
-    accepted = similar(θ, Bool, indices),
+info_prototype(::MAMS, θ) = (;
+    num_steps = 0, num_grads = 0, energy_error = zero(eltype(θ)),
+    accept_prob = zero(eltype(θ)), accepted = false,
 )
 
-info_vectors(::MCLMC, θ, indices) = (;
-    num_grads = similar(θ, Int, indices), energy_error = similar(θ, indices),
-    step_halvings = similar(θ, Int, indices), diverged = similar(θ, Bool, indices),
-)
+info_prototype(::MCLMC, θ) =
+    (; num_grads = 0, energy_error = zero(eltype(θ)), step_halvings = 0, diverged = false)

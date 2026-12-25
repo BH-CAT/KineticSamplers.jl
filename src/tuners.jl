@@ -214,7 +214,7 @@ end
 tuned_field(::MicroStepsTuner{N}) where {N} = N
 
 function tuner(rule::MicroSteps, field::Symbol, kernel::KineticKernel, state, target; steps = nothing)
-    hasproperty(info_prototype(kernel.alg, getparams(state)), :trajectory_size) || throw(
+    hasproperty(chains_info(kernel.alg, getparams(state)), :trajectory_size) || throw(
         ArgumentError("MicroSteps needs a trajectory_size in the info of $(nameof(typeof(kernel.alg)))")
     )
     value = host_leaf(getproperty(kernel.params, field))

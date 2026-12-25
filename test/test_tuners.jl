@@ -33,8 +33,7 @@ function KineticSamplers.step_single!(rng, state, ℓ, kernel::KineticKernel{Sca
     return (; accept_prob, accepted)
 end
 
-KineticSamplers.info_vectors(::ScaledWalk, θ, indices) =
-    (; accept_prob = similar(θ, indices), accepted = similar(θ, Bool, indices))
+KineticSamplers.info_prototype(::ScaledWalk, θ) = (; accept_prob = zero(eltype(θ)), accepted = false)
 
 # A rule with no hooks.
 struct NoHooks end

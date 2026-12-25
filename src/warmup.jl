@@ -220,7 +220,7 @@ function init_adaptation(
     active = [merge(tuners, run.overrides) for run in runs]
     warn_stale(schedule, active)
     made = KineticKernel(alg, arrays_on(backend, made.params))
-    info = info_prototype(alg, state.θ)
+    info = chains_info(alg, state.θ)
     record = settings_on(backend, record)
     recording_dimensions(record, state, info, block)
     trace = init_buffer(BLOCK_STATS, state, info, block)

@@ -27,6 +27,8 @@ to_traced(x::Union{TracedRArray, TracedRNumber}) = x
 to_traced(x::Number) = Reactant.promote_to(TracedRNumber{typeof(x)}, x)
 to_traced(x::AbstractArray) = Reactant.promote_to(TracedRArray{eltype(x), ndims(x)}, x)
 
+KineticSamplers.value_eltype(x::Union{TracedRArray, TracedRNumber}) = Reactant.unwrapped_eltype(x)
+
 # `x` repeated for `K` chains along a new leading dimension.
 repeat_chains(x, K) =
     Reactant.Ops.broadcast_in_dim(to_traced(x), collect(2:(ndims(x) + 1)), [K, size(x)...])

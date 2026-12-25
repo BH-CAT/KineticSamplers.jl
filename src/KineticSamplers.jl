@@ -33,7 +33,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public init_buffer, init_buffers, record!, start_buffer!, storage, Device, Host, steps_buffer,
     record_step!, RecordPositions, RecordGradients, RecordStats, RecordMoments, Recording
 @compat public metropolis_adjusted, stepping_style, OnePieceStep, LoopedStep,
-    start_step, may_advance, advancing, advance_step, finish_step, info_vectors,
+    start_step, may_advance, advancing, advance_step, finish_step, info_prototype,
     draws_per_step, draw_momentum, draw_direction, draw_uniform
 @compat public step!, step_single!, init_adaptation, step_warmup!, warmup!, warmup_done,
     warmup_check, step_size_target, getparams, getstats, setparams!!, warmup_history, recorded,
