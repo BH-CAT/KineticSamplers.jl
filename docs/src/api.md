@@ -59,7 +59,6 @@ init
 run!
 WalnutsState
 IsokineticState
-replay_failure
 ```
 
 The warmup by [`Adaptation`](@ref), its schedule and rules are on the page [Warmup API](@ref).
@@ -114,7 +113,6 @@ harmonic_step_map
 ```@docs
 Target
 backend_rngs
-batch_chains
 has_hessian_vector_product
 logdensity_and_hessian_vector_product
 ```

@@ -35,29 +35,35 @@ struct Unadjusted end
 """
     KineticSamplers.stepping_style(alg)
 
-How `alg` defines [`KineticSamplers.step_single!`](@ref): `OnePieceStep()`, a method of
-`step_single!` itself (the default), or `LoopedStep()`, the five functions of the loop that
-`step_single!` runs (the [`KineticSamplers.AbstractIsokinetic`](@ref) samplers).
+How the Reactant extension batches a step of `K` chains of `alg`, and so which functions `alg`
+defines. With `WholeStep()` (the default), `alg` defines a method of
+[`KineticSamplers.step_single!`](@ref), and each chain's transition is batched as one piece. A
+batched program cannot contain a loop over a condition that differs between chains, so an
+algorithm whose step loops a number of times that varies from chain to chain is `SplitStep()`:
+it defines the five functions of the loop that `step_single!` runs, the extension batches each
+of them, and one loop over all chains runs until none is advancing. On the host the chains step
+one after another and the style only selects the functions that run. The
+[`KineticSamplers.AbstractIsokinetic`](@ref) samplers are `SplitStep()`.
 """
-stepping_style(::AbstractKineticAlgorithm) = OnePieceStep()
-stepping_style(::AbstractIsokinetic) = LoopedStep()
+stepping_style(::AbstractKineticAlgorithm) = WholeStep()
+stepping_style(::AbstractIsokinetic) = SplitStep()
 
 """
-    KineticSamplers.OnePieceStep()
+    KineticSamplers.WholeStep()
 
 The [`stepping_style`](@ref) of a sampler that defines a method of
-[`KineticSamplers.step_single!`](@ref).
+[`KineticSamplers.step_single!`](@ref), batched over chains as one piece.
 """
-struct OnePieceStep end
+struct WholeStep end
 
 """
-    KineticSamplers.LoopedStep()
+    KineticSamplers.SplitStep()
 
 The [`stepping_style`](@ref) of a sampler that defines the five functions of the loop in
 [`KineticSamplers.step_single!`](@ref): [`start_step`](@ref), [`may_advance`](@ref), [`advancing`](@ref),
-[`advance_step`](@ref) and [`finish_step`](@ref).
+[`advance_step`](@ref) and [`finish_step`](@ref), each batched over chains.
 """
-struct LoopedStep end
+struct SplitStep end
 
 # Throws unless a method of `f` may accept arguments of `types`, as `need` requires for `alg`.
 function require_method(need, alg, f, types...)

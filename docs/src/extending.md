@@ -27,7 +27,9 @@ must be constructible from its fields in order (the default constructor). The st
 [`Adaptation`](@ref) all step an algorithm one chain at a time. An algorithm defines
 [`KineticSamplers.init`](@ref), [`info_prototype`](@ref), and either a method of
 `step_single!(rng, state, ℓ, kernel::KineticKernel{<:MyAlg})` or, with
-[`LoopedStep`](@ref) as its [`stepping_style`](@ref), the five functions of the loop. It may
+[`SplitStep`](@ref) as its [`stepping_style`](@ref), the five functions of the loop. Under
+Reactant the `K` chains' steps are batched, and a step whose loop runs a different number of
+times on each chain must be `SplitStep` (see [`stepping_style`](@ref)). It may
 define [`metropolis_adjusted`](@ref). `K` chains under Reactant also need
 [`draws_per_step`](@ref). An algorithm draws its random values with
 [`draw_momentum`](@ref), [`draw_direction`](@ref) and [`draw_uniform`](@ref) on the source it is
@@ -37,8 +39,8 @@ of a `ScriptedDraws` and under Reactant.
 ```@docs
 step_single!
 stepping_style
-OnePieceStep
-LoopedStep
+WholeStep
+SplitStep
 start_step
 may_advance
 advancing

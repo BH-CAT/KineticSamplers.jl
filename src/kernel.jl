@@ -35,7 +35,7 @@ abstract type StepSelection end
 
 walnutpie's step selection, the paper's WALNUTS-D: a macro step takes the smallest count of
 micro steps within `max_error` and ends the orbit unless the same count would be chosen
-backward from the end. [`KineticSamplers.replay_failure`](@ref) needs it.
+backward from the end.
 """
 struct DeterministicSelection <: StepSelection end
 
@@ -80,8 +80,7 @@ struct IsokineticDynamics <: WalnutsDynamics end
 
 """
     WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10, uturn=GeneralizedUTurn(),
-            min_depth=0, step_selection=DeterministicSelection(), record_failures=false,
-            dynamics=EuclideanDynamics())
+            min_depth=0, step_selection=DeterministicSelection(), dynamics=EuclideanDynamics())
 
 The WALNUTS sampler (within-orbit adaptive leapfrog no-U-turn sampler) with these settings,
 which are fixed in a compiled sampling loop:
@@ -97,10 +96,6 @@ which are fixed in a compiled sampling loop:
 - `step_selection`: how a macro step picks its micro steps, a
   [`KineticSamplers.StepSelection`](@ref): [`DeterministicSelection`](@ref) or
   [`RandomizedSelection`](@ref);
-- `record_failures`: when true, each transition's `info` also holds `failure_θ`, `failure_ρ`
-  and `failure_step`, the position, momentum and signed macro step size at the start of the
-  macro step that failed, or NaN if none failed. [`KineticSamplers.replay_failure`](@ref)
-  repeats that macro step;
 - `dynamics`: a [`KineticSamplers.WalnutsDynamics`](@ref), [`EuclideanDynamics`](@ref) or
   [`IsokineticDynamics`](@ref).
 
@@ -803,8 +798,10 @@ failure_info(failure::NamedTuple, failed) = (;
     KineticSamplers.replay_failure(ℓ, alg::WALNUTS, params::WalnutsParams, θ, ρ, step)
 
 The macro step of signed size `step` from `(θ, ρ)` with `alg`'s deterministic step selection
-and `params`' inverse mass and micro steps, as recorded by `record_failures` (see
-[`WALNUTS`](@ref)).
+and `params`' inverse mass and micro steps. `WALNUTS(; record_failures = true)` records these:
+each transition's `info` also holds `failure_θ`, `failure_ρ` and `failure_step`, the position,
+momentum and signed macro step size at the start of the macro step that failed, or NaN if none
+failed.
 
 Returns `(; ok, num_steps, energy_change)`: whether the macro step succeeds, and for each of the
 `max_step_halvings` attempts its number of micro steps and the change in the joint log density
@@ -834,7 +831,7 @@ function replay_failure(
     return (; ok, num_steps, energy_change)
 end
 
-function kernel_step(::OnePieceStep, rng, ℓ, alg::WALNUTS, params, state)
+function kernel_step(::WholeStep, rng, ℓ, alg::WALNUTS, params, state)
     return transition(
         rng, ℓ, alg, params.inverse_mass, params.step_size, params.min_micro_steps, state
     )

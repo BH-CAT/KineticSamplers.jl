@@ -28,18 +28,18 @@ using ReactantCore: @trace, promote_to_traced, within_compile
     default_adaptation, Adaptation, refresh_chains!
 @compat public WalnutsParams, IsokineticParams, LowRankInverseMass, KineticKernel
 @compat public WalnutsState, IsokineticState
-@compat public init, run!, replay_failure
+@compat public init, run!
 @compat public check_energy, energy_statistics, BiasCheck, measure_bias, tune_step_size
 @compat public init_buffer, init_buffers, record!, start_buffer!, storage, Device, Host, steps_buffer,
     record_step!, RecordPositions, RecordGradients, RecordStats, RecordMoments, Recording
-@compat public metropolis_adjusted, stepping_style, OnePieceStep, LoopedStep,
+@compat public metropolis_adjusted, stepping_style, WholeStep, SplitStep,
     start_step, may_advance, advancing, advance_step, finish_step, info_prototype,
     draws_per_step, draw_momentum, draw_direction, draw_uniform
 @compat public step!, step_single!, init_adaptation, step_warmup!, warmup!, warmup_done,
     warmup_check, step_size_target, getparams, getstats, setparams!!, warmup_history, recorded,
     to_host, to_backend
 @compat public saved_generator, restore_generator!, restored_generator, SavedDeviceRNG
-@compat public Target, backend_rngs, batch_chains, has_hessian_vector_product,
+@compat public Target, backend_rngs, has_hessian_vector_product,
     logdensity_and_hessian_vector_product
 
 include("draws.jl")

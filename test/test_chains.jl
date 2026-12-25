@@ -257,8 +257,8 @@ end
     end
 
     @testset "stepping style" begin
-        @test KineticSamplers.stepping_style(WALNUTS()) === KineticSamplers.OnePieceStep()
-        @test KineticSamplers.stepping_style(MAMS()) === KineticSamplers.LoopedStep()
-        @test KineticSamplers.stepping_style(MCLMC()) === KineticSamplers.LoopedStep()
+        @test KineticSamplers.stepping_style(WALNUTS()) === KineticSamplers.WholeStep()
+        @test KineticSamplers.stepping_style(MAMS()) === KineticSamplers.SplitStep()
+        @test KineticSamplers.stepping_style(MCLMC()) === KineticSamplers.SplitStep()
     end
 end

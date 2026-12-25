@@ -105,8 +105,7 @@ The defaults are the settings that did best on posteriordb posteriors with refer
   depth, and `step_selection = KineticSamplers.RandomizedSelection()` is
   the paper's WALNUTS-R2P, which picks the micro-step count at random between the smallest
   that passes and twice that, weights the orbit points accordingly, and so ends fewer orbits
-  than walnutpie's reversibility check. `record_failures = true` adds to the trace the start
-  of each failed macro step, which `KineticSamplers.replay_failure` repeats.
+  than walnutpie's reversibility check.
 - `step_size = KineticSamplers.StepSize()`: dual averaging of the log step size, updated once
   per block, toward an acceptance statistic of 0.8 (a transition with a failed macro step
   counts as 0). `StepSize(rule)` takes any Optimisers.jl rule; walnutpie's is

@@ -40,11 +40,11 @@ and `rng` is the source of its random values. [`KineticSamplers.step!`](@ref) ca
 chain and for each of `K` chains, which on the host it steps one after another and under
 Reactant batches into one program.
 
-An algorithm with [`stepping_style`](@ref) `OnePieceStep()` (the default) defines the method
+An algorithm with [`stepping_style`](@ref) `WholeStep()` (the default) defines the method
 
     KineticSamplers.step_single!(rng, state, ℓ, kernel::KineticKernel{<:MyAlg})
 
-and one with `LoopedStep()` defines instead the five functions of the loop
+and one with `SplitStep()` defines instead the five functions of the loop
 
     m = start_step(rng, ℓ, alg, params, state)
     while advancing(alg, m)
@@ -94,7 +94,7 @@ kernel_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, state) =
 """
     KineticSamplers.start_step(rng, ℓ, alg, params, state)
 
-For a `LoopedStep` algorithm, the step in progress at the start of a step from `state` (see
+For a `SplitStep` algorithm, the step in progress at the start of a step from `state` (see
 [`KineticSamplers.step!`](@ref)): a struct, tuple or named tuple of arrays and numbers.
 """
 function start_step end
@@ -102,7 +102,7 @@ function start_step end
 """
     KineticSamplers.may_advance(alg)
 
-Whether a step of the `LoopedStep` algorithm `alg` can take [`advance_step`](@ref)s; when
+Whether a step of the `SplitStep` algorithm `alg` can take [`advance_step`](@ref)s; when
 false, [`KineticSamplers.step!`](@ref) leaves out the loop.
 """
 function may_advance end
@@ -129,7 +129,7 @@ function advance_step end
 """
 function finish_step end
 
-function kernel_step(::LoopedStep, rng, ℓ, alg, params, state)
+function kernel_step(::SplitStep, rng, ℓ, alg, params, state)
     m = start_step(rng, ℓ, alg, params, state)
     if may_advance(alg)
         # A traced loop writes its final values into the objects it starts from.

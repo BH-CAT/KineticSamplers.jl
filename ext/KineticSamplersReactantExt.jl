@@ -181,7 +181,7 @@ KineticSamplers.masked_uniform(s::NoiseSource, ::Type{T}, take) where {T} =
 step_scripted(draws, ℓ, alg, params, state; noise = nothing) =
     step_scripted(KineticSamplers.stepping_style(alg), draws, ℓ, alg, params, state; noise)
 
-function step_scripted(::KineticSamplers.OnePieceStep, draws, ℓ, alg, params, state; noise)
+function step_scripted(::KineticSamplers.WholeStep, draws, ℓ, alg, params, state; noise)
     # The names here differ from the enclosing function's locals, which the closure would
     # otherwise capture: `Ops.batch` would find the traced values assigned to them.
     step_chain(shared, fields, start) = let source = chain_source(fields)
@@ -199,11 +199,11 @@ in_place_form(chain) = KineticSamplers.rebuild_from(
     chain, map(x -> x isa Number ? KineticSamplers.zero_dim(x, chain.θ) : x, KineticSamplers.leaves(chain))
 )
 
-# A sampler with `LoopedStep` stepping (see `KineticSamplers.step_single!`): its start, each
+# A sampler with `SplitStep` stepping (see `KineticSamplers.step_single!`): its start, each
 # advance and its finish are batched over the chains, and the advances are one loop over all
 # chains that runs until none is advancing, in which a chain that has stopped keeps its step in
 # progress.
-function step_scripted(::KineticSamplers.LoopedStep, draws, ℓ, alg, params, state; noise)
+function step_scripted(::KineticSamplers.SplitStep, draws, ℓ, alg, params, state; noise)
     K = size(state.θ, 2)
     start_chain(shared, fields, from) = let source = chain_source(fields)
         (KineticSamplers.start_step(source, ℓ, alg, shared, from), draws_used(source))
