@@ -57,7 +57,6 @@ SavedDeviceRNG
 KineticKernel
 init
 run!
-run
 WalnutsState
 IsokineticState
 replay_failure

@@ -198,9 +198,9 @@ scripted_draws(seed, d, num_transitions, cfg) =
             cov = 4 .* dense
             target = CorrelatedGaussian(fill(1.0, d), cov)
             alg = WALNUTS(; uturn = GeneralizedUTurn())
-            _, trace = KineticSamplers.run(
+            _, trace = run_chains(
                 Xoshiro(11), target, alg, WalnutsParams(0.5, inv_mass),
-                KineticSamplers.init(Xoshiro(0), target, alg, zeros(d)), 4000
+                one_chain(KineticSamplers.init(Xoshiro(0), target, alg, zeros(d))), 4000
             )
             draws = permutedims(trace.positions[:, 201:end])
             for k in 1:d
@@ -241,8 +241,8 @@ scripted_draws(seed, d, num_transitions, cfg) =
         iso_cases
         target = CorrelatedGaussian(fill(1.0, d_iso), cov_iso)
         params = WalnutsParams(0.5 * sqrt(d_iso), inv_mass)
-        _, trace = KineticSamplers.run(
-            Xoshiro(14), target, alg, params, KineticSamplers.init(Xoshiro(0), target, alg, zeros(d_iso)),
+        _, trace = run_chains(
+            Xoshiro(14), target, alg, params, one_chain(KineticSamplers.init(Xoshiro(0), target, alg, zeros(d_iso))),
             20_000
         )
         for k in 1:d_iso
@@ -266,7 +266,7 @@ scripted_draws(seed, d, num_transitions, cfg) =
         @test any(!a.stats.leaf_failed for a in tight)
     end
 
-    @testset "KineticSamplers.run equals repeated KineticSamplers.kernel_step" begin
+    @testset "KineticSamplers.run! equals repeated KineticSamplers.kernel_step" begin
         θ0 = [2.0, 0.1, -0.2, 0.3, 0.05]
         alg = WALNUTS()
         params = WalnutsParams(0.6, ones(5); min_micro_steps = 2)
@@ -276,9 +276,9 @@ scripted_draws(seed, d, num_transitions, cfg) =
             stepped, info = KineticSamplers.kernel_step(rng, Funnel(5), alg, params, stepped)
             (; stepped.θ, info)
         end
-        state, trace = KineticSamplers.run(
+        state, trace = run_chains(
             Xoshiro(4), Funnel(5), alg, params,
-            KineticSamplers.init(Xoshiro(0), Funnel(5), alg, θ0), 40
+            one_chain(KineticSamplers.init(Xoshiro(0), Funnel(5), alg, θ0)), 40
         )
         @test trace.positions == reduce(hcat, [s.θ for s in infos])
         @test trace.logp == map(eachcol(trace.positions)) do θ
@@ -294,9 +294,9 @@ scripted_draws(seed, d, num_transitions, cfg) =
         target = SteppedGaussian(3, 50.0)
         params = WalnutsParams(0.4, ones(3))
         state = KineticSamplers.init(Xoshiro(0), target, WALNUTS(), zeros(3))
-        _, plain = KineticSamplers.run(Xoshiro(6), target, WALNUTS(), params, state, 200)
+        _, plain = run_chains(Xoshiro(6), target, WALNUTS(), params, one_chain(state), 200)
         alg = WALNUTS(; record_failures = true)
-        _, trace = KineticSamplers.run(Xoshiro(6), target, alg, params, state, 200)
+        _, trace = run_chains(Xoshiro(6), target, alg, params, one_chain(state), 200)
         @test !haskey(plain, :failure_θ)
         for name in keys(plain)
             @test getfield(trace, name) == getfield(plain, name)

@@ -86,24 +86,6 @@ assign_leaves!(x, y) = foreach(assign_leaf!, leaves(x), leaves(y))
 assign_leaf!(x::AbstractArray{<:Any, 0}, y::Number) = @allowscalar x[] = y
 assign_leaf!(x::AbstractArray, y) = copyto!(x, y)
 
-"""
-    KineticSamplers.run(rng, ℓ, alg::AbstractKineticAlgorithm, params, state, n)
-
-`n` transitions of `alg` from the one chain `state` (its log density a number) in one loop,
-which is one compiled program under Reactant.
-
-Returns `(state′, trace)`: `trace.positions` has one column per step, `trace.logp` holds the
-log density at each of those positions, and the other fields of `trace` are vectors of the
-`info` fields of [`KineticSamplers.step!`](@ref).
-"""
-function run(rng, ℓ, alg::AbstractKineticAlgorithm, params, state, n::Integer)
-    ndims(state.θ) == 1 || throw(one_generator_for_chains(rng))
-    trace = sampler_trace(alg, state.θ, n)
-    stepped(s) = kernel_step(rng, ℓ, alg, params, s)
-    state, _ = record_steps!(trace, stepped, copy(state), traced(0), n)
-    return state, trace
-end
-
 # One transition of `alg` from the one chain `state`, whose log density is a number, as
 # `(state′, info)`.
 kernel_step(rng, ℓ, alg::AbstractKineticAlgorithm, params, state) =
@@ -166,9 +148,6 @@ select_leaves(condition, a, b) =
 select_leaf(condition, x::AbstractArray, y) = select(condition, x, y)
 select_leaf(condition, x, y) = ifelse(condition, x, y)
 
-sampler_trace(alg, θ, n) =
-    (; positions = similar(θ, (axes(θ, 1), Base.OneTo(n))), step_trace(alg, θ, n)...)
-
 """
     KineticSamplers.info_vectors(alg, θ, indices)
 
@@ -178,34 +157,3 @@ for a vector with the axes of `θ`. [`KineticSamplers.RecordStats`](@ref) and th
 record each step's `info` in such columns.
 """
 function info_vectors end
-
-# The trace of `n` steps without the positions.
-function step_trace(alg, θ, n)
-    indices = Base.OneTo(n)
-    return (; logp = similar(θ, indices), info_vectors(alg, θ, indices)...)
-end
-
-"""
-Steps `i + 1` to `stop` of `advance` (`state -> (state′, info)`) from `state`, recorded in
-`trace`. Returns the last state and `stop`.
-"""
-function record_steps!(trace, advance, state, i, stop)
-    @trace track_numbers = false while i < stop
-        i += 1
-        state, info = advance(state)
-        trace_step!(trace, i, state, info)
-    end
-    return state, i
-end
-
-function trace_step!(trace, i, state, info)
-    trace.positions[:, i] = state.θ
-    record_value!(trace.logp, i, state.logp)
-    for name in keys(info)
-        record_value!(getfield(trace, name), i, getfield(info, name))
-    end
-    return trace
-end
-
-record_value!(column::AbstractVector, i, x) = @allowscalar column[i] = x
-record_value!(columns::AbstractMatrix, i, x) = columns[:, i] = x

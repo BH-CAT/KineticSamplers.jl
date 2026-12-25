@@ -168,11 +168,10 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         params = WalnutsParams(h, ones(d); min_micro_steps = m0)
         state = KineticSamplers.init(Xoshiro(0), ℓ, alg, θ0)
         draws_cpu = chunk_draws(d, n)
-        expected_state, expected = KineticSamplers.run(draws_cpu, ℓ, alg, params, state, n)
+        expected_state, expected = run_chains(draws_cpu, ℓ, alg, params, one_chain(state), n)
 
-        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
-        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(params), traced(state))
-        θ_in = Array(args[3].θ)
+        sample(draws, params, state) = advanced(draws, ℓ, alg, params, state, n)
+        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(params), traced(one_chain(state)))
         new_state, trace = (@compile sample(args...))(args...)
 
         for name in (:depth, :trajectory_size, :num_macro_steps, :num_grads, :leaf_failed)
@@ -184,7 +183,6 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         @test Array(new_state.θ) ≈ expected_state.θ rtol = rtol atol = rtol
         @test Array(args[1].used) == draws_cpu.used
         @test KineticSamplers.check_draws(args[1]) === args[1]
-        @test Array(args[3].θ) == θ_in
     end
 
     isokinetic_algs = (
@@ -211,10 +209,10 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         draws() = ScriptedDraws(
             randn(Xoshiro(1), d, 2n * m), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 2n * m)
         )
-        expected_state, expected = KineticSamplers.run(draws(), ℓ, alg, params, state, n)
+        expected_state, expected = run_chains(draws(), ℓ, alg, params, one_chain(state), n)
 
-        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
-        args = (Reactant.to_rarray(draws()), traced(params), traced(state))
+        sample(draws, params, state) = advanced(draws, ℓ, alg, params, state, n)
+        args = (Reactant.to_rarray(draws()), traced(params), traced(one_chain(state)))
         new_state, trace = (@compile sample(args...))(args...)
         discrete = alg isa KineticSamplers.MAMS ? (:num_steps, :num_grads, :accepted) :
             (:num_grads, :step_halvings, :diverged)
@@ -238,13 +236,13 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         inv_mass = exp.(0.2 .* randn(Xoshiro(9), d))
         state = KineticSamplers.init(Xoshiro(10), ℓ, alg, θ0)
         draws() = ScriptedDraws(randn(Xoshiro(1), d, 2n), rand(Xoshiro(2), Bool, 1), rand(Xoshiro(3), 1))
-        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
+        sample(draws, params, state) = advanced(draws, ℓ, alg, params, state, n)
         params(substeps) = KineticSamplers.IsokineticParams(2h, 1.5, inv_mass, substeps)
-        program = @compile sample(Reactant.to_rarray(draws()), traced(params(3)), traced(state))
+        program = @compile sample(Reactant.to_rarray(draws()), traced(params(3)), traced(one_chain(state)))
         # The substeps are traced: one program runs every count.
         for substeps in (3, 2)
-            expected_state, expected = KineticSamplers.run(draws(), ℓ, alg, params(substeps), state, n)
-            new_state, trace = program(Reactant.to_rarray(draws()), traced(params(substeps)), traced(state))
+            expected_state, expected = run_chains(draws(), ℓ, alg, params(substeps), one_chain(state), n)
+            new_state, trace = program(Reactant.to_rarray(draws()), traced(params(substeps)), traced(one_chain(state)))
             @test Array(trace.num_grads) == expected.num_grads
             @test Array(trace.step_halvings) == expected.step_halvings
             @test Array(trace.positions) ≈ expected.positions rtol = 1.0e-10 atol = 1.0e-10
@@ -260,9 +258,9 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         n = 30
         params = WalnutsParams(0.4, ones(3))
         state = KineticSamplers.init(Xoshiro(0), ℓ, alg, zeros(3))
-        _, expected = KineticSamplers.run(chunk_draws(3, n), ℓ, alg, params, state, n)
-        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
-        args = (Reactant.to_rarray(chunk_draws(3, n)), traced(params), traced(state))
+        _, expected = run_chains(chunk_draws(3, n), ℓ, alg, params, one_chain(state), n)
+        sample(draws, params, state) = advanced(draws, ℓ, alg, params, state, n)
+        args = (Reactant.to_rarray(chunk_draws(3, n)), traced(params), traced(one_chain(state)))
         _, trace = (@compile sample(args...))(args...)
         @test any(expected.leaf_failed)
         @test Array(trace.leaf_failed) == expected.leaf_failed
@@ -285,10 +283,10 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         params = WalnutsParams(h, inv_mass)
         alg = WALNUTS(; uturn, dynamics)
         state = KineticSamplers.init(Xoshiro(0), ℓ, alg, θ0)
-        expected_state, expected = KineticSamplers.run(chunk_draws(d, n), ℓ, alg, params, state, n)
+        expected_state, expected = run_chains(chunk_draws(d, n), ℓ, alg, params, one_chain(state), n)
 
-        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, n)
-        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(params), traced(state))
+        sample(draws, params, state) = advanced(draws, ℓ, alg, params, state, n)
+        args = (Reactant.to_rarray(chunk_draws(d, n)), traced(params), traced(one_chain(state)))
         new_state, trace = (@compile sample(args...))(args...)
         for name in (:depth, :num_macro_steps, :num_grads, :leaf_failed)
             @test Array(getfield(trace, name)) == getfield(expected, name)
@@ -377,10 +375,10 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         d = 10
         ℓ = EnzymeTarget(TestLogp(:tagged), d)
         alg = WALNUTS()
-        sample(draws, params, state) = KineticSamplers.run(draws, ℓ, alg, params, state, 5)
+        sample(draws, params, state) = advanced(draws, ℓ, alg, params, state, 5)
         args = (
             Reactant.to_rarray(chunk_draws(d, 5)), traced(WalnutsParams(0.8, ones(d))),
-            traced(KineticSamplers.init(Xoshiro(0), ℓ, alg, fill(0.3, d))),
+            traced(one_chain(KineticSamplers.init(Xoshiro(0), ℓ, alg, fill(0.3, d)))),
         )
         hlo = string(@code_hlo sample(args...))
         @test count("stablehlo.while", hlo) == 5
@@ -423,10 +421,10 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         ℓ = EnzymeTarget(gaussian_logp(ones(d)), d)
         alg = WALNUTS()
         rng = ReactantRNG(Reactant.to_rarray(UInt64[7, 11]))
-        sample(rng, params, state) = KineticSamplers.run(rng, ℓ, alg, params, state, 2000)
+        sample(rng, params, state) = advanced(rng, ℓ, alg, params, state, 2000)
         args = (
             rng, traced(WalnutsParams(0.6, ones(d))),
-            traced(KineticSamplers.init(Xoshiro(0), ℓ, alg, zeros(d))),
+            traced(one_chain(KineticSamplers.init(Xoshiro(0), ℓ, alg, zeros(d)))),
         )
         _, trace = (@compile sample(args...))(args...)
         @test Array(rng.seed) != UInt64[7, 11]
@@ -503,7 +501,7 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
             map(1:K) do k
                 draws = source(k)
                 state, trace =
-                    KineticSamplers.run(draws, ℓ, alg, params, KineticSamplers.unstack_chain(chains, k), n)
+                    run_chains(draws, ℓ, alg, params, one_chain(KineticSamplers.unstack_chain(chains, k)), n)
                 (; state, trace, draws.used)
             end
         end

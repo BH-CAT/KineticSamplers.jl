@@ -191,7 +191,7 @@ end
         alg = MCLMC(; integrator)
         state = KineticSamplers.init(Xoshiro(4), ℓ, alg, randn(Xoshiro(3), d))
         params = IsokineticParams(0.3, 2.0, inv_mass)
-        _, trace = KineticSamplers.run(Xoshiro(5), ℓ, alg, params, state, 10)
+        _, trace = run_chains(Xoshiro(5), ℓ, alg, params, one_chain(state), 10)
         # MCLMC also whitens the gradient it starts each of the 10 steps from.
         @test vecs.count[] == 2 * (10 + 2 * sum(trace.num_grads))
     end
@@ -210,8 +210,8 @@ end
         alg = MAMS(; integrator)
         params = IsokineticParams(0.5, 3.0, ones(8))
         _, trace =
-            KineticSamplers.run(
-            Xoshiro(7), ℓ, alg, params, KineticSamplers.init(Xoshiro(0), ℓ, alg, zeros(8)),
+            run_chains(
+            Xoshiro(7), ℓ, alg, params, one_chain(KineticSamplers.init(Xoshiro(0), ℓ, alg, zeros(8))),
             20_000
         )
         @test 0.5 < mean(trace.accept_prob) < 1
@@ -231,8 +231,8 @@ end
         alg = MAMS(; integrator, refresh = LangevinRefresh())
         params = IsokineticParams(0.5, 3.0, ones(8))
         _, trace =
-            KineticSamplers.run(
-            Xoshiro(7), ℓ, alg, params, KineticSamplers.init(Xoshiro(0), ℓ, alg, zeros(8)),
+            run_chains(
+            Xoshiro(7), ℓ, alg, params, one_chain(KineticSamplers.init(Xoshiro(0), ℓ, alg, zeros(8))),
             20_000
         )
         @test 0.5 < mean(trace.accept_prob) < 1
@@ -275,8 +275,8 @@ end
         ℓ = correlated_target(4)
         params = IsokineticParams(0.5, 1.5, ones(4))
         state = KineticSamplers.init(Xoshiro(19), ℓ, MAMS(), ones(4))
-        _, every = KineticSamplers.run(Xoshiro(20), ℓ, MAMS(), params, state, 60)
-        _, thinned = KineticSamplers.run(Xoshiro(20), ℓ, MAMS(; thin = 5), params, state, 12)
+        _, every = run_chains(Xoshiro(20), ℓ, MAMS(), params, one_chain(state), 60)
+        _, thinned = run_chains(Xoshiro(20), ℓ, MAMS(; thin = 5), params, one_chain(state), 12)
         blocks = reshape(1:60, 5, 12)
         @test thinned.positions == every.positions[:, 5:5:60]
         @test thinned.logp == every.logp[5:5:60]
@@ -390,7 +390,7 @@ end
         alg = MCLMC()
         params = IsokineticParams(0.5, 3.0, ones(8))
         state = KineticSamplers.init(Xoshiro(9), ℓ, alg, zeros(8))
-        _, trace = KineticSamplers.run(Xoshiro(10), ℓ, alg, params, state, 100_000)
+        _, trace = run_chains(Xoshiro(10), ℓ, alg, params, one_chain(state), 100_000)
         @test !any(trace.diverged)
         @test var(trace.energy_error) / 8 < 1.0e-3
         @test all(trace.num_grads .== KineticSamplers.gradients_per_step(alg))
@@ -414,7 +414,7 @@ end
         state = KineticSamplers.init(rng, ℓ, alg, scales .* randn(Xoshiro(13), d))
         total, count = 0.0, 0
         for block in 1:(steps ÷ 1000)
-            state, trace = KineticSamplers.run(rng, ℓ, alg, params, state, 1000)
+            state, trace = run_chains(rng, ℓ, alg, params, one_chain(state), 1000)
             block > 5 || continue
             total += sum(abs2, trace.positions[1:n_stiff, :]) / stiff^2
             count += n_stiff * 1000
@@ -542,7 +542,7 @@ end
         @test abs(kinetic_change - (fewer.logp - start.logp)) > 0.01 * sqrt(d)
     end
 
-    @testset "KineticSamplers.run equals repeated KineticSamplers.kernel_step: $alg" for alg in
+    @testset "KineticSamplers.run! equals repeated KineticSamplers.kernel_step: $alg" for alg in
         (MAMS(), MCLMC(), MCLMC(; max_error = 0.01, max_step_halvings = 3))
         ℓ = correlated_target(4)
         params = IsokineticParams(0.4, 2.0, ones(4))
@@ -553,7 +553,7 @@ end
             stepped, info = KineticSamplers.kernel_step(rng, ℓ, alg, params, stepped)
             (; stepped.θ, info)
         end
-        state, trace = KineticSamplers.run(Xoshiro(12), ℓ, alg, params, start, 30)
+        state, trace = run_chains(Xoshiro(12), ℓ, alg, params, one_chain(start), 30)
         @test trace.positions == reduce(hcat, [s.θ for s in infos])
         @test trace.logp ≈ map(eachcol(trace.positions)) do θ
             LogDensityProblems.logdensity(ℓ, θ)
@@ -574,13 +574,13 @@ end
             Xoshiro(13), DiagonalGaussian(offset(scales)), alg, offset(zeros(5))
         )
         @test axes(shifted_state.u) == (-2:2,)
-        _, plain = KineticSamplers.run(
+        _, plain = run_chains(
             Xoshiro(14), DiagonalGaussian(scales), alg, IsokineticParams(0.5, 2.0, ones(5)),
-            plain_state, 20
+            one_chain(plain_state), 20
         )
-        _, shifted = KineticSamplers.run(
+        _, shifted = run_chains(
             Xoshiro(14), DiagonalGaussian(offset(scales)), alg,
-            IsokineticParams(0.5, 2.0, offset(ones(5))), shifted_state, 20
+            IsokineticParams(0.5, 2.0, offset(ones(5))), one_chain(shifted_state), 20
         )
         @test axes(shifted.positions, 1) == -2:2
         @test parent(shifted.positions) ≈ plain.positions rtol = 1.0e-12

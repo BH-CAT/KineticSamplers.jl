@@ -53,6 +53,12 @@ function run_chains(
     return chains, merged(recorded)
 end
 
+# One chain as `KineticSamplers.init` of a kernel returns it, from a state whose log density
+# may be a number.
+one_chain(state) = KineticSamplers.rebuild_from(
+    state, map(l -> l isa Number ? fill(l) : copy(l), KineticSamplers.leaves(state))
+)
+
 # The fields of the results of `KineticSamplers.run!`, merged into one named tuple.
 merged(recorded) = merge(
     map((name, x) -> x isa NamedTuple ? x : NamedTuple{(name,)}((x,)), keys(recorded), values(recorded))...
