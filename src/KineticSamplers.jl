@@ -39,9 +39,11 @@ using ReactantCore: @trace, promote_to_traced, within_compile
     warmup_check, step_size_target, getparams, getstats, setparams!!, warmup_history, recorded,
     to_host, to_backend
 @compat public saved_generator, restore_generator!, restored_generator, SavedDeviceRNG
+@compat public arrays, array_layout, from_arrays
 @compat public Target, backend_rngs, has_hessian_vector_product,
     logdensity_and_hessian_vector_product
 
+include("positions.jl")
 include("draws.jl")
 include("inverse_mass.jl")
 include("samplers.jl")

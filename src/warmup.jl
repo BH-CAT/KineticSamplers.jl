@@ -191,6 +191,9 @@ Reactant target, it also compiles the block programs of every segment.
 function init_adaptation(
         rngs, ℓ, kernel::KineticKernel, adaptation::Adaptation, state; check = true, record = (;)
     )
+    array_layout(state.θ) isa WholeArray || throw(
+        ArgumentError("the warmup needs positions that are one array, got a $(nameof(typeof(state.θ)))")
+    )
     target = as_target(ℓ)
     (; backend) = target
     alg = something(adaptation.warmup_alg, kernel.alg)
@@ -220,7 +223,7 @@ function init_adaptation(
     active = [merge(tuners, run.overrides) for run in runs]
     warn_stale(schedule, active)
     made = KineticKernel(alg, arrays_on(backend, made.params))
-    info = chains_info(alg, state.θ)
+    info = chains_info(alg, state)
     record = settings_on(backend, record)
     recording_dimensions(record, state, info, block)
     trace = init_buffer(BLOCK_STATS, state, info, block)

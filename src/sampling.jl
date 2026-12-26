@@ -17,7 +17,7 @@ algorithm defines. An algorithm that steps all chains in one batched step of its
 define the method for `rngs::AbstractVector` and its kernel type.
 """
 function step!(rng, state, ℓ, kernel::KineticKernel)
-    ndims(state.θ) == 1 || throw(one_generator_for_chains(rng))
+    ndims(state.logp) == 0 || throw(one_generator_for_chains(rng))
     return step_single!(rng, state, step_density(ℓ), kernel)
 end
 
@@ -69,15 +69,15 @@ function step_in_place!(rng, state, ℓ, kernel)
     return info
 end
 
-check_generators(rngs, state) = length(rngs) == size(state.θ, 2) ||
-    throw(DimensionMismatch("$(length(rngs)) generators for $(size(state.θ, 2)) chains"))
+check_generators(rngs, state) = length(rngs) == chain_count(state.θ) ||
+    throw(DimensionMismatch("$(length(rngs)) generators for $(chain_count(state.θ)) chains"))
 
 one_generator_for_chains(rng) = ArgumentError(
     "chains with a trailing chain dimension need a vector of generators, one per chain, got a $(typeof(rng))"
 )
 
 # `x` with its 0-dimensional array leaves as numbers.
-scalar_leaves(x) = rebuild_from(x, map(scalar_leaf, leaves(x)))
+scalar_leaves(x) = map_arrays(scalar_leaf, x)
 scalar_leaf(x::AbstractArray{<:Any, 0}) = @allowscalar x[]
 scalar_leaf(x) = x
 
@@ -133,7 +133,7 @@ function kernel_step(::SplitStep, rng, ℓ, alg, params, state)
     m = start_step(rng, ℓ, alg, params, state)
     if may_advance(alg)
         # A traced loop writes its final values into the objects it starts from.
-        m = within_compile() ? rebuild_from(m, map(copy, leaves(m))) : m
+        m = within_compile() ? map_arrays(copy, m) : m
         @trace track_numbers = false while advancing(alg, m)
             m = advance_step(rng, ℓ, alg, params, m)
         end
@@ -142,8 +142,7 @@ function kernel_step(::SplitStep, rng, ℓ, alg, params, state)
 end
 
 # `a` where `condition` holds and `b` elsewhere, leaf by leaf.
-select_leaves(condition, a, b) =
-    rebuild_from(b, map((x, y) -> select_leaf(condition, x, y), leaves(a), leaves(b)))
+select_leaves(condition, a, b) = map_arrays((y, x) -> select_leaf(condition, x, y), b, a)
 
 select_leaf(condition, x::AbstractArray, y) = select(condition, x, y)
 select_leaf(condition, x, y) = ifelse(condition, x, y)
@@ -151,10 +150,10 @@ select_leaf(condition, x, y) = ifelse(condition, x, y)
 """
     KineticSamplers.info_prototype(alg, θ)
 
-The `info` of a step of `alg` for one chain at `θ` (a vector), with placeholder values: the
+The `info` of a step of `alg` for one chain at the position `θ`, with placeholder values: the
 fields that [`KineticSamplers.step_single!`](@ref) returns, in the same order, each a value of
 the same type, such as `0` for an `Int` count, `zero(eltype(θ))` for a real number and
-`similar(θ)` for a vector with the axes of `θ`. Recorders, among them the warmup's, allocate
+`similar(θ)` for a position like `θ`. Recorders, among them the warmup's, allocate
 their columns from it, and [`KineticSamplers.RecordStats`](@ref) throws when a step's `info`
 differs from it in its fields or their types. [`KineticSamplers.step!`](@ref) does not need it.
 The fields depend on `alg` alone, not on the kernel's parameters, which the warmup replaces
@@ -162,12 +161,17 @@ while the columns persist.
 """
 function info_prototype end
 
-# The `info` of a step of the chains at `θ` (`d` or `d × K`), with unspecified values.
-chains_info(alg, θ::AbstractVector) = info_prototype(alg, θ)
-chains_info(alg, Θ::AbstractMatrix) = map(info_prototype(alg, similar(Θ, axes(Θ, 1)))) do x
-    x isa AbstractArray ? similar(Θ, eltype(x), (axes(x)..., axes(Θ, 2))) :
-        similar(Θ, typeof(x), axes(Θ, 2))
+# The `info` of a step of the chains of `state`, with unspecified values: for `K` chains, each
+# field with a trailing chain dimension in each of its arrays.
+chains_info(alg, state) = chains_info(alg, state.θ, state.logp)
+chains_info(alg, θ, ::AbstractArray{<:Any, 0}) = info_prototype(alg, θ)
+function chains_info(alg, Θ, logp::AbstractVector)
+    θ = map_arrays(a -> similar_axes(Base.front, a, eltype(a)), Θ)
+    return map_arrays(x -> chains_field(x, logp), info_prototype(alg, θ))
 end
+
+chains_field(x::Number, logp) = similar(logp, typeof(x))
+chains_field(x, logp) = similar_axes(axs -> (axs..., axes(logp, 1)), x, eltype(x))
 
 # The element type of a recorded value; the Reactant extension unwraps traced values.
 value_eltype(x) = eltype(x)

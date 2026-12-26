@@ -307,13 +307,19 @@ select(condition, a, b) = ifelse.(condition, a, b)
 """
     level_stack(x, T, levels)
 
-A matrix of element type `T` holding one vector like `x` per level in `levels`, read with
-`stack_level` and written with `set_stack_level!`. Each level's vector is contiguous: a column
-here, and a row for a Reactant-traced `x` (see `KineticSamplersReactantExt`).
+For each array of the position `x` (see `arrays`), an array of element type `T` holding one
+array like it per level in `levels`, made into a position like `x`; read with `stack_level` and
+written with `set_stack_level!`. Each level's array is contiguous: the levels are the trailing
+dimension here, and the leading one for a Reactant-traced array (see
+`KineticSamplersReactantExt`).
 """
-level_stack(x, T, levels) = similar(x, T, (axes(x, 1), levels))
-stack_level(stack, k) = stack[:, k]
-set_stack_level!(stack, k, x) = (stack[:, k] = x; nothing)
+level_stack(x, T, levels) = map_arrays(a -> levels_like(a, T, levels), x)
+stack_level(stack, k) = map_arrays(s -> level(s, k), stack)
+set_stack_level!(stack, k, x) = foreach((s, a) -> set_level!(s, k, a), leaves(stack), leaves(x))
+
+levels_like(a, T, levels) = similar_axes(axs -> (axs..., levels), a, T)
+level(s, k) = s[trailing_indices(s, k)...]
+set_level!(s, k, a) = (s[trailing_indices(s, k)...] = a; nothing)
 
 """
 Whether the trajectory from `(θ_old, ρ_old)` to `(θ_new, ρ_new)`, built in direction

@@ -332,7 +332,7 @@ function init_buffer(recorder::StoredSteps, state, info, capacity)
     recorder.thin >= 1 || throw(ArgumentError("a StoredSteps with thin = 0 records only in a Recording"))
     x = getproperty(state, recorder.field)
     m = thinned_capacity(recorder.thin, capacity)
-    return similar(state.θ, stored_eltype(recorder, x), steps_axes(x, state.θ, Base.OneTo(m)))
+    return steps_buffer(v -> stored_eltype(recorder, v), x, state, m)
 end
 
 function record!(recorder::StoredSteps, buffer, i, state, info)

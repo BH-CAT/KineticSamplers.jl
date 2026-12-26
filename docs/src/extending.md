@@ -21,6 +21,27 @@ must be constructible from its fields in order (the default constructor). The st
   receives) and `grad` (its gradient), which traces and [`KineticSamplers.setparams!!`](@ref) use;
 - `Base.copy`, which copies its arrays.
 
+## Positions made of several arrays
+
+A position may be any array whose single-chain operations are array operations:
+broadcasting, `similar`, `copy`, `fill!`, `copyto!`, `dot`, `norm`, `sum` and `randn!`. An
+algorithm acts on positions with these alone, as on vectors. To stack `K` chains, batch them
+under Reactant, and keep momentum draws and trajectory levels, the package takes a position
+apart into the arrays of [`arrays`](@ref) and adds a trailing dimension to each; it puts the
+arrays back together with [`array_layout`](@ref) and [`from_arrays`](@ref). An ordinary array
+is one array. The RecursiveArrayTools extension defines these functions for `ArrayPartition`
+and `NamedArrayPartition`, so the chains of a `NamedArrayPartition` position are a
+`NamedArrayPartition` whose arrays have a trailing chain dimension, each keeping its own
+shape and, under Reactant, its sharding. The inverse mass of a [`WalnutsParams`](@ref) or
+[`IsokineticParams`](@ref) is then a position like the chains' positions. The warmup of an
+[`Adaptation`](@ref) needs positions that are one array.
+
+```@docs
+arrays
+array_layout
+from_arrays
+```
+
 ## Stepping: `step_single!`
 
 [`KineticSamplers.step!`](@ref), [`KineticSamplers.run!`](@ref) and the warmup blocks of an

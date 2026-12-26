@@ -4,9 +4,10 @@
 
 The state of `kernel`'s algorithm at `θ` for the log density `ℓ`, one chain, with its log
 density as a 0-dimensional array so that [`KineticSamplers.step!`](@ref) can write it in place.
-With a vector `rngs`, `K` chains started at the columns of `Θ` (`d × K`), one per generator,
-held as one state whose arrays have a trailing chain dimension: a position vector of each chain
-becomes a `d × K` matrix, and the log density of each chain a vector of length `K`. `ℓ` is a log
+With a vector `rngs`, `K` chains started at the positions in `Θ`, one per generator, whose
+arrays (see [`KineticSamplers.arrays`](@ref)) have a trailing chain dimension: a `d × K` matrix
+for vector positions. The chains are held as one state whose arrays have that trailing chain
+dimension too, the log density of each chain a vector of length `K`. `ℓ` is a log
 density or a [`KineticSamplers.Target`](@ref), whose backend the state is made on.
 """
 init(rng, ℓ, kernel::KineticKernel, Θ) = init_state(rng, ℓ, kernel.alg, Θ)
@@ -17,28 +18,33 @@ init_state(rng, ℓ, alg, Θ) = start_state(rng, ℓ, alg, Θ)
 
 function start_state(rng, ℓ, alg, θ)
     # `step!` writes into the state's arrays, which must not be the caller's.
-    state = init(rng, ℓ, alg, copy(θ))
-    return rebuild_from(state, map(l -> l isa Number ? zero_dim(l, θ) : l, leaves(state)))
+    state = init(rng, ℓ, alg, map_arrays(copy, θ))
+    return map_arrays(l -> l isa Number ? zero_dim(l, θ) : l, state)
 end
 
 function start_state(rngs::AbstractVector, ℓ, alg, Θ)
-    length(rngs) == size(Θ, 2) || throw(
-        DimensionMismatch("$(length(rngs)) generators for $(size(Θ, 2)) chains")
+    counts = map(a -> size(a, ndims(a)), leaves(Θ))
+    all(==(first(counts)), counts) ||
+        throw(DimensionMismatch("the arrays of the positions hold $counts chains"))
+    length(rngs) == chain_count(Θ) || throw(
+        DimensionMismatch("$(length(rngs)) generators for $(chain_count(Θ)) chains")
     )
-    columns = axes(Θ, 2)
+    chains = trailing_axis(Θ)
     # `ntuple` keeps the chain index a plain integer under Reactant, which traces `map`.
     states = ntuple(
-        j -> init(rngs[firstindex(rngs) + j - 1], ℓ, alg, Θ[:, columns[j]]), length(columns)
+        j -> init(rngs[firstindex(rngs) + j - 1], ℓ, alg, trailing_slice(Θ, chains[j])),
+        length(chains)
     )
     return stack_chains(states)
 end
 
-zero_dim(x::Number, like) = fill!(similar(like, typeof(x), ()), x)
+zero_dim(x::Number, like) = fill!(similar_axes(Returns(()), first(leaves(like)), typeof(x)), x)
 
 """
     KineticSamplers.getparams(state)
 
-The positions of the chains of `state`: `d`, or `d × K` for `K` chains. They share memory with
+The positions of the chains of `state`: one position, or for `K` chains a position whose
+arrays have a trailing chain dimension (`d × K` for vector positions). They share memory with
 `state`.
 """
 getparams(state) = state.θ
@@ -46,7 +52,8 @@ getparams(state) = state.θ
 """
     KineticSamplers.setparams!!(ℓ, state, Θ)
 
-`state` with its chains at `Θ` (`d`, or `d × K` for `K` chains), written into its memory
+`state` with its chains at `Θ`, of the shape of [`KineticSamplers.getparams`](@ref)`(state)`,
+written into its memory
 together with the log density and gradient of `ℓ` at them; returns `state`. Isokinetic chains
 keep their velocities, which are independent of the position in the dynamics' stationary
 distribution, so this suits a move that leaves the target invariant in the position alone. `Θ`
@@ -56,28 +63,34 @@ compiled on its first call and kept in the target; with the log density itself i
 inside a function the caller compiles.
 """
 function setparams!!(ℓ, state, Θ)
-    size(Θ) == size(state.θ) ||
-        throw(DimensionMismatch("positions of size $(size(Θ)) for chains of size $(size(state.θ))"))
+    sizes(x) = map(size, leaves(x))
+    sizes(Θ) == sizes(state.θ) ||
+        throw(DimensionMismatch("positions of sizes $(sizes(Θ)) for chains of sizes $(sizes(state.θ))"))
     # Under Reactant the chains' memory is donated, so it cannot also be read as `Θ`.
-    reposition!(ℓ, state, Θ === state.θ ? copy(Θ) : Θ)
+    reposition!(ℓ, state, Θ === state.θ ? map_arrays(copy, Θ) : Θ)
     return state
 end
 
 # Writes `Θ`, with its log densities and gradients under `ℓ`, into the memory of `state`; the
 # Reactant extension adds the method of its target.
 function reposition!(ℓ, state, Θ)
-    moved = ndims(Θ) == 1 ? log_density_state(ℓ, Θ) : stack_chains(
-            # `ntuple` keeps the chain index a plain integer under Reactant, which traces `map`.
-            ntuple(j -> log_density_state(ℓ, Θ[:, axes(Θ, 2)[j]]), size(Θ, 2))
-        )
-    foreach(assign_leaf!, (state.θ, state.logp, state.grad), (moved.θ, moved.logp, moved.grad))
+    moved = log_density_states(ℓ, Θ, state.logp)
+    foreach(assign_leaves!, (state.θ, state.logp, state.grad), (moved.θ, moved.logp, moved.grad))
     return state
 end
+
+# The positions `Θ` with their log densities and gradients under `ℓ`, as the chains whose log
+# densities are like `logp` hold them.
+log_density_states(ℓ, θ, ::AbstractArray{<:Any, 0}) = log_density_state(ℓ, θ)
+log_density_states(ℓ, Θ, ::AbstractVector) = stack_chains(
+    # `ntuple` keeps the chain index a plain integer under Reactant, which traces `map`.
+    ntuple(j -> log_density_state(ℓ, trailing_slice(Θ, trailing_axis(Θ)[j])), chain_count(Θ))
+)
 
 # Restarts each chain `k` of `state` at the position of chain `sources[k]`, with a fresh velocity
 # from `rngs`, in the memory of `state`.
 function restart_chains!(rngs, ℓ, alg, state, sources)
-    fresh = start_state(rngs, ℓ, alg, state.θ[:, sources])
+    fresh = start_state(rngs, ℓ, alg, trailing_slice(state.θ, sources))
     foreach(copyto!, leaves(state), leaves(fresh))
     return state
 end
@@ -100,16 +113,14 @@ draws_per_step(alg::WALNUTS) = (1, alg.max_depth, 2^(alg.max_depth + 1) + alg.ma
 # chains' info; the Reactant extension batches the chains.
 function step_chains!(rngs, state, ℓ, kernel)
     sources = step_sources(rngs, kernel.alg, eltype(state.logp))
-    infos = map(eachindex(sources), axes(state.θ, 2)) do i, k
-        chain = rebuild_from(state, map(l -> copy(chain_slice(l, k)), leaves(state)))
+    infos = map(eachindex(sources), trailing_axis(state.θ)) do i, k
+        chain = map_arrays(l -> copy(selectdim(l, ndims(l), k)), state)
         info = step_single!(sources[i], chain, ℓ, kernel)
-        foreach((l, x) -> copyto!(chain_slice(l, k), x), leaves(state), leaves(chain))
+        foreach((l, x) -> copyto!(selectdim(l, ndims(l), k), x), leaves(state), leaves(chain))
         info
     end
     return stack_chains(infos)
 end
-
-chain_slice(x, k) = selectdim(x, ndims(x), k)
 
 """
     step_sources(rngs, alg, T)
@@ -129,13 +140,17 @@ end
 shared_uniforms(source, ::Type{T}, n) where {T} = T[draw_uniform(source, T) for _ in 1:n]
 
 # A value's array and number leaves, in order, and its skeleton: the same structure with
-# each leaf replaced by `Leaf()`. Chains stack and batch values leaf by leaf.
+# each leaf replaced by `Leaf()`. Chains stack and batch values leaf by leaf. The leaves of a
+# position are its arrays (see `arrays`).
 struct Leaf end
 
 fields(x) = ntuple(i -> getfield(x, i), fieldcount(typeof(x)))
 
-leaves(x::Union{AbstractArray, Number}) = (x,)
+leaves(x::Number) = (x,)
+leaves(x::AbstractArray) = array_leaves(array_layout(x), x)
 leaves(x) = leaves_of(fields(x))
+array_leaves(::WholeArray, x) = (x,)
+array_leaves(layout, x) = leaves_of(arrays(x))
 leaves_of(t::Tuple) = isempty(t) ? () : (leaves(first(t))..., leaves_of(Base.tail(t))...)
 
 # The skeleton of a struct: its type's constructor `W`, a type parameter so that inference
@@ -145,12 +160,22 @@ struct Rebuilt{W, F}
 end
 Rebuilt{W}(fields::F) where {W, F} = Rebuilt{W, F}(fields)
 
-skeleton(x::Union{AbstractArray, Number}) = Leaf()
+skeleton(x::Number) = Leaf()
+skeleton(x::AbstractArray) = array_skeleton(array_layout(x), x)
 skeleton(x::Tuple) = map(skeleton, x)
 skeleton(x::NamedTuple{K}) where {K} = NamedTuple{K}(map(skeleton, values(x)))
 skeleton(x) = isempty(leaves(x)) ? x : Rebuilt{constructor(typeof(x))}(map(skeleton, fields(x)))
 
 constructor(::Type{T}) where {T} = Base.typename(T).wrapper
+
+# The skeleton of a position made of several arrays: its layout and its arrays' skeletons.
+struct Arrays{L, P}
+    layout::L
+    parts::P
+end
+
+array_skeleton(::WholeArray, x) = Leaf()
+array_skeleton(layout, x) = Arrays(layout, map(skeleton, arrays(x)))
 
 # The value of `skeleton` with its leaves taken in order from the tuple `leaves`, and the
 # leaves left over. Any other value in `skeleton` is kept as it is.
@@ -163,6 +188,10 @@ end
 function rebuild(t::Rebuilt{W}, leaves) where {W}
     values, rest = rebuild_each(t.fields, leaves)
     return W(values...), rest
+end
+function rebuild(t::Arrays, leaves)
+    parts, rest = rebuild_each(t.parts, leaves)
+    return from_arrays(t.layout, parts), rest
 end
 rebuild(x, leaves) = (x, leaves)
 

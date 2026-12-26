@@ -1,0 +1,226 @@
+using RecursiveArrayTools: ArrayPartition, NamedArrayPartition
+using Reactant: Reactant, @compile, @code_xla, @trace, Sharding
+using ADTypes: AutoReactant
+
+Reactant.set_default_backend("cpu")
+
+# A Gaussian whose position is an array like `σ`, such as a partition of arrays.
+struct PartitionGaussian{S}
+    σ::S
+end
+LogDensityProblems.dimension(g::PartitionGaussian) = length(g.σ)
+LogDensityProblems.capabilities(::Type{<:PartitionGaussian}) = LogDensityProblems.LogDensityOrder{1}()
+LogDensityProblems.logdensity(g::PartitionGaussian, θ) = -sum(abs2, θ ./ g.σ) / 2
+LogDensityProblems.logdensity_and_gradient(g::PartitionGaussian, θ) =
+    (LogDensityProblems.logdensity(g, θ), -θ ./ g.σ .^ 2)
+
+# The positions in the columns of `v` (and further trailing dimensions) as a vector `a` of 3 and
+# a `2 × 4` matrix `b`, and back.
+partition_arrays(v) =
+    (v[1:3, axes(v)[2:end]...], reshape(v[4:11, axes(v)[2:end]...], 2, 4, size(v)[2:end]...))
+partitioned(v) = ((a, b) = partition_arrays(v); NamedArrayPartition(; a, b))
+flat(x::NamedArrayPartition) = vcat(reshape(x.a, 3, :), reshape(x.b, 8, :))
+
+plain_partition(v) = ArrayPartition(partition_arrays(v)...)
+function nested_partition(v)
+    a, b = partition_arrays(v)
+    rest = axes(b)[3:end]
+    return ArrayPartition(a, ArrayPartition(b[:, 1:2, rest...], b[:, 3:4, rest...]))
+end
+
+# The positions in the columns of `v` as 12 arrays of size `2 × 3`.
+many_arrays(v) = NamedArrayPartition(;
+    (Symbol(:p, i) => reshape(v[(6i - 5):(6i), axes(v)[2:end]...], 2, 3, size(v)[2:end]...) for i in 1:12)...
+)
+
+function scripted_draws(alg, d, steps, seed)
+    num_normals, num_directions, num_uniforms = KineticSamplers.draws_per_step(alg) .* steps
+    return ScriptedDraws(
+        randn(Xoshiro(seed), d, num_normals), rand(Xoshiro(seed + 1), Bool, max(num_directions, 1)),
+        rand(Xoshiro(seed + 2), max(num_uniforms, 1))
+    )
+end
+arranged(layout, s::ScriptedDraws) = ScriptedDraws(layout(s.normals), s.directions, s.uniforms, s.used)
+partitioned(s::ScriptedDraws) = arranged(partitioned, s)
+
+@testset "positions made of several arrays" begin
+    KineticKernel = KineticSamplers.KineticKernel
+    d, K, n = 11, 3, 15
+    σ = collect(range(0.5, 2.0; length = d))
+    ℓflat, ℓ = PartitionGaussian(σ), PartitionGaussian(partitioned(σ))
+    Θ = randn(Xoshiro(1), d, K)
+    isokinetic(m) = KineticSamplers.IsokineticParams(0.4, 1.5, m)
+    samplers = [
+        ("WALNUTS", WALNUTS(), m -> WalnutsParams(0.4, m)),
+        ("MCLMC", KineticSamplers.MCLMC(), isokinetic),
+        ("MAMS", KineticSamplers.MAMS(; thin = 2, shared_steps = false), isokinetic),
+    ]
+    layouts = [
+        ("NamedArrayPartition", partitioned), ("ArrayPartition", plain_partition),
+        ("nested ArrayPartition", nested_partition),
+    ]
+
+    @testset "one chain follows the flat vector: $name, $what" for (name, alg, params) in samplers,
+            (what, layout) in layouts
+        kflat, kernel = KineticKernel(alg, params(ones(d))), KineticKernel(alg, params(layout(ones(d))))
+        ℓl = PartitionGaussian(layout(σ))
+        state_flat = KineticSamplers.init(scripted_draws(alg, d, 1, 10), ℓflat, kflat, Θ[:, 1])
+        state = KineticSamplers.init(arranged(layout, scripted_draws(alg, d, 1, 10)), ℓl, kernel, layout(Θ[:, 1]))
+        @test typeof(state.θ) == typeof(layout(Θ[:, 1]))
+        draws_flat, draws = scripted_draws(alg, d, n, 20), arranged(layout, scripted_draws(alg, d, n, 20))
+        for _ in 1:n
+            KineticSamplers.step!(draws_flat, state_flat, ℓflat, kflat)
+            KineticSamplers.step!(draws, state, ℓl, kernel)
+        end
+        @test collect(state.θ) ≈ state_flat.θ
+        @test state.logp[] ≈ state_flat.logp[]
+        @test draws.used == draws_flat.used
+    end
+
+    @testset "a position of 12 arrays steps as a vector does: $name" for (name, alg, params) in samplers
+        d12 = 72
+        ℓflat12 = PartitionGaussian(collect(range(0.5, 2.0; length = d12)))
+        ℓ12 = PartitionGaussian(many_arrays(ℓflat12.σ))
+        kflat, kernel = KineticKernel(alg, params(ones(d12))), KineticKernel(alg, params(many_arrays(ones(d12))))
+        θ = randn(Xoshiro(4), d12)
+        steps = 30
+        state_flat = KineticSamplers.init(scripted_draws(alg, d12, 1, 50), ℓflat12, kflat, θ)
+        state = KineticSamplers.init(arranged(many_arrays, scripted_draws(alg, d12, 1, 50)), ℓ12, kernel, many_arrays(θ))
+        draws_flat = scripted_draws(alg, d12, steps, 60)
+        draws = arranged(many_arrays, scripted_draws(alg, d12, steps, 60))
+        flat_allocations, allocations = Int[], Int[]
+        for i in 1:steps
+            push!(flat_allocations, @allocations KineticSamplers.step!(draws_flat, state_flat, ℓflat12, kflat))
+            push!(allocations, @allocations KineticSamplers.step!(draws, state, ℓ12, kernel))
+        end
+        @test collect(state.θ) ≈ state_flat.θ
+        # At most one allocation per array for each allocation of the vector's step.
+        @test all(allocations[11:end] .<= 12 .* flat_allocations[11:end])
+        @inferred KineticSamplers.step!(Xoshiro(1), state, ℓ12, kernel)
+    end
+
+    @testset "chains stack within each array: $name" for (name, alg, params) in samplers
+        kernel = KineticKernel(alg, params(partitioned(ones(d))))
+        rngs = [Xoshiro(k) for k in 1:K]
+        mismatched = NamedArrayPartition(; a = randn(3, K), b = randn(2, 4, K + 2))
+        @test_throws "the arrays of the positions hold (3, 5) chains" KineticSamplers.init(rngs, ℓ, kernel, mismatched)
+        chains = KineticSamplers.init(rngs, ℓ, kernel, partitioned(Θ))
+        @inferred KineticSamplers.step!([Xoshiro(k) for k in 1:K], chains, ℓ, kernel)
+        @test_throws "the warmup needs positions that are one array, got a NamedArrayPartition" KineticSamplers.init_adaptation(
+            rngs, ℓ, kernel, KineticSamplers.Adaptation(100), chains
+        )
+        chains = KineticSamplers.init([Xoshiro(k) for k in 1:K], ℓ, kernel, partitioned(Θ))
+        @test chains.θ isa NamedArrayPartition && size(chains.θ.b) == (2, 4, K) && size(chains.logp) == (K,)
+        trace = KineticSamplers.run!([Xoshiro(10 + k) for k in 1:K], ℓ, kernel, chains, n)
+        @test trace.positions isa NamedArrayPartition && size(trace.positions.b) == (2, 4, n, K)
+        @test size(trace.stats.logp) == (n, K)
+        for k in 1:K
+            state = KineticSamplers.init(Xoshiro(k), ℓ, kernel, partitioned(Θ[:, k]))
+            expected = KineticSamplers.run!(Xoshiro(10 + k), ℓ, kernel, state, n)
+            @test trace.positions.a[:, :, k] == expected.positions.a
+            @test trace.positions.b[:, :, :, k] == expected.positions.b
+            @test trace.stats.logp[:, k] == expected.stats.logp
+            @test KineticSamplers.unstack_chain(chains, k).θ == state.θ
+        end
+        moved = partitioned(randn(Xoshiro(2), d, K))
+        KineticSamplers.setparams!!(ℓ, chains, moved)
+        @test chains.θ == moved
+        @test chains.logp ≈ [LogDensityProblems.logdensity(ℓflat, flat(moved)[:, k]) for k in 1:K]
+        @test_throws DimensionMismatch KineticSamplers.setparams!!(ℓ, chains, partitioned(Θ[:, 1:2]))
+        KineticSamplers.restart_chains!([Xoshiro(20 + k) for k in 1:K], ℓ, alg, chains, [2, 2, 1])
+        @test chains.θ.b[:, :, 1] == moved.b[:, :, 2] && chains.θ.a[:, 3] == moved.a[:, 1]
+    end
+
+    @testset "compiled chains follow the host: $name" for (name, alg, params) in samplers
+        kernel = KineticKernel(alg, params(partitioned(ones(d))))
+        sources() = [partitioned(scripted_draws(alg, d, n + 1, 30 + 3k)) for k in 1:K]
+        host_sources = sources()
+        host = KineticSamplers.init(host_sources, ℓ, kernel, partitioned(Θ))
+        for _ in 1:n
+            KineticSamplers.step!(host_sources, host, ℓ, kernel)
+        end
+        function steps!(sources, state, params)
+            traced_kernel = KineticKernel(alg, params)
+            @trace track_numbers = false for _ in 1:n
+                KineticSamplers.step!(sources, state, ℓ, traced_kernel)
+            end
+            return state
+        end
+        device_sources = sources()
+        start = KineticSamplers.init(device_sources, ℓ, kernel, partitioned(Θ))
+        devices = Reactant.addressable_devices()
+        placements = Pair{String, Function}["on one device" => a -> Reactant.to_rarray(a)]
+        if length(devices) >= 2
+            mesh = Sharding.Mesh(reshape(devices[1:2], 2), (:x,))
+            split = Sharding.NamedSharding(mesh, (nothing, :x, nothing))
+            push!(placements, "b split" => a -> ndims(a) == 3 ? Reactant.to_rarray(a; sharding = split) : Reactant.to_rarray(a))
+        else
+            @warn "Not enough addressable devices to test split positions"
+        end
+        @testset "$where" for (where, place) in placements
+            args = (Reactant.to_rarray(device_sources), KineticSamplers.map_arrays(place, start), Reactant.to_rarray(kernel.params))
+            result = (@compile steps!(args...))(args...)
+            @test Array(result.θ.a) ≈ host.θ.a
+            @test Array(result.θ.b) ≈ host.θ.b
+            @test Array(result.logp) ≈ host.logp
+            if where == "b split"
+                @test result.θ.b.sharding.sharding.partition_spec == args[2].θ.b.sharding.sharding.partition_spec
+                @test !occursin("all-gather", string(@code_xla steps!(args...)))
+            end
+        end
+    end
+
+    @testset "a compiled init places the state like the position: $name" for (name, alg, params) in samplers[1:2]
+        devices = Reactant.addressable_devices()
+        if length(devices) < 2
+            @warn "Not enough addressable devices to test split positions"
+        else
+            mesh = Sharding.Mesh(reshape(devices[1:2], 2), (:x,))
+            split(dims...) = Sharding.NamedSharding(mesh, dims)
+            place(x, s) = Reactant.to_rarray(x; sharding = s)
+            # The split array comes first.
+            b_first(x) = NamedArrayPartition(; x.b, x.a)
+            ℓb = PartitionGaussian(b_first(partitioned(σ)))
+            Θb = b_first(partitioned(randn(Xoshiro(3), d, K)))
+            rΘ = NamedArrayPartition(; b = place(Θb.b, split(nothing, :x, nothing)), a = place(Θb.a, split(nothing, nothing)))
+            m = NamedArrayPartition(; b = place(ones(2, 4), split(nothing, :x)), a = place(ones(3), split(nothing)))
+            kernel = KineticKernel(alg, params(m))
+            rngs = [Reactant.ReactantRNG(Reactant.to_rarray(rand(Xoshiro(k), UInt64, 2))) for k in 1:K]
+            target = KineticSamplers.Target(ℓb; backend = AutoReactant())
+            state = KineticSamplers.init(rngs, target, kernel, rΘ)
+            slices(x) = map(a -> a.sharding.device_to_array_slices, (x.b, x.a))
+            @test slices(state.θ) == slices(rΘ)
+            @test slices(state.grad) == slices(rΘ)
+            @test Array(state.θ.a) == Θb.a && Array(state.θ.b) == Θb.b
+            if hasproperty(state, :u)
+                @test slices(state.u) == slices(rΘ)
+                @test sum(abs2, Array(state.u.a)[:, 1]) + sum(abs2, Array(state.u.b)[:, :, 1]) ≈ 1
+            end
+
+            record = (; positions = KineticSamplers.RecordPositions(), stats = KineticSamplers.RecordStats())
+            buffers = KineticSamplers.init_buffers(record, state, alg, n)
+            @test buffers.positions.b.sharding.device_to_array_slices == [(1:2, 1:2, 1:n, 1:K), (1:2, 3:4, 1:n, 1:K)]
+            trace = KineticSamplers.run!(rngs, target, kernel, state, n; record)
+            @test size(trace.positions.b) == (2, 4, n, K) && size(trace.stats.logp) == (n, K)
+            @test all(isfinite, Array(trace.stats.logp))
+
+            replicated = NamedArrayPartition(; b = place(Θb.b, split(nothing, nothing, nothing)), a = place(Θb.a, split(nothing, nothing)))
+            other = KineticSamplers.init(rngs, target, kernel, replicated)
+            @test slices(other.θ) == slices(replicated)
+            @test count(key -> first(key) === :start, keys(target.programs)) == 2
+            @test Array(other.θ.b) == Θb.b
+        end
+    end
+
+    @testset "compiled Langevin MAMS draws noise for each array" begin
+        alg = KineticSamplers.MAMS(; thin = 2, refresh = KineticSamplers.LangevinRefresh())
+        kernel = KineticKernel(alg, isokinetic(partitioned(ones(d))))
+        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+        rngs = [Reactant.ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
+        state = KineticSamplers.init(rngs, target, kernel, KineticSamplers.map_arrays(Reactant.to_rarray, partitioned(Θ)))
+        trace = KineticSamplers.run!(rngs, target, kernel, state, n)
+        @test size(trace.positions.b) == (2, 4, n, K)
+        @test all(isfinite, Array(trace.stats.logp))
+        @test Array(state.θ.b) != partitioned(Θ).b
+    end
+end

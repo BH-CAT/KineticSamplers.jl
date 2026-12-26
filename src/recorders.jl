@@ -89,18 +89,29 @@ default it does nothing, as for a buffer that every block overwrites; sums resta
 start_buffer!(recorder, buffer) = nothing
 
 """
-    KineticSamplers.steps_buffer(x, state, capacity)
+    KineticSamplers.steps_buffer([eltype_of,] x, state, capacity)
 
 An uninitialized array on the backend of `state` for `capacity` steps of a value `x` of the
-chains of `state`: `axes(x)..., capacity` for one chain, and for `K` chains, whose values
-have a trailing chain dimension, that dimension after the steps. For one chain, `x` may be a
-number or an array; [`KineticSamplers.record_step!`](@ref) writes into it.
+chains of `state`, or for a position `x` such an array per array of `x`, made into a position
+like `x` (see [`KineticSamplers.arrays`](@ref)): `axes(x)..., capacity` for one chain, and for
+`K` chains, whose values have a trailing chain dimension, that dimension after the steps. For
+one chain, `x` may be a number or an array; [`KineticSamplers.record_step!`](@ref) writes into
+it. Each array's element type is `eltype_of(v)` of the array or number `v` of `x` it stores,
+by default `eltype(v)`.
 """
-steps_buffer(x, state, capacity) =
-    similar(state.θ, eltype(x), steps_axes(x, state.θ, Base.OneTo(capacity)))
+steps_buffer(x, state, capacity) = steps_buffer(eltype, x, state, capacity)
+steps_buffer(eltype_of, x, state, capacity) = map_arrays(x) do v
+    steps = Base.OneTo(capacity)
+    similar_axes(axs -> steps_axes(axs, state.logp, steps), steps_template(v, state), eltype_of(v))
+end
 
-steps_axes(x, θ::AbstractVector, steps) = (axes(x)..., steps)
-steps_axes(x, Θ::AbstractMatrix, steps) = (Base.front(axes(x))..., steps, last(axes(x)))
+# The array whose layout the steps of the value `v` of the chains of `state` take: a number is
+# laid out like the log densities.
+steps_template(v::Number, state) = state.logp
+steps_template(v, state) = v
+
+steps_axes(axs, ::AbstractArray{<:Any, 0}, steps) = (axs..., steps)
+steps_axes(axs, ::AbstractVector, steps) = (Base.front(axs)..., steps, last(axs))
 
 """
     KineticSamplers.record_step!(buffer, i, x, state)
@@ -108,13 +119,13 @@ steps_axes(x, Θ::AbstractMatrix, steps) = (Base.front(axes(x))..., steps, last(
 Writes the value `x` of the chains of `state` as step `i` of `buffer`, from
 [`KineticSamplers.steps_buffer`](@ref).
 """
-record_step!(buffer, i, x, state) = write_step!(buffer, i, x, state.θ)
+record_step!(buffer, i, x, state) =
+    foreach((b, v) -> write_step!(b, i, v, state.logp), leaves(buffer), leaves(x))
 
-write_step!(buffer::AbstractVector, i, x, θ::AbstractVector) =
+write_step!(buffer::AbstractVector, i, x, ::AbstractArray{<:Any, 0}) =
     @allowscalar buffer[i] = scalar_leaf(x)
-write_step!(buffer, i, x, θ::AbstractVector) =
-    buffer[ntuple(_ -> Colon(), ndims(buffer) - 1)..., i] = x
-write_step!(buffer, i, x, Θ::AbstractMatrix) =
+write_step!(buffer, i, x, ::AbstractArray{<:Any, 0}) = buffer[trailing_indices(buffer, i)...] = x
+write_step!(buffer, i, x, ::AbstractVector) =
     buffer[ntuple(_ -> Colon(), ndims(buffer) - 2)..., i, :] = x
 
 # Step `i` of thinning by `thin`: every step writes, the last of each `thin` steps last.
@@ -130,7 +141,9 @@ end
     KineticSamplers.RecordPositions(; thin = 1, storage = KineticSamplers.Device())
 
 Records the chains' positions every `thin` steps: `d × m`, or `d × m × K` for `K` chains,
-with `m` the steps divided by `thin`, which must divide them.
+with `m` the steps divided by `thin`, which must divide them. A position made of several
+arrays (see [`KineticSamplers.arrays`](@ref)) is recorded as a position like it whose arrays
+have these dimensions after their own.
 """
 struct RecordPositions{S}
     thin::Int
@@ -408,7 +421,7 @@ function run!(
     rngs = chain_generators(backend, rngs)
     record = settings_on(backend, record)
     kernel = KineticKernel(kernel.alg, to_backend(backend, kernel.params))
-    info = chains_info(kernel.alg, state.θ)
+    info = chains_info(kernel.alg, state)
     blocks = n ÷ block
     buffers = map(r -> init_buffer(r, state, info, block_capacity(storage(r), n, block)), record)
     discarded = map(r -> discarded_blocks(storage(r), blocks), record)
@@ -572,6 +585,6 @@ end
 ```
 """
 function init_buffers(record, state, alg, capacity)
-    info = chains_info(alg, state.θ)
+    info = chains_info(alg, state)
     return map(r -> init_buffer(r, state, info, capacity), record)
 end
