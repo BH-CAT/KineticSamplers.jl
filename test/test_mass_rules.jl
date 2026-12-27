@@ -357,6 +357,9 @@ low_rank_fit(rule, draws, grads, previous) = KineticSamplers.fit_low_rank(
         )
         @test KineticSamplers.leaves(full.inverse_mass) == KineticSamplers.leaves(expected)
         @test fit(draws[:, 1:5, :], grads[:, 1:5, :]) === previous
+        one = fit(draws[:, :, 1], grads[:, :, 1])
+        @test KineticSamplers.leaves(one) == KineticSamplers.leaves(fit(draws[:, :, 1:1], grads[:, :, 1:1]))
+        @test count(!isone, one.inverse_mass.vals) > 0
         for wrap in (x -> view(x, :, :, :), x -> PermutedDimsArray(permutedims(x, (1, 3, 2)), (1, 3, 2)))
             @test KineticSamplers.leaves(fit(wrap(draws), wrap(grads))) == KineticSamplers.leaves(full)
         end

@@ -48,8 +48,8 @@ function add_block!(batches::BatchMeans, sums, squares)
     array_axes(sums) == array_axes(batches.sums) || throw(
         DimensionMismatch("block sums $(array_axes(sums)) for batches of $(array_axes(batches.sums))")
     )
-    batches.sums .+= sums
-    batches.squares .+= squares
+    add_leaves!(batches.sums, sums)
+    add_leaves!(batches.squares, squares)
     batches.blocks += 1
     # `batch` is the sum over the steps of a batch completed at level `ℓ`.
     batch, ℓ = sums, 0
@@ -57,22 +57,24 @@ function add_block!(batches::BatchMeans, sums, squares)
         if ℓ > 0
             ℓ > length(batches.partial) && push!(batches.partial, zeros_like(batches.sums))
             partial = batches.partial[ℓ]
-            partial .+= batch
+            add_leaves!(partial, batch)
             batches.blocks % 2^ℓ == 0 || break
-            batch = copy(partial)
-            fill!(partial, 0)
+            batch = map_arrays(copy, partial)
+            foreach(x -> fill!(x, 0), leaves(partial))
         end
         if ℓ + 1 > length(batches.means)
             push!(batches.means, zero_rows(batches.sums))
             push!(batches.mean_squares, zero_rows(batches.sums))
         end
-        m = batch ./ (batches.n * 2^ℓ)
-        batches.means[ℓ + 1] .+= chain_sum(m)
-        batches.mean_squares[ℓ + 1] .+= chain_sum(m .^ 2)
+        m = map_arrays(x -> x ./ (batches.n * 2^ℓ), batch)
+        add_leaves!(batches.means[ℓ + 1], chain_sum(m))
+        add_leaves!(batches.mean_squares[ℓ + 1], chain_sum(map_arrays(x -> x .^ 2, m)))
         ℓ += 1
     end
     return batches
 end
+
+add_leaves!(x, y) = foreach((a, b) -> a .+= b, leaves(x), leaves(y))
 
 zero_float(x) = map_arrays(a -> fill!(similar(a, Float64), 0), x)
 zero_rows(x) = map_arrays(a -> fill!(similar_axes(Base.front, a, Float64), 0), x)
@@ -107,14 +109,16 @@ function batch_times(batches::BatchMeans)
         ArgumentError("the batch means need at least 2 batches, got $(K * batches.blocks)")
     )
     steps = batches.n * batches.blocks * K
-    grand = chain_sum(batches.sums) ./ steps
-    variance = (chain_sum(batches.squares) .- steps .* grand .^ 2) ./ (steps - 1)
+    grand = map_arrays(s -> s ./ steps, chain_sum(batches.sums))
+    variance = map_arrays((q, g) -> (q .- steps .* g .^ 2) ./ (steps - 1), chain_sum(batches.squares), grand)
     counts = map(ℓ -> K * (batches.blocks ÷ 2^ℓ), levels)
     sizes = map(ℓ -> batches.n * 2^ℓ, levels)
     level_times = map(levels, counts, sizes) do ℓ, N, b
-        m = batches.means[ℓ + 1] ./ N
-        spread = (batches.mean_squares[ℓ + 1] .- N .* m .^ 2) ./ (N - 1)
-        b .* max.(spread, 0) ./ variance
+        map_arrays(batches.means[ℓ + 1], batches.mean_squares[ℓ + 1], variance) do means, squares, v
+            m = means ./ N
+            spread = (squares .- N .* m .^ 2) ./ (N - 1)
+            b .* max.(spread, 0) ./ v
+        end
     end
     times = map_arrays(a -> fill!(similar(a), NaN), variance)
     errors = map_arrays(a -> fill!(similar(a), NaN), variance)
@@ -179,6 +183,9 @@ end
 # The values `x`, one per monitored coordinate, of the scaled coordinates and of the projections.
 monitored_rows(::AbstractVector, x) =
     (; coordinates = x, projections = similar(first(leaves(x)), 0))
+monitored_rows(inverse_mass::LowRankInverseMass, x::NamedTuple) = (;
+    coordinates = x.coordinates, projections = x.projections[projected_columns(inverse_mass)],
+)
 function monitored_rows(inverse_mass::LowRankInverseMass, x)
     d = length(inverse_mass.stds)
     return (;

@@ -4,9 +4,11 @@
 
 The inverse mass matrix `Σ = D (I + U (Λ - I) Uᵀ) D`, with `D = Diagonal(stds)`, `U = vecs`
 (orthonormal columns) and `Λ = Diagonal(vals)`: a diagonal scaling with a correction in the
-span of `U`. A column with eigenvalue 1 leaves `Σ` unchanged. Products with `U` are computed
-in the element type of `vecs`, which may be narrower than that of `stds`, such as `Float32`
-columns for `Float64` positions. Use it as the `inverse_mass` of [`WalnutsParams`](@ref);
+span of `U`. A column with eigenvalue 1 leaves `Σ` unchanged. For a position made of several
+arrays (see [`KineticSamplers.arrays`](@ref)), `stds` is such a position and `vecs` one whose
+arrays have a trailing dimension of the directions, so each direction is a position. Products
+with `U` are computed in the element type of `vecs`, which may be narrower than that of `stds`,
+such as `Float32` columns for `Float64` positions. Use it as the `inverse_mass` of [`WalnutsParams`](@ref);
 a vector there is the diagonal of the inverse mass.
 
 The second form is the diagonal inverse mass `diagonal` with `rank` columns of element type
@@ -17,14 +19,16 @@ struct LowRankInverseMass{V, M, W}
     vecs::M
     vals::W
     function LowRankInverseMass{V, M, W}(stds, vecs, vals) where {V, M, W}
-        axes(vecs, 1) == axes(stds, 1) || throw(
+        direction_axes = map(a -> Base.front(axes(a)), leaves(vecs))
+        direction_axes == map(axes, leaves(stds)) || throw(
             DimensionMismatch(
-                "the rows of vecs must match stds: $(axes(vecs, 1)), $(axes(stds, 1))"
+                "the rows of vecs must match stds: $direction_axes, $(map(axes, leaves(stds)))"
             )
         )
-        axes(vecs, 2) == axes(vals, 1) || throw(
+        all(a -> axes(a, ndims(a)) == axes(vals, 1), leaves(vecs)) || throw(
             DimensionMismatch(
-                "the columns of vecs must match vals: $(axes(vecs, 2)), $(axes(vals, 1))"
+                "the columns of vecs must match vals: $(map(a -> axes(a, ndims(a)), leaves(vecs))), " *
+                    "$(axes(vals, 1))"
             )
         )
         return new{V, M, W}(stds, vecs, vals)
@@ -36,8 +40,9 @@ LowRankInverseMass(stds, vecs, vals) =
 
 function LowRankInverseMass(diagonal::AbstractVector; rank::Integer, vecs_eltype::Type = eltype(diagonal))
     rank >= 1 || throw(ArgumentError("rank must be at least 1, got $rank"))
-    vecs = fill!(similar(diagonal, vecs_eltype, (axes(diagonal, 1), Base.OneTo(rank))), 0)
-    return LowRankInverseMass(sqrt.(diagonal), vecs, fill!(similar(diagonal, rank), 1))
+    columns(a) = fill!(similar_axes(axs -> (axs..., Base.OneTo(rank)), a, vecs_eltype), 0)
+    vals = fill!(similar(first(leaves(diagonal)), rank), 1)
+    return LowRankInverseMass(sqrt.(diagonal), map_arrays(columns, diagonal), vals)
 end
 
 Base.copy(inv_mass::LowRankInverseMass) =
@@ -55,7 +60,7 @@ The diagonal of the inverse mass matrix.
 mass_diagonal(inv_mass::AbstractVector) = inv_mass
 function mass_diagonal(inv_mass::LowRankInverseMass)
     (; stds, vecs, vals) = inv_mass
-    return stds .^ 2 .* (1 .+ abs2.(vecs) * as_eltype(eltype(vecs), vals .- 1))
+    return stds .^ 2 .* (1 .+ along_directions(abs2.(vecs), as_eltype(eltype(vecs), vals .- 1), stds))
 end
 
 as_eltype(::Type{T}, x::AbstractArray{T}) where {T} = x
@@ -68,8 +73,33 @@ as_eltype(::Type{T}, x) where {T} = T.(x)
 """
 function span_product(vecs, scales, x)
     T = eltype(vecs)
-    return vecs * (as_eltype(T, scales) .* (vecs' * as_eltype(T, x)))
+    return along_directions(vecs, as_eltype(T, scales) .* direction_coordinates(vecs, as_eltype(T, x)), x)
 end
+
+"""
+    direction_coordinates(vecs, x)
+
+`Uᵀ x` for the directions `U = vecs` of a [`LowRankInverseMass`](@ref) and a position `x`, a
+vector of one entry per direction, or for positions with a trailing chain dimension a matrix
+of directions × chains. For several arrays it sums the products of the arrays, and is a matrix
+with one column for one chain too.
+"""
+direction_coordinates(vecs::AbstractMatrix, x::AbstractVecOrMat) = vecs' * x
+direction_coordinates(vecs, x) = sum(
+    map((U, y) -> direction_columns(U)' * reshape(y, size(direction_columns(U), 1), :), leaves(vecs), leaves(x))
+)
+
+"""
+    along_directions(vecs, c, like)
+
+`U c` for the directions `U = vecs` of a [`LowRankInverseMass`](@ref), a position like `like`.
+"""
+along_directions(vecs::AbstractMatrix, c, like::AbstractVector) = vecs * c
+along_directions(vecs, c, like) =
+    map_arrays((y, U) -> reshape(direction_columns(U) * c, size(y)), like, vecs)
+
+# The array `U` of directions along its trailing dimension as a matrix, one column per direction.
+direction_columns(U) = reshape(U, :, size(U, ndims(U)))
 
 mass_axes(inv_mass::AbstractVector) = axes(inv_mass)
 mass_axes(inv_mass::LowRankInverseMass) = axes(inv_mass.stds)
@@ -122,4 +152,18 @@ momentum(inv_mass::AbstractVector, z) = inv.(sqrt.(inv_mass)) .* z
 function momentum(inv_mass::LowRankInverseMass, z)
     (; stds, vecs, vals) = inv_mass
     return (z .+ span_product(vecs, inv.(sqrt.(vals)) .- 1, z)) ./ stds
+end
+
+# `stds` and the directions are laid out as the position `like` is.
+function arrays_on(backend, inverse_mass::LowRankInverseMass, like)
+    (; stds, vecs, vals) = inverse_mass
+    map(size, leaves(stds)) == map(size, leaves(like)) || throw(
+        DimensionMismatch(
+            "the inverse mass has arrays of sizes $(map(size, leaves(stds))), but one chain's " *
+                "position has $(map(size, leaves(like)))"
+        )
+    )
+    return LowRankInverseMass(
+        position_on(backend, stds, like), position_on(backend, vecs, like), to_backend(backend, vals)
+    )
 end

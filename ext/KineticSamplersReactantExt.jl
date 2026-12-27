@@ -383,18 +383,24 @@ KineticSamplers.similar_axes(f, a::ConcreteArray, T) =
 
 similar_sharded(f, a, T, sharding) = similar(a, T, f(axes(a)))
 
-# The dimensions taken from `a` keep their sharding, and added dimensions are replicated.
 function similar_sharded(f, a, T, s::Sharding.NamedSharding)
-    from = f(ntuple(identity, ndims(a)))
+    dims = map(length, f(axes(a)))
+    sharding = mapped_sharding(f, s)
+    return KineticSamplers.constructor(typeof(a)){T}(undef, dims; client = Reactant.XLA.client(a), sharding)
+end
+
+# The sharding of the array with the dimensions `f(dims)` of an array with the sharding `s`:
+# the dimensions taken from it keep their sharding, and added dimensions are replicated.
+function mapped_sharding(f, s::Sharding.NamedSharding)
+    from = f(ntuple(identity, length(s.partition_spec)))
     kept(field, added) = map(d -> d isa Int ? field[d] : added, from)
-    sharding = Sharding.NamedSharding(
+    return Sharding.NamedSharding(
         s.mesh, kept(s.partition_spec, nothing);
         subaxes = collect(kept(s.subaxes, Union{Nothing, Dims{2}}[nothing])),
         is_closed = kept(s.is_closed, true), priority = kept(s.priority, -1)
     )
-    dims = map(length, f(axes(a)))
-    return KineticSamplers.constructor(typeof(a)){T}(undef, dims; client = Reactant.XLA.client(a), sharding)
 end
+mapped_sharding(f, s) = s
 
 KineticSamplers.step_density(::ReactantTarget) = throw(
     ArgumentError(
@@ -486,15 +492,26 @@ end
 
 KineticSamplers.to_backend(::AutoReactant, x) = device(x)
 
+# An array with the size of `like`, or with one more trailing dimension, as the directions of a
+# low-rank inverse mass have, is laid out like `like`, the trailing dimension replicated.
 function KineticSamplers.position_on(::AutoReactant, x, like)
     xs, likes = KineticSamplers.leaves(x), KineticSamplers.leaves(like)
     all(on_device, xs) && return x
-    map(size, xs) == map(size, likes) && all(on_device, likes) || return device(x)
+    length(xs) == length(likes) && all(map(sizes_like, xs, likes)) && all(on_device, likes) ||
+        return device(x)
     return KineticSamplers.rebuild_from(x, map(laid_out, xs, likes))
 end
 
+sizes_like(x, like) = size(x) == size(like) ||
+    ndims(x) == ndims(like) + 1 && Base.front(size(x)) == size(like)
+
 laid_out(x, like) = on_device(x) ? x :
-    Reactant.to_rarray(convert(Array, x); sharding = Sharding.unwrap_shardinfo(like.sharding))
+    Reactant.to_rarray(convert(Array, x); sharding = sharding_like(x, like))
+
+function sharding_like(x, like)
+    s = Sharding.unwrap_shardinfo(like.sharding)
+    return ndims(x) == ndims(like) ? s : mapped_sharding(dims -> (dims..., nothing), s)
+end
 
 function KineticSamplers.repeat_chains!(a::ConcreteArray, x)
     # The barrier is the one of `placed_like`.
