@@ -58,6 +58,7 @@ KineticKernel
 init
 run!
 AbstractKineticState
+AbstractKineticAdapter
 WalnutsState
 IsokineticState
 ```

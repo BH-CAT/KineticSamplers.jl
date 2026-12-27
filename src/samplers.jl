@@ -24,6 +24,15 @@ log density and the gradient of the log density.
 abstract type AbstractKineticState end
 
 """
+    KineticSamplers.AbstractKineticAdapter
+
+Supertype of the warmup adapters that [`KineticSamplers.init_adaptation`](@ref) returns, for
+[`KineticSamplers.step_warmup!`](@ref), [`KineticSamplers.warmup_done`](@ref) and
+[`KineticSamplers.getstats`](@ref).
+"""
+abstract type AbstractKineticAdapter end
+
+"""
     KineticSamplers.metropolis_adjusted(alg)
 
 Whether `alg` corrects its integration error with a Metropolis test, so that its step-size

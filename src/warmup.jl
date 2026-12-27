@@ -132,7 +132,7 @@ fold_tuners(f, kernel, tuners, ::Val{names}) where {names} =
 The adapter of a warmup by [`KineticSamplers.Adaptation`](@ref), which
 [`KineticSamplers.init_adaptation`](@ref) returns. It holds no chains.
 """
-mutable struct AdaptationState{A, G, H, R, T, S <: Tuple, K, B, C, P, W, N}
+mutable struct AdaptationState{A, G, H, R, T, S <: Tuple, K, B, C, P, W, N} <: AbstractKineticAdapter
     const adaptation::A
     const alg::G
     const kernel_alg::H
