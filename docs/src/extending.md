@@ -36,10 +36,12 @@ and `NamedArrayPartition`, so the chains of a `NamedArrayPartition` position are
 shape and, under Reactant, its sharding. Compiling steps for these two types needs a version of
 Reactant that has a RecursiveArrayTools extension. The inverse mass of a
 [`WalnutsParams`](@ref) or [`IsokineticParams`](@ref) is then a position like the chains'
-positions. In the warmup of an [`Adaptation`](@ref), give the rules
-`inverse_mass = VarianceMass()` (or `DiagonalMassAdaptation()`) and `step_size = StepSize()`:
-the default [`LowRankMassAdaptation`](@ref) and [`CurvatureCap`](@ref) need positions that are
-one array, as does an [`AutocorrelationTrajectory`](@ref) with a number of `coordinates`.
+positions, or a [`LowRankInverseMass`](@ref) whose directions are such positions,
+`LowRankInverseMass(diagonal; rank)` for a position `diagonal`. In the warmup of an
+[`Adaptation`](@ref), give the rule `step_size = StepSize()`: the [`CurvatureCap`](@ref) of the
+default needs positions that are one array, as do the stiff directions of a
+[`LowRankMassAdaptation`](@ref) and an [`AutocorrelationTrajectory`](@ref) with a number of
+`coordinates`.
 
 ```@docs
 arrays

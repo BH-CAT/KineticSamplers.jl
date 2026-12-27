@@ -14,6 +14,25 @@ LogDensityProblems.logdensity(g::PartitionGaussian, θ) = -sum(abs2, θ ./ g.σ)
 LogDensityProblems.logdensity_and_gradient(g::PartitionGaussian, θ) =
     (LogDensityProblems.logdensity(g, θ), -θ ./ g.σ .^ 2)
 
+# A Gaussian on a position like `σ` with precision `D⁻² - c u uᵀ`, `D = Diagonal(σ)`: the
+# direction `u` has a much larger variance than the rest.
+struct CorrelatedGaussian{S, T}
+    σ::S
+    u::S
+    c::T
+end
+function CorrelatedGaussian(σ)
+    u = σ ./ sqrt(sum(abs2, σ))
+    return CorrelatedGaussian(σ, u, 0.9 / sum(abs2, u .* σ))
+end
+LogDensityProblems.dimension(g::CorrelatedGaussian) = length(g.σ)
+LogDensityProblems.capabilities(::Type{<:CorrelatedGaussian}) = LogDensityProblems.LogDensityOrder{1}()
+LogDensityProblems.logdensity(g::CorrelatedGaussian, θ) = (g.c * sum(g.u .* θ)^2 - sum(abs2, θ ./ g.σ)) / 2
+LogDensityProblems.logdensity_and_gradient(g::CorrelatedGaussian, θ) =
+    (LogDensityProblems.logdensity(g, θ), (g.c * sum(g.u .* θ)) .* g.u .- θ ./ g.σ .^ 2)
+correlated_covariance(g::CorrelatedGaussian) =
+    (u = collect(g.u); inv(Diagonal(1 ./ collect(g.σ) .^ 2) - g.c * u * u'))
+
 # The positions in the columns of `v` (and further trailing dimensions) as a vector `a` of 3 and
 # a `2 × 4` matrix `b`, and back.
 partition_arrays(v) =
@@ -181,7 +200,10 @@ partitioned(s::ScriptedDraws) = arranged(partitioned, s)
         mclmc = KineticKernel(KineticSamplers.MCLMC(), isokinetic(partitioned(ones(d))))
         state = KineticSamplers.init([Xoshiro(k) for k in 1:K], ℓ, mclmc, partitioned(Θ))
         for (rule, field, what) in (
-                (KineticSamplers.LowRankMassAdaptation(), :inverse_mass, "LowRankMassAdaptation"),
+                (
+                    KineticSamplers.LowRankMassAdaptation(; stiff = KineticSamplers.StiffDirections()),
+                    :inverse_mass, "LowRankMassAdaptation with stiff directions",
+                ),
                 (KineticSamplers.StepSize(; limit = KineticSamplers.CurvatureCap()), :step_size, "the curvature cap"),
                 (
                     KineticSamplers.AutocorrelationTrajectory(; coordinates = 5), :trajectory_length,
@@ -192,6 +214,130 @@ partitioned(s::ScriptedDraws) = arranged(partitioned, s)
                 rule, field, mclmc, state, ℓ
             )
         end
+    end
+
+    # A low-rank inverse mass of rank 2 for the flat vector and its arrangement by `layout`.
+    vecs = Matrix(qr(randn(Xoshiro(5), d, 2)).Q)
+    low_rank(layout, stds = collect(range(0.8, 1.3; length = d))) =
+        LowRankInverseMass(layout(stds), layout(vecs), [4.0, 0.3])
+    joined_rows(m) = KineticSamplers.joined_mass(KineticSamplers.to_host(m))
+    dense(m) = (j = joined_rows(m); D = Diagonal(j.stds); D * (I + j.vecs * Diagonal(j.vals .- 1) * j.vecs') * D)
+
+    @testset "a low-rank inverse mass steps as on the flat vector: $name, $what" for (name, alg, params) in samplers,
+            (what, layout) in layouts
+        kflat, kernel = KineticKernel(alg, params(low_rank(identity))), KineticKernel(alg, params(low_rank(layout)))
+        ℓl = PartitionGaussian(layout(σ))
+        state_flat = KineticSamplers.init(scripted_draws(alg, d, 1, 10), ℓflat, kflat, Θ[:, 1])
+        state = KineticSamplers.init(arranged(layout, scripted_draws(alg, d, 1, 10)), ℓl, kernel, layout(Θ[:, 1]))
+        draws_flat, draws = scripted_draws(alg, d, n, 20), arranged(layout, scripted_draws(alg, d, n, 20))
+        for _ in 1:n
+            KineticSamplers.step!(draws_flat, state_flat, ℓflat, kflat)
+            KineticSamplers.step!(draws, state, ℓl, kernel)
+        end
+        @test collect(state.θ) ≈ state_flat.θ
+        @test state.logp[] ≈ state_flat.logp[]
+        @test collect(KineticSamplers.mass_diagonal(kernel.params.inverse_mass)) ≈
+            KineticSamplers.mass_diagonal(kflat.params.inverse_mass)
+    end
+
+    @testset "the directions of a low-rank inverse mass match the position" begin
+        @test_throws "the rows of vecs must match stds" LowRankInverseMass(partitioned(ones(d)), vecs, [4.0, 0.3])
+        @test_throws "the columns of vecs must match vals" LowRankInverseMass(partitioned(ones(d)), partitioned(vecs), ones(3))
+        start = LowRankInverseMass(partitioned(fill(4.0, d)); rank = 3, vecs_eltype = Float32)
+        @test start.vecs isa NamedArrayPartition && size(start.vecs.b) == (2, 4, 3) && eltype(start.vecs) == Float32
+        @test collect(start.stds) == fill(2.0, d) && start.vals == ones(3)
+
+        joined, split = KineticSamplers.joined_mass, KineticSamplers.split_mass
+        for (_, layout) in layouts
+            m = low_rank(layout)
+            @test joined(m).vecs == vecs && joined(m).stds == low_rank(identity).stds
+            back = split(joined(m), m.stds)
+            @test typeof(back) == typeof(m) && back.vecs == m.vecs && back.stds == m.stds
+        end
+        m = low_rank(identity)
+        @test joined(m) === m && Base.mightalias(split(m, m.stds).vecs, m.vecs)
+
+        # As many entries in all as a position of `ℓ`, in arrays of other sizes.
+        other = LowRankInverseMass(NamedArrayPartition(; a = ones(5), b = ones(2, 3)); rank = 2)
+        kernel = KineticKernel(WALNUTS(), WalnutsParams(0.4, other))
+        rngs = [Xoshiro(k) for k in 1:K]
+        state = KineticSamplers.init(rngs, ℓ, KineticKernel(WALNUTS(), WalnutsParams(0.4, partitioned(ones(d)))), partitioned(Θ))
+        @test_throws "the inverse mass has arrays of sizes ((5,), (2, 3)), but one chain's position has ((3,), (2, 4))" KineticSamplers.run!(
+            rngs, ℓ, kernel, state, 2
+        )
+    end
+
+    @testset "recorded steps are selected across blocks and arrays" begin
+        draws = randn(Xoshiro(6), d, 12, K)
+        selected = [2, 3, 7, 12]
+        for (_, layout) in [("vector", identity); layouts], chains in (1:K, 1)
+            recorded(steps) = layout(draws[:, steps, chains])
+            for x in (KineticSamplers.KeptSteps(map(recorded, [1:4, 5:8, 9:12])), recorded(1:12))
+                blocks = KineticSamplers.step_rows(x, layout(ones(d)))
+                @test KineticSamplers.held_steps(blocks) == 12 && KineticSamplers.held_chains(blocks) == length(chains)
+                @test KineticSamplers.select_steps(blocks, selected) == draws[:, selected, first(chains):last(chains)]
+            end
+        end
+    end
+
+    @testset "a low-rank warmup follows that of the flat vector: $name, $what" for (name, (_, alg, params), rules) in [
+                ("WALNUTS", samplers[1], (;)),
+                ("MCLMC, AutocorrelationTrajectory", samplers[2], (; trajectory_length = KineticSamplers.AutocorrelationTrajectory())),
+            ], (what, layout) in layouts
+        adaptation = KineticSamplers.Adaptation(
+            400; block = 10, inverse_mass = KineticSamplers.LowRankMassAdaptation(),
+            step_size = KineticSamplers.StepSize(), rules...
+        )
+        start(layout) = LowRankInverseMass(layout(ones(d)); rank = 4)
+        scripts() = [scripted_draws(alg, d, 501, 70 + 3k) for k in 1:K]
+        flat_state, flat_kernel, flat_adapter = warmed(
+            scripts(), CorrelatedGaussian(σ), KineticKernel(alg, params(start(identity))), adaptation, Θ
+        )
+        state, kernel, adapter = warmed(
+            map(s -> arranged(layout, s), scripts()), CorrelatedGaussian(layout(σ)),
+            KineticKernel(alg, params(start(layout))), adaptation, layout(Θ)
+        )
+        m = kernel.params.inverse_mass
+        @test typeof(m.stds) == typeof(layout(ones(d))) && typeof(m.vecs) == typeof(layout(ones(d, 4)))
+        @test dense(m) ≈ dense(flat_kernel.params.inverse_mass) rtol = 1.0e-6
+        @test !(flat_kernel.params.inverse_mass.vals ≈ ones(4))
+        @test kernel.params.step_size ≈ flat_kernel.params.step_size rtol = 1.0e-6
+        @test state.logp ≈ flat_state.logp rtol = 1.0e-6
+        if haskey(rules, :trajectory_length)
+            @test kernel.params.trajectory_length ≈ flat_kernel.params.trajectory_length rtol = 1.0e-6
+            fit, flat_fit = (only(KineticSamplers.warmup_history(a).fits.trajectory_length) for a in (adapter, flat_adapter))
+            @test rows(fit.coordinates) ≈ flat_fit.coordinates rtol = 1.0e-6
+            @test fit.projections ≈ flat_fit.projections rtol = 1.0e-6
+        end
+    end
+
+    @testset "one chain fits a low-rank inverse mass: $name, $what" for (name, (_, alg, params), rules) in [
+                ("WALNUTS", samplers[1], (;)),
+                ("MCLMC, AutocorrelationTrajectory", samplers[2], (; trajectory_length = KineticSamplers.AutocorrelationTrajectory())),
+            ], (what, layout) in [("vector", identity); layouts]
+        truth = diag(correlated_covariance(CorrelatedGaussian(σ)))
+        ℓl, rng = CorrelatedGaussian(layout(σ)), Xoshiro(3)
+        mass = KineticSamplers.LowRankMassAdaptation()
+        adaptation = KineticSamplers.Adaptation(
+            2000; block = 10, inverse_mass = mass, step_size = KineticSamplers.StepSize(), rules...
+        )
+        start = KineticKernel(alg, params(LowRankInverseMass(layout(ones(d)); rank = 4)))
+        state, kernel, _ = warmed(rng, ℓl, start, adaptation, layout(Θ[:, 1]))
+        m = kernel.params.inverse_mass
+        @test typeof(m.stds) == typeof(layout(ones(d))) && !(m.vals ≈ ones(4))
+        @test diag(dense(m)) ≈ truth rtol = 0.5
+
+        refit = KineticSamplers.LowRankMassAdaptation(; record_every = 10, discard = 0)
+        record = KineticSamplers.recorders(refit, alg, kernel.params, state.θ)
+        out = KineticSamplers.run!(rng, ℓl, kernel, state, 2000; record, block = 10)
+        fit = KineticSamplers.fit_inverse_mass!!(refit, ℓl, out, KineticSamplers.init_inverse_mass(refit, start.params.inverse_mass))
+        @test diag(dense(KineticSamplers.fitted_mass(fit))) ≈ truth rtol = 0.5
+        # Fewer draws than coordinates, which are not chains.
+        few = KineticSamplers.LowRankMassAdaptation(; min_draws = 4, max_fit_draws = d - 1)
+        @test keys(KineticSamplers.recorders(few, alg, kernel.params, state.θ)) == (:draws, :grads)
+        @test_throws "fewer than one per chain for $d chains" KineticSamplers.recorders(
+            few, alg, kernel.params, layout(ones(d, d))
+        )
     end
 
     @testset "a compiled fit gives the host's: $(nameof(typeof(rule))), $T" for rule in (
