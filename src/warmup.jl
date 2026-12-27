@@ -132,7 +132,7 @@ fold_tuners(f, kernel, tuners, ::Val{names}) where {names} =
 The adapter of a warmup by [`KineticSamplers.Adaptation`](@ref), which
 [`KineticSamplers.init_adaptation`](@ref) returns. It holds no chains.
 """
-mutable struct AdaptationState{A, G, H, R, T, S <: Tuple, K, B, U, C, P, W, N}
+mutable struct AdaptationState{A, G, H, R, T, S <: Tuple, K, B, C, P, W, N}
     const adaptation::A
     const alg::G
     const kernel_alg::H
@@ -148,14 +148,7 @@ mutable struct AdaptationState{A, G, H, R, T, S <: Tuple, K, B, U, C, P, W, N}
     steps::Int
     blocks::Int
     total_steps::Int
-    # Per chain, the steps over which it has not moved; the consecutive blocks with every chain
-    # stuck and their steps; whether the current segment warned of it.
-    unmoved::Vector{Int}
-    stuck_blocks::Int
-    stuck_steps::Int
-    warned::Bool
     const trace::B
-    const unmoved_buffer::U
     const record::C
     const recordings::Vector{Recording}
     # The recordings of the adaptation's tuners: an online tuner's over the warmup, a fitting
@@ -227,11 +220,10 @@ function init_adaptation(
     record = settings_on(backend, record)
     recording_dimensions(record, state, info, block)
     trace = init_buffer(BLOCK_STATS, state, info, block)
-    row = history_row(made, tuners, 1, 0, 0, nothing, NO_STUCK)
+    row = history_row(made, tuners, 1, 0, 0, nothing)
     adapter = AdaptationState(
         adaptation, alg, kernel.alg, rules, tuners, runs, made, block, size(getparams(state), 1), 1, 0, 0, 0,
-        zeros(Int, size(getparams(state), 2)), 0, 0, false,
-        trace, init_buffer(UnmovedChains(), state, info, block), record, Recording[], held,
+        trace, record, Recording[], held,
         slots, templates, Dict{Symbol, Recording}(), typeof(to_host(trace))[], typeof(row)[], params_signature(made.params), check
     )
     compile_warmup(rngs, target, adapter, state)
@@ -307,9 +299,9 @@ end
     KineticSamplers.step_warmup!(rngs, adapter::AdaptationState, state, target) -> kernel
 
 One block of the warmup of `adapter`, on the chains of `state` in place: the block of the
-current segment runs, stuck chains restart from moving ones, the segment's online tuners
-update, and its tuners fit at its `every` points and at its end. Returns the kernel of the next
-block, on the backend of `target`; after the block that ends the warmup, the kernel reached.
+current segment runs, the segment's online tuners update, and its tuners fit at its `every`
+points and at its end. Returns the kernel of the next block, on the backend of `target`; after
+the block that ends the warmup, the kernel reached.
 """
 function step_warmup!(rngs, adapter::AdaptationState, state, ℓ)
     warmup_done(adapter) && throw(ArgumentError("the warmup is done"))
@@ -323,8 +315,7 @@ end
 function step_segment!(adapter::AdaptationState, run::SegmentRun, i, rngs, state, target)
     adapter.steps == 0 && start_segment!(adapter, run, i, state, target)
     run_warmup_block!(adapter, run, rngs, target, state)
-    stuck = restart_stuck!(adapter, i, rngs, target, state)
-    tune_online!(adapter, run, i, isnothing(stuck.moving) ? adapter.trace : trace_chains(adapter.trace, stuck.moving))
+    tune_online!(adapter, run, i, adapter.trace)
     adapter.steps += adapter.block
     adapter.blocks += 1
     adapter.total_steps += adapter.block
@@ -334,7 +325,7 @@ function step_segment!(adapter::AdaptationState, run::SegmentRun, i, rngs, state
     elseif !isnothing(segment.every) && adapter.steps % segment.every == 0
         fit_tuners!(adapter, run, i, active_tuners(adapter, run), rngs, state, target)
     end
-    push!(adapter.history, history_row(adapter, i, adapter.trace, stuck))
+    push!(adapter.history, history_row(adapter, i, adapter.trace))
     return adapter
 end
 
@@ -382,7 +373,6 @@ function start_segment!(adapter::AdaptationState, run::SegmentRun, i, state, tar
     end
     push!(adapter.recordings, Recording(adapter.record))
     empty!(adapter.stats)
-    adapter.warned = false
     return adapter
 end
 
@@ -421,11 +411,11 @@ end
 
 warmup_block_arguments(adapter::AdaptationState, slots, user) = (
     (;
-        stats = BLOCK_STATS, unmoved = UnmovedChains(), slots = map(r -> r.recorders, slots),
+        stats = BLOCK_STATS, slots = map(r -> r.recorders, slots),
         user = user.recorders,
     ),
     (;
-        stats = adapter.trace, unmoved = adapter.unmoved_buffer, slots = map(r -> r.buffers, slots),
+        stats = adapter.trace, slots = map(r -> r.buffers, slots),
         user = user.buffers,
     ),
 )
@@ -444,35 +434,6 @@ function run_warmup_block!(adapter::AdaptationState, run::SegmentRun, rngs, targ
 end
 
 const BLOCK_STATS = RecordStats(1, Host())
-
-const STUCK_WARN_BLOCKS = 10
-const STUCK_WARN_STEPS = 100
-
-# Restarts each stuck chain from a moving one. Returns the stuck and restarted counts, and the
-# moving chains when some restarted (`nothing` otherwise).
-function restart_stuck!(adapter::AdaptationState, i, rngs, target, state)
-    unmoved = Array(adapter.unmoved_buffer.unmoved)
-    adapter.unmoved = ifelse.(unmoved, adapter.unmoved .+ adapter.block, 0)
-    stuck = adapter.unmoved .>= STUCK_STEPS
-    if all(stuck)
-        adapter.stuck_blocks += 1
-        adapter.stuck_steps += adapter.block
-        if !adapter.warned && adapter.stuck_blocks >= STUCK_WARN_BLOCKS &&
-                adapter.stuck_steps >= STUCK_WARN_STEPS
-            adapter.warned = true
-            @warn "no chain has moved for $(adapter.stuck_steps) steps, in segment $i at block " *
-                "$(adapter.blocks + 1) of the warmup; the chains' log densities are " *
-                "$(Array(state.logp))"
-        end
-        return (; stuck = count(stuck), restarted = 0, all_stuck = true, moving = nothing)
-    end
-    adapter.stuck_blocks = adapter.stuck_steps = 0
-    any(stuck) || return (; stuck = 0, restarted = 0, all_stuck = false, moving = nothing)
-    restart_chains!(rngs, target, adapter.alg, state, restart_sources(stuck))
-    restarted = count(stuck)
-    adapter.unmoved[stuck] .= 0
-    return (; stuck = restarted, restarted, all_stuck = false, moving = findall(!, stuck))
-end
 
 function tune_online!(adapter::AdaptationState, run::SegmentRun, i, stats)
     adapter.kernel = fold_tuners(adapter.kernel, active_tuners(adapter, run), Val(tune_fields(run))) do kernel, name, t
@@ -546,8 +507,8 @@ Called by the warmup of [`KineticSamplers.Adaptation`](@ref) after the fits at a
 or its fits every `every` steps with `restart = true`, changed the kernel from `old` to `new`, so
 that the chains of `state` suit
 `new`; `target` is the [`KineticSamplers.Target`](@ref). By default it restarts every chain from
-its position. [`WALNUTS`](@ref) leaves the chains as they are, and [`MCLMC`](@ref) and
-[`MAMS`](@ref) restart them only when the inverse mass changed.
+its position. [`WALNUTS`](@ref), [`MCLMC`](@ref) and [`MAMS`](@ref) leave the chains as they
+are.
 """
 refresh_chains!(rngs, state, target, old, new) =
     restart_chains!(rngs, target, new.alg, state, collect(axes(getparams(state), 2)))
@@ -563,24 +524,32 @@ Called by the [`KineticSamplers.step_warmup!`](@ref) that ends a warmup by
 [`KineticSamplers.init_adaptation`](@ref) was called with `check = false`, with `stats`, the
 block statistics of the last segment (one per block, each as [`KineticSamplers.RecordStats`](@ref)
 records them); it warns if the warmup reached parameters `alg` should not sample with. By default
-it does nothing. For [`MCLMC`](@ref) it warns if those blocks are beyond the limits of
-[`check_energy`](@ref) for the target of the last segment's step-size rule.
+it does nothing. For [`MCLMC`](@ref), [`MAMS`](@ref) and [`WALNUTS`](@ref) it warns if no chain
+moved in the last block: every MCLMC step diverged, every MAMS proposal was rejected, or every
+WALNUTS transition returned its start. For MCLMC it also warns if the last segment's blocks are
+beyond the limits of [`check_energy`](@ref) for the target of its step-size rule.
 """
 warmup_check(alg, stats, adapter) = nothing
+
+# Warns if no step of the last block in `stats` moved a chain, `moved(block)` telling for each step
+# of a block's statistics whether it did.
+function warn_unmoved(stats, moved)
+    isempty(stats) || any(moved(last(stats))) || @warn "no chain moved in the last block of the " *
+        "warmup; check the log density and its gradient near the chains' positions"
+    return nothing
+end
 # The tuners of the warmup's last segment, by field.
 final_tuners(adapter::AdaptationState) = active_tuners(adapter, last(adapter.segments))
 
 
-const NO_STUCK = (; stuck = 0, restarted = 0, all_stuck = false, moving = nothing)
+history_row(adapter::AdaptationState, i, stats) =
+    history_row(adapter.kernel, adapter.tuners, i, adapter.blocks, adapter.total_steps, stats)
 
-history_row(adapter::AdaptationState, i, stats, stuck) =
-    history_row(adapter.kernel, adapter.tuners, i, adapter.blocks, adapter.total_steps, stats, stuck)
-
-function history_row(kernel, tuners, i, blocks, steps, stats, stuck)
+function history_row(kernel, tuners, i, blocks, steps, stats)
     reports = map(t -> report(kernel, t, stats), tuners)
     reported = filter(name -> !isempty(reports[name]), keys(reports))
     return (;
-        segment = i, block = blocks, steps, stuck.stuck, stuck.restarted, stuck.all_stuck,
+        segment = i, block = blocks, steps,
         tuned = NamedTuple{reported}(map(name -> reports[name], reported)),
     )
 end
@@ -591,15 +560,14 @@ end
 The row of the last block (see [`KineticSamplers.warmup_history`](@ref)), or before the first
 block a row with block 0 and `NaN` statistics.
 """
-getstats(adapter::AdaptationState) = isempty(adapter.history) ? history_row(adapter, 1, nothing, NO_STUCK) :
+getstats(adapter::AdaptationState) = isempty(adapter.history) ? history_row(adapter, 1, nothing) :
     last(adapter.history)
 
 """
     KineticSamplers.warmup_history(adapter::AdaptationState)
 
 A column for each entry of the rows of the warmup's blocks so far: the `segment` of the block,
-the `block` and `steps` per chain of the warmup at its end, the chains `stuck` and `restarted`
-and whether all were stuck (`all_stuck`), and in `tuned`, by field, what its tuner reports: the
+the `block` and `steps` per chain of the warmup at its end, and in `tuned`, by field, what its tuner reports: the
 `value` after the block, and for a step size the
 [`KineticSamplers.step_size_statistic`](@ref) of the block (`acceptance` or
 `energy_variance`). `fits` holds, by field, what its tuners, the adaptation's and the segments'
@@ -666,7 +634,7 @@ function on_backend(move, move_tuner, adapter::AdaptationState)
             name === :tuners ? map(move_tuner, x) :
             name === :segments ? map(r -> SegmentRun{tune_fields(r), fit_fields(r)}(r.segment, map(move_tuner, r.overrides), moved_recordings(move, r.held)), x) :
             name === :held ? moved_recordings(move, x) :
-            name in (:trace, :unmoved_buffer) ? move(x) :
+            name === :trace ? move(x) :
             name === :record ? map_settings(move, x) :
             name === :recordings ? Recording[on_backend(move, r) for r in x] :
             name === :scratch ? Dict{Symbol, Recording}() : x
@@ -721,47 +689,6 @@ The fewest and most steps of `alg` in a block of default length: `(1, 100)` by d
 """
 block_range(alg) = (1, 100)
 block_range(::MCLMC) = (10, 1000)
-
-# The steps over which a chain's position stays the same before it counts as stuck.
-const STUCK_STEPS = 10
-
-"""
-    unmoved_chains(from, Θ)
-
-Whether each chain's position `Θ[:, k]` at the end of a block equals its position `from[:, k]`
-at the start.
-"""
-function unmoved_chains(from, Θ)
-    axes(from) == axes(Θ) || throw(
-        DimensionMismatch(
-            "the positions at the start and end of a block must match: " *
-                "$(axes(from)) vs $(axes(Θ))"
-        )
-    )
-    return dropdims(all(from .== Θ; dims = 1); dims = 1)
-end
-
-"""
-    restart_sources(stuck)
-
-The chain each chain restarts from: itself if it is not stuck, and for the stuck chains in
-order the chains that are not stuck in turn; itself for every chain if all are stuck.
-"""
-function restart_sources(stuck)
-    sources = collect(eachindex(stuck))
-    moving = findall(!, stuck)
-    isempty(moving) && return sources
-    for (i, k) in enumerate(findall(stuck))
-        sources[k] = moving[mod1(i, length(moving))]
-    end
-    return sources
-end
-
-# The fields of a block's `trace` besides the positions, of the chains `columns`, on the host.
-trace_chains(trace, columns) = map(
-    x -> selectdim(Array(x), ndims(x), columns),
-    NamedTuple{filter(!=(:positions), keys(trace))}(trace)
-)
 
 """
     KineticSamplers.saved_generator(rng)

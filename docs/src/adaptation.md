@@ -64,7 +64,8 @@ kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
 The warmup runs compiled programs cached in the target, so call it outside
 `Reactant.@compile`. [`KineticSamplers.init_adaptation`](@ref) compiles them before the first
 block, so no block waits on a compile: the block program of each segment (segments that record
-the same things share one), the restart of stuck chains and, when the rules need them, the
+the same things share one), the restart of the chains (see
+[`KineticSamplers.refresh_chains!`](@ref)) and, when the rules need them, the
 Lanczos steps of the curvature cap and the Hessian-vector products of the stiff directions. The
 program of [`KineticSamplers.setparams!!`](@ref) compiles on its first call. A program is reused
 for calls with the same algorithm, block length, number of chains, and array types and shapes.
@@ -198,32 +199,22 @@ they need enough blocks; a longer block only makes each update less noisy.
 
 ## What happens after each block
 
-1. Stuck chains are found. A chain is stuck once its position has not changed between the
-   start and end of consecutive blocks totaling at least 10 steps. For MCLMC, whose blocks have
-   at least 10 steps, that is one block in which every step diverged; for MAMS, every transition
-   was rejected; for WALNUTS, every draw returned its start.
-2. Unless every chain is stuck, each stuck chain restarts at the position, log density and
-   gradient of a chain that is not stuck, taking those chains in turn in chain order, and all
-   chains restart at their positions with fresh velocities. The `restarted` column of the
-   history counts the restarted chains of each block. Restarts are expected far from the
-   typical set, where a chain can diverge on every step. When no chain has moved for 10 blocks
-   and 100 steps, the warmup warns once per segment, with the chains' log densities.
-3. The online tuners of the segment, such as the step size, update from the block's statistics
-   of the chains that are not stuck, or of all chains if every chain is stuck, so that a stuck
-   chain's divergences or rejections do not keep shrinking the step size of the chains that
-   move.
-4. At every `every` steps of the segment, its other fields fit, in the order the segment lists
+1. The online tuners of the segment, such as the step size, update from the block's statistics
+   of all chains. A chain that does not move, because its steps diverge or its proposals are
+   rejected, shrinks the step size until it moves; chains are never restarted at other
+   chains' positions, so they stay independent.
+2. At every `every` steps of the segment, its other fields fit, in the order the segment lists
    them. With `restart = true` (the default), the tuners that depend on the fitted fields
    restart and the chains are refreshed.
-5. At the segment's end, each online tuner that stops tuning writes the value it adapted to
+3. At the segment's end, each online tuner that stops tuning writes the value it adapted to
    sample with (for a step size, an average over its recent blocks; see below), the fields fit,
    and the tuners that depend on them restart. The chains are refreshed after the fits.
 
 ## Between blocks
 
 Code in the caller's loop runs between blocks. [`KineticSamplers.getstats`](@ref)`(adapter)`
-reports the last block's segment, the blocks and steps per chain of the warmup so far, the
-stuck and restarted chains, and, by field, what each tuner reports: for a step size, its value
+reports the last block's segment, the blocks and steps per chain of the warmup so far, and, by
+field, what each tuner reports: for a step size, its value
 for the next block and the block's acceptance or energy error variance.
 
 To apply a move that leaves the target invariant, such as steps of another sampler, read the
@@ -341,7 +332,9 @@ adapts the step size without the cap (see [Writing a warmup](@ref)).
 
 Chains started far from the typical set have energy errors orders of magnitude above any
 step-size target, so there the step size is set by the rule's largest change per block and by
-divergences, and stuck chains restart from moving ones. The default WALNUTS warmup leaves such
+divergences. A chain far out keeps the shared step size small until it reaches the typical
+set, so the warmup of every chain is slower; for a posterior whose data constrain it tightly,
+start the chains near an optimizer's mode rather than at prior draws. The default WALNUTS warmup leaves such
 a start with Euclidean dynamics, its default. Isokinetic dynamics move at a fixed speed,
 so a WALNUTS chain with `dynamics = IsokineticDynamics()` started far out at a small step size
 moves slowly; run a short warmup with Euclidean dynamics first and start the isokinetic one
@@ -410,7 +403,8 @@ steps, and the mean energy error. Between sampling steps, [`check_energy`](@ref)
 when the variance of the last block exceeds 4 times the target or more than 1% of its steps
 diverge or are halved, so that a run whose step size is too large where the chains are stops
 instead of producing biased draws. The `step_warmup!` that ends an MCLMC warmup warns by the
-same limits about the blocks of the last segment (see [`KineticSamplers.warmup_check`](@ref)).
+same limits about the blocks of the last segment, and the one that ends an MCLMC, MAMS or WALNUTS
+warmup warns if no chain moved in its last block (see [`KineticSamplers.warmup_check`](@ref)).
 `init_adaptation(…; check = false)` turns it off.
 
 The energy error variance cannot see a few stiff directions (see

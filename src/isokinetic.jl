@@ -233,11 +233,10 @@ default_adaptation(::MAMS, num_warmup, block) = (;
     ),
 )
 
-# A velocity is a unit vector in whitened coordinates, so it needs a restart only when they change.
-function refresh_chains!(rngs, state, target, old::KineticKernel{<:AbstractIsokinetic}, new)
-    same_value(old.params.inverse_mass, new.params.inverse_mass) && return state
-    return restart_chains!(rngs, target, new.alg, state, collect(axes(getparams(state), 2)))
-end
+# A velocity is a unit vector in whitened coordinates, so it stays one under a new inverse mass.
+# A fresh one would fail its first step far from the typical set, where the gradient aligns the
+# chains' own velocities.
+refresh_chains!(rngs, state, target, old::KineticKernel{<:AbstractIsokinetic}, new) = state
 
 function warmup_check(alg::MCLMC, stats, adapter)
     tuner = get(final_tuners(adapter), :step_size, nothing)
@@ -245,8 +244,10 @@ function warmup_check(alg::MCLMC, stats, adapter)
     problem = energy_problem(energy_statistics(stats, adapter.dimension); target_energy_var)
     isnothing(problem) ||
         @warn "sampling at the warmup's step size may give biased draws: in its last segment, $problem"
-    return nothing
+    return warn_unmoved(stats, block -> .!block.diverged)
 end
+
+warmup_check(::MAMS, stats, adapter) = warn_unmoved(stats, block -> block.accepted)
 
 gradients_per_step(alg::AbstractIsokinetic) = integrator_gradients(alg.integrator)
 

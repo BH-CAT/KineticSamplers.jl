@@ -159,7 +159,7 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         kernel, state, adapter = start(alg, adapt; rngs)
         @test !KineticSamplers.warmup_done(adapter)
         stats = KineticSamplers.getstats(adapter)
-        @test keys(stats) == (:segment, :block, :steps, :stuck, :restarted, :all_stuck, :tuned)
+        @test keys(stats) == (:segment, :block, :steps, :tuned)
         @test (stats.segment, stats.block, stats.steps) == (1, 0, 0)
         @test isnan(getfield(stats.tuned.step_size, statistic))
         θ = KineticSamplers.getparams(state)
@@ -375,8 +375,7 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
             KineticSamplers.setparams!!(ℓ, swapped, Θ′)
             KineticSamplers.step_warmup!(rngs, adapter, swapped, ℓ)
         end
-        @test sum(KineticSamplers.warmup_history(adapter).restarted) ==
-            sum(history.restarted) == 0
+        @test KineticSamplers.warmup_done(adapter)
     end
 
     @testset "a warmup algorithm of the kernel's type" begin

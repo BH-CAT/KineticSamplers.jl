@@ -158,8 +158,8 @@ kernel = mclmc_warmup!(rngs, ℓ, kernel, state; block = 50)
 
 With Reactant, pass a [`Target`](@ref) with the `AutoReactant` backend in place of `ℓ`.
 
-Unlike an [`Adaptation`](@ref), these loops do not restart stuck chains or limit the MCLMC step
-size by the curvature of the target. The low-rank loop keeps one step of every block, and holds
+Unlike an [`Adaptation`](@ref), these loops do not limit the MCLMC step size by the curvature of
+the target. The low-rank loop keeps one step of every block, and holds
 the newer half of them in host memory, which grows with the warmup; in an `Adaptation`, the
 rule's spacing keeps about `⌈2 max_fit_draws / K⌉` steps per chain in each segment.
 

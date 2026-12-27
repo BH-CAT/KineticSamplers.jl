@@ -230,11 +230,6 @@ function KineticSamplers.run_block!(
     KineticSamplers.run_block!(rngs, state, f.target, kernel, record, buffers, offset, n)
     f.blocks[] <= f.frozen || return nothing
     freeze_second_chain!(state, before)
-    if haskey(buffers, :unmoved)
-        unmoved = Array(buffers.unmoved.unmoved)
-        unmoved[2] = true
-        copyto!(buffers.unmoved.unmoved, unmoved)
-    end
     return nothing
 end
 

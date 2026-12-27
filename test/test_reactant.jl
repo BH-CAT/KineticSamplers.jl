@@ -948,39 +948,16 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         @test KineticSamplers.leaves(first_params) == KineticSamplers.leaves(second_params)
         @test isequal(first_history, second_history)
 
-        # Chain 2 keeps its position in every block, so it restarts after each.
+        # Chain 2 keeps its position in every block and is never restarted.
         freezing = FreezingTarget(
             KineticSamplers.Target(ℓ; backend = AutoReactant()); frozen = typemax(Int)
         )
         frozen = KineticSamplers.Adaptation(
             [KineticSamplers.Segment(400, :step_size)]; block = n, step_size = KineticSamplers.StepSize()
         )
-        _, _, history, _ = compiled_warmup(
-            rngs, KineticSamplers.Target(freezing), frozen, alg, Θ; inverse_mass = ones(d), check = false
-        )
-        @test all(==(1), history.restarted)
-        @test length(freezing.starts) == 1 + length(history.restarted)
-        @test program_kinds(freezing.target) == [:block, :restart, :start]
-    end
-
-    @testset "a compiled block flags the chains it leaves where they started" begin
-        target = KineticSamplers.Target(
-            EnzymeTarget(gaussian_logp([1.0e-6, 1.0e-6]), 2); backend = AutoReactant()
-        )
-        # Steps from the mode are far longer than its width, so every proposal is rejected.
-        starts = [1.0e3 0.0 -1.0e3; 1.0e3 0.0 1.0e3]
-        kernel = KineticSamplers.KineticKernel(
-            KineticSamplers.MAMS(), KineticSamplers.IsokineticParams(0.1, 0.5, ones(2))
-        )
-        rngs = Xoshiro.(1:3)
-        state = KineticSamplers.init(rngs, target, kernel, starts)
-        record = (; unmoved = KineticSamplers.UnmovedChains())
-        for _ in 1:2
-            start = Array(state.θ)
-            (; unmoved) = KineticSamplers.run!(rngs, target, kernel, state, 10; record)
-            @test vec(all(Array(state.θ) .== start; dims = 1)) == [false, true, false]
-            @test Array(unmoved.unmoved) == [false, true, false]
-        end
+        compiled_warmup(rngs, KineticSamplers.Target(freezing), frozen, alg, Θ; inverse_mass = ones(d), check = false)
+        @test length(freezing.starts) == 1
+        @test program_kinds(freezing.target) == [:block, :start]
     end
 
     @testset "a compiled run! adds to a Recording: $name" for (name, Θ) in (

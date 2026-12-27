@@ -299,13 +299,22 @@ end
         @test all(run -> isempty(KineticSamplers.fit_fields(run)), adapter.segments)
     end
 
-    @testset "all chains stuck warns after the threshold and the warmup continues" begin
-        stuck(steps) = warmed_up(ScaledWalk(), (; scale = 1.0e8), ℓ, Adaptation([Segment(steps)]; block = 10), Θ(3))
-        @test_logs stuck(90)
-        @test_logs (:warn, r"no chain has moved for 100 steps, in segment 1 at block 10") stuck(200)
-        _, adapter, _ = stuck(200)
-        @test warmup_done(adapter)
-        @test all(warmup_history(adapter).all_stuck)
+    @testset "a warmup whose last block moves no chain warns" begin
+        unmoved = (:warn, "no chain moved in the last block of the warmup; check the log density and its gradient near the chains' positions")
+        fixed(h; kwargs...) = warmed_up(
+            MCLMC(), IsokineticParams(h, sqrt(d), ones(d)), ℓ, Adaptation([Segment(20)]; block = 10), Θ(3); kwargs...
+        )
+        @test_logs unmoved match_mode = :any fixed(1.0e3)
+        @test_logs fixed(1.0e3; check = false)
+        logs, _ = Test.collect_test_logs(() -> fixed(0.5))
+        @test !any(log -> occursin("no chain moved", string(log.message)), logs)
+
+        block(; kwargs...) = [map(x -> fill(x, 10, 3), NamedTuple(kwargs))]
+        @test_logs unmoved KineticSamplers.warmup_check(MAMS(), block(; accepted = false), nothing)
+        @test_logs KineticSamplers.warmup_check(MAMS(), [block(; accepted = false); block(; accepted = true)], nothing)
+        @test_logs unmoved KineticSamplers.warmup_check(WALNUTS(), block(; selected_index = 0), nothing)
+        @test_logs KineticSamplers.warmup_check(WALNUTS(), block(; selected_index = -2), nothing)
+        @test_logs KineticSamplers.warmup_check(WALNUTS(), [], nothing)
     end
 
     @testset "a warmup resumed mid-segment from a checkpoint matches an uninterrupted one" begin
@@ -438,11 +447,18 @@ end
         end
     end
 
-    @testset "fits of the inverse mass restart the chains" begin
+    @testset "fits of the inverse mass keep the velocities: $(nameof(typeof(alg)))" for alg in (MCLMC(), MAMS())
         counting = FreezingTarget(KineticSamplers.Target(ℓ))
         adaptation = Adaptation(3000; block = 10, inverse_mass = VarianceMass(), trajectory_length = nothing)
-        _, _, _, adapter = warmed(rngs(), KineticSamplers.Target(counting), adaptation, MCLMC(), Θ; inverse_mass = ones(d))
-        @test length(counting.starts) == 1 + fit_count(adapter, :inverse_mass)
+        _, _, _, adapter = warmed(rngs(), KineticSamplers.Target(counting), adaptation, alg, Θ; inverse_mass = ones(d))
+        @test fit_count(adapter, :inverse_mass) > 0
+        @test length(counting.starts) == 1
+
+        state = KineticSamplers.init(rngs(), ℓ, KineticKernel(alg, IsokineticParams(0.5, sqrt(d), ones(d))), Θ)
+        u = copy(state.u)
+        old, new = (KineticKernel(alg, IsokineticParams(0.5, sqrt(d), m)) for m in (ones(d), fill(2.0, d)))
+        @test KineticSamplers.refresh_chains!(rngs(), state, ℓ, old, new) === state
+        @test state.u == u
     end
 
     @testset "init fixes the adapter's types: $(nameof(typeof(alg)))" for alg in (MCLMC(), MAMS())
@@ -533,31 +549,14 @@ end
         @test only(tuner.reported) == merge(Base.structdiff(fit, NamedTuple{(:trajectory_length,)}), (; estimate))
     end
 
-    @testset "stuck chains restart at chains that move" begin
-        @test KineticSamplers.unmoved_chains([1.0 2.0; 3.0 4.0], [1.0 5.0; 3.0 4.0]) == [true, false]
-        @test_throws DimensionMismatch KineticSamplers.unmoved_chains(zeros(2, 3), zeros(2, 2))
-        @test KineticSamplers.restart_sources([false, true, true, false, true]) == [1, 1, 4, 4, 1]
-        @test KineticSamplers.restart_sources([true, true]) == [1, 2]
-        @test KineticSamplers.restart_sources([false, false]) == [1, 2]
-        @test KineticSamplers.trace_chains((; positions = zeros(2, 3, 2), logp = [1.0 2.0; 3.0 4.0]), [2]) ==
-            (; logp = reshape([2.0, 4.0], 2, 1))
-
+    @testset "a chain that does not move is not restarted at another chain" begin
         adaptation = Adaptation([Segment(500, :step_size)]; block = 10)
         freezing = FreezingTarget(KineticSamplers.Target(ℓ); frozen = 3)
-        _, _, history, _ = @test_logs warmed(
+        state, _, _, _ = warmed(
             rngs(), KineticSamplers.Target(freezing), adaptation, MCLMC(), Θ; inverse_mass = ones(d), check = false
         )
-        @test history.restarted[1:3] == [1, 1, 1]
-        @test !any(history.restarted[4:end] .> 0)
-        @test length(freezing.starts) == 4
-        @test all(Θ -> Θ[:, 2] == Θ[:, 1], freezing.starts[2:4])
-
-        always = FreezingTarget(KineticSamplers.Target(ℓ); frozen = typemax(Int))
-        _, _, history, _ = warmed(
-            rngs(), KineticSamplers.Target(always), adaptation, MCLMC(), Θ; inverse_mass = ones(d), check = false
-        )
-        @test all(==(1), history.restarted)
-        @test !any(history.all_stuck)
+        @test length(freezing.starts) == 1
+        @test allunique(eachcol(state.θ))
     end
 
     @testset "an MCLMC warmup ends with the energy check: $name" for (name, schedule) in [

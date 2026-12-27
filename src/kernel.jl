@@ -159,6 +159,8 @@ default_adaptation(::WALNUTS, num_warmup, block) = (;
 # The state of WALNUTS does not depend on the kernel.
 refresh_chains!(rngs, state, target, old::KineticKernel{<:WALNUTS}, new) = state
 
+warmup_check(::WALNUTS, stats, adapter) = warn_unmoved(stats, block -> block.selected_index .!= 0)
+
 """
     start_momentum(dynamics, inv_mass, z)
 
