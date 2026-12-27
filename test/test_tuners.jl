@@ -767,7 +767,7 @@ end
         blocks = ar1_blocks(Xoshiro(34), [fast; slow], n, steps ÷ n, chains)
         m = length(fast) + 1
         logp = randn(Xoshiro(35), steps, chains)
-        times = KineticSamplers.streamed_window_times(streamed(blocks, n), m, Int[], logp)
+        times = KineticSamplers.streamed_window_times(streamed(blocks, n), ones(m), logp)
         @test length(times.coordinates) == m && isempty(times.projections)
         @test times.logp ≈ 1 rtol = 0.2
         adapt = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all, quantile = 1, factor = 1)
@@ -778,7 +778,7 @@ end
         # Among fast rows alone, the largest of thousands of noisy estimates sets it, a little
         # above their common time.
         fast_times = KineticSamplers.streamed_window_times(
-            streamed(ar1_blocks(Xoshiro(36), fast, n, steps ÷ n, chains), n), length(fast), Int[], logp
+            streamed(ar1_blocks(Xoshiro(36), fast, n, steps ÷ n, chains), n), ones(length(fast)), logp
         )
         L_fast = KineticSamplers.window_trajectory_length(adapt, MCLMC(), fast_times, h, 1.0)
         @test 3 <= L_fast / h < 1.3 * 3
@@ -799,7 +799,7 @@ end
         fast, slow = fill(0.5, 1000), 0.999  # times 3 and 1999
         times = KineticSamplers.streamed_window_times(
             streamed(ar1_blocks(Xoshiro(37), [fast; slow], n, steps ÷ n, chains), n),
-            length(fast) + 1, Int[], randn(Xoshiro(38), steps, chains)
+            ones(length(fast) + 1), randn(Xoshiro(38), steps, chains)
         )
         quantile_rule = KineticSamplers.AutocorrelationTrajectory(; coordinates = :all, quantile = 1)
         # The slow row is a small share of the summed times, but it sets the trajectory length.
@@ -809,7 +809,7 @@ end
         mean_rule = KineticSamplers.AutocorrelationTrajectory(; quantile = :mean)
         @test_logs KineticSamplers.warn_window_limited(mean_rule, MCLMC(), times, steps)
         resolved = KineticSamplers.streamed_window_times(
-            streamed(ar1_blocks(Xoshiro(39), fast, n, steps ÷ n, chains), n), length(fast), Int[],
+            streamed(ar1_blocks(Xoshiro(39), fast, n, steps ÷ n, chains), n), ones(length(fast)),
             randn(Xoshiro(38), steps, chains)
         )
         @test_logs KineticSamplers.warn_window_limited(quantile_rule, MCLMC(), resolved, steps)

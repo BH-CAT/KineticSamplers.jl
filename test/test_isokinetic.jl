@@ -586,6 +586,15 @@ end
         @test parent(shifted.positions) ≈ plain.positions rtol = 1.0e-12
     end
 
+    @testset "a Float32 step stays in Float32: $(nameof(typeof(alg))), $(nameof(typeof(alg.integrator)))" for
+            alg in (MAMS(), MAMS(; integrator = Leapfrog()), MCLMC(), MCLMC(; integrator = Leapfrog()), MCLMC(; integrator = BAOAB()))
+        ℓ = DiagonalGaussian(Float32[1, 2, 3, 4])
+        state = KineticSamplers.init(Xoshiro(13), ℓ, alg, Float32[0.5, -1, 2, 0])
+        new_state, info = KineticSamplers.kernel_step(Xoshiro(14), ℓ, alg, IsokineticParams(0.4f0, 1.5f0, ones(Float32, 4)), state)
+        @test new_state.θ isa Vector{Float32} && new_state.u isa Vector{Float32}
+        @test new_state.logp isa Float32 && info.energy_error isa Float32
+    end
+
     low_rank = KineticSamplers.LowRankInverseMass(ones(8); rank = 8)
     warmup_cases = [
         ("MAMS, defaults", MAMS(), 2000, low_rank, (;)),

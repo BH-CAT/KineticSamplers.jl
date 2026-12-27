@@ -250,12 +250,10 @@ KineticSamplers.masked_uniform(rng::ReactantRNG, ::Type{T}, take) where {T} =
 select_chains(mask, a, b) = KineticSamplers.rebuild_from(
     b,
     map(
-        (x, y) -> ifelse.(chain_mask(mask, y), x, y), KineticSamplers.leaves(a),
+        (x, y) -> ifelse.(KineticSamplers.chain_row(mask, y), x, y), KineticSamplers.leaves(a),
         KineticSamplers.leaves(b)
     )
 )
-
-chain_mask(mask, y) = reshape(mask, ntuple(_ -> 1, ndims(y) - 1)..., length(mask))
 
 # Arrays and numbers moved to the device leaf by leaf, keeping those already there: `to_rarray`
 # copies arrays that are.
@@ -484,6 +482,31 @@ function block_program(target, alg, block, record, args)
 end
 
 KineticSamplers.to_backend(::AutoReactant, x) = device(x)
+
+function KineticSamplers.position_on(::AutoReactant, x, like)
+    xs, likes = KineticSamplers.leaves(x), KineticSamplers.leaves(like)
+    all(on_device, xs) && return x
+    map(size, xs) == map(size, likes) && all(on_device, likes) || return device(x)
+    return KineticSamplers.rebuild_from(x, map(laid_out, xs, likes))
+end
+
+laid_out(x, like) = on_device(x) ? x :
+    Reactant.to_rarray(convert(Array, x); sharding = Sharding.unwrap_shardinfo(like.sharding))
+
+function KineticSamplers.repeat_chains!(a::ConcreteArray, x)
+    # The barrier is the one of `placed_like`.
+    repeated!(a, x) = (a .= only(Reactant.Ops.optimization_barrier(x)); nothing)
+    Reactant.@jit repeated!(a, device(x))
+    return a
+end
+
+function KineticSamplers.run_fit!(fit!, target::ReactantTarget, args...)
+    program = compiled!(target, (:fit, fit!, map(signature, args)...)) do
+        @compile fit!(args...)
+    end
+    program(args...)
+    return nothing
+end
 
 function KineticSamplers.curvature_coefficients(
         target::ReactantTarget, inverse_mass, X, rng, iterations

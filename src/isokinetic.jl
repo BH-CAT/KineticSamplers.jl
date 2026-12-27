@@ -429,13 +429,14 @@ end
 
 function isokinetic_step(::McLachlan, ℓ, inv_mass, state, step, g)
     (; θ, u) = state
-    u, k1 = isokinetic_velocity(u, g, MCLACHLAN_B * step)
+    b = oftype(step, MCLACHLAN_B)
+    u, k1 = isokinetic_velocity(u, g, b * step)
     θ, _, grad = isokinetic_position(ℓ, inv_mass, θ, u, step / 2)
     g = whitened(inv_mass, grad)
-    u, k2 = isokinetic_velocity(u, g, (1 - 2 * MCLACHLAN_B) * step)
+    u, k2 = isokinetic_velocity(u, g, (1 - 2b) * step)
     θ, logp, grad = isokinetic_position(ℓ, inv_mass, θ, u, step / 2)
     g = whitened(inv_mass, grad)
-    u, k3 = isokinetic_velocity(u, g, MCLACHLAN_B * step)
+    u, k3 = isokinetic_velocity(u, g, b * step)
     return IsokineticState(θ, u, logp, grad), k1 + k2 + k3, g
 end
 

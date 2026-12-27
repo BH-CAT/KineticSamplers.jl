@@ -166,8 +166,7 @@ function info_prototype end
 chains_info(alg, state) = chains_info(alg, state.θ, state.logp)
 chains_info(alg, θ, ::AbstractArray{<:Any, 0}) = info_prototype(alg, θ)
 function chains_info(alg, Θ, logp::AbstractVector)
-    θ = map_arrays(a -> similar_axes(Base.front, a, eltype(a)), Θ)
-    return map_arrays(x -> chains_field(x, logp), info_prototype(alg, θ))
+    return map_arrays(x -> chains_field(x, logp), info_prototype(alg, one_position(Θ, logp)))
 end
 
 chains_field(x::Number, logp) = similar(logp, typeof(x))

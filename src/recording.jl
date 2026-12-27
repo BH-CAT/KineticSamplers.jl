@@ -58,7 +58,7 @@ chosen_steps(recorder, n) = 1
 function start_recording!(recording::Recording, backend, alg, state, n)
     if recording.block == 0
         recording.spacing *= maximum(r -> chosen_steps(r, n), recording.recorders; init = 1)
-        record = map(r -> for_block(r, n), settings_on(backend, recording.recorders))
+        record = map(r -> for_block(r, n), settings_on(backend, recording.recorders, state))
         info = chains_info(alg, state)
         recording.dims = recording_dimensions(record, state, info, n)
         recording.buffers = map(r -> init_buffer(r, state, info, n), record)
@@ -78,7 +78,7 @@ function recording_dimensions(record, state, info, n)
     state = rebuild_from(state, map(host_matrix, leaves(state)))
     info = to_host(info)
     dims = map(keys(record), values(record)) do name, recorder
-        host = map_settings(host_leaf, recorder)
+        host = map_settings(to_host, recorder)
         one, two = (init_buffer(host, state, info, m) for m in (n, 2n))
         storage_dimensions(storage(recorder), name, one, two)
     end
@@ -102,7 +102,7 @@ end
 # storage: nothing for `Device()`, copies for `Host()`, and batch means for `Batched()`.
 host_blocks(::Device, buffer, n) = nothing
 host_blocks(::Host, buffer, n) = typeof(to_host(buffer))[]
-host_blocks(::Batched, buffer, n) = BatchMeans(n, Array{Float64}(buffer.sums))
+host_blocks(::Batched, buffer, n) = BatchMeans(n, float_copy(buffer.sums))
 
 keep_host!(::Nothing, buffer) = nothing
 keep_host!(kept::AbstractVector, buffer) = push!(kept, to_host(buffer))

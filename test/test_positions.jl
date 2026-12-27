@@ -106,9 +106,6 @@ partitioned(s::ScriptedDraws) = arranged(partitioned, s)
         @test_throws "the arrays of the positions hold (3, 5) chains" KineticSamplers.init(rngs, ℓ, kernel, mismatched)
         chains = KineticSamplers.init(rngs, ℓ, kernel, partitioned(Θ))
         @inferred KineticSamplers.step!([Xoshiro(k) for k in 1:K], chains, ℓ, kernel)
-        @test_throws "the warmup needs positions that are one array, got a NamedArrayPartition" KineticSamplers.init_adaptation(
-            rngs, ℓ, kernel, KineticSamplers.Adaptation(100), chains
-        )
         chains = KineticSamplers.init([Xoshiro(k) for k in 1:K], ℓ, kernel, partitioned(Θ))
         @test chains.θ isa NamedArrayPartition && size(chains.θ.b) == (2, 4, K) && size(chains.logp) == (K,)
         trace = KineticSamplers.run!([Xoshiro(10 + k) for k in 1:K], ℓ, kernel, chains, n)
@@ -222,5 +219,134 @@ partitioned(s::ScriptedDraws) = arranged(partitioned, s)
         @test size(trace.positions.b) == (2, 4, n, K)
         @test all(isfinite, Array(trace.stats.logp))
         @test Array(state.θ.b) != partitioned(Θ).b
+    end
+
+    # Warmups with a diagonal inverse mass: the rules of the inverse mass and of the trajectory.
+    warmups = [
+        ("WALNUTS, VarianceMass", samplers[1], KineticSamplers.VarianceMass(), (;)),
+        ("WALNUTS, DiagonalMassAdaptation", samplers[1], KineticSamplers.DiagonalMassAdaptation(), (;)),
+        (
+            "MCLMC, AutocorrelationTrajectory", samplers[2], KineticSamplers.VarianceMass(),
+            (; trajectory_length = KineticSamplers.AutocorrelationTrajectory()),
+        ),
+        (
+            "MCLMC, VarianceTrajectory", samplers[2], KineticSamplers.DiagonalMassAdaptation(),
+            (; trajectory_length = KineticSamplers.VarianceTrajectory()),
+        ),
+    ]
+    diagonal_warmup(steps, block, inverse_mass, rules) = KineticSamplers.Adaptation(
+        steps; block, inverse_mass, step_size = KineticSamplers.StepSize(), rules...
+    )
+    function warmed(rngs, target, kernel, adaptation, Θ)
+        state = KineticSamplers.init(rngs, target, kernel, Θ)
+        adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state; check = false)
+        kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
+        return state, kernel, adapter
+    end
+    rows(x) = reduce(vcat, map(vec, KineticSamplers.leaves(KineticSamplers.to_host(x))))
+
+    @testset "a warmup follows that of the flat vector: $name, $what" for (name, (_, alg, params), mass, rules) in warmups,
+            (what, layout) in layouts
+        adaptation = diagonal_warmup(400, 10, mass, rules)
+        scripts() = [scripted_draws(alg, d, 501, 70 + 3k) for k in 1:K]
+        flat_state, flat_kernel, flat_adapter = warmed(
+            scripts(), ℓflat, KineticKernel(alg, params(ones(d))), adaptation, Θ
+        )
+        state, kernel, adapter = warmed(
+            map(s -> arranged(layout, s), scripts()), PartitionGaussian(layout(σ)),
+            KineticKernel(alg, params(layout(ones(d)))), adaptation, layout(Θ)
+        )
+        @test typeof(kernel.params.inverse_mass) == typeof(layout(ones(d)))
+        @test rows(kernel.params.inverse_mass) ≈ flat_kernel.params.inverse_mass rtol = 1.0e-6
+        @test !(flat_kernel.params.inverse_mass ≈ ones(d))
+        @test kernel.params.step_size ≈ flat_kernel.params.step_size rtol = 1.0e-6
+        @test state.logp ≈ flat_state.logp rtol = 1.0e-6
+        if haskey(rules, :trajectory_length)
+            @test kernel.params.trajectory_length ≈ flat_kernel.params.trajectory_length rtol = 1.0e-6
+            fit, flat_fit = (only(KineticSamplers.warmup_history(a).fits.trajectory_length) for a in (adapter, flat_adapter))
+            haskey(fit, :coordinates) && @test rows(fit.coordinates) ≈ flat_fit.coordinates rtol = 1.0e-6
+        end
+    end
+
+    @testset "rules that need positions of one array" begin
+        mclmc = KineticKernel(KineticSamplers.MCLMC(), isokinetic(partitioned(ones(d))))
+        state = KineticSamplers.init([Xoshiro(k) for k in 1:K], ℓ, mclmc, partitioned(Θ))
+        for (rule, field, what) in (
+                (KineticSamplers.LowRankMassAdaptation(), :inverse_mass, "LowRankMassAdaptation"),
+                (KineticSamplers.StepSize(; limit = KineticSamplers.CurvatureCap()), :step_size, "the curvature cap"),
+                (
+                    KineticSamplers.AutocorrelationTrajectory(; coordinates = 5), :trajectory_length,
+                    "AutocorrelationTrajectory with a number of coordinates",
+                ),
+            )
+            @test_throws "$what needs positions that are one array, got a NamedArrayPartition" KineticSamplers.tuner(
+                rule, field, mclmc, state, ℓ
+            )
+        end
+    end
+
+    @testset "a compiled fit gives the host's: $(nameof(typeof(rule))), $T" for rule in (
+                KineticSamplers.VarianceMass(), KineticSamplers.DiagonalMassAdaptation(),
+            ), T in (Float64, Float32)
+        kernel = KineticKernel(KineticSamplers.MCLMC(), KineticSamplers.IsokineticParams(T(0.4), T(1.5), partitioned(ones(T, d))))
+        ℓT = PartitionGaussian(partitioned(T.(σ)))
+        rngs = [Xoshiro(k) for k in 1:K]
+        state = KineticSamplers.init(rngs, ℓT, kernel, partitioned(T.(Θ)))
+        kernel, masses = KineticSamplers.tuner(rule, :inverse_mass, kernel, state, ℓT)
+        held = KineticSamplers.recording(masses, kernel, state)
+        KineticSamplers.run!(rngs, ℓT, kernel, state, 1; record = (;), recording = held)
+        target = KineticSamplers.Target(ℓT; backend = AutoReactant())
+        for steps in (1, 49)
+            steps == 1 || (held = KineticSamplers.recording(masses, kernel, state))
+            KineticSamplers.run!(rngs, ℓT, kernel, state, steps; record = (;), recording = held)
+            recorded = KineticSamplers.recorded(held)
+            previous = partitioned(collect(T, 1:d))
+            fit = KineticSamplers.fit_inverse_mass!!(rule, ℓT, recorded, previous)
+            device = KineticSamplers.map_arrays(Reactant.to_rarray, recorded)
+            compiled = KineticSamplers.fit_inverse_mass!!(rule, target, device, previous)
+            @test eltype(fit.a) == eltype(Array(compiled.a)) == T
+            @test rows(compiled) ≈ rows(fit) rtol = 100 * eps(T)
+            @test rows(previous) == 1:d
+        end
+        @test count(key -> first(key) === :fit, keys(target.programs)) == 1
+    end
+
+    @testset "a compiled warmup keeps the layout of a split position: $name" for (name, (_, alg, params), mass, rules) in warmups[2:3]
+        devices = Reactant.addressable_devices()
+        if length(devices) < 2
+            @warn "Not enough addressable devices to test split positions"
+        else
+            mesh = Sharding.Mesh(reshape(devices[1:2], 2), (:x,))
+            split(dims...) = Sharding.NamedSharding(mesh, dims)
+            rΘ = partitioned(Θ)
+            rΘ = NamedArrayPartition(;
+                a = Reactant.to_rarray(rΘ.a; sharding = split(nothing, nothing)),
+                b = Reactant.to_rarray(rΘ.b; sharding = split(nothing, :x, nothing))
+            )
+            target = KineticSamplers.Target(ℓ; backend = AutoReactant())
+            rngs = [Reactant.ReactantRNG(Reactant.to_rarray(rand(Xoshiro(k), UInt64, 2))) for k in 1:K]
+            # The starting inverse mass is on the host.
+            kernel = KineticKernel(alg, params(partitioned(ones(d))))
+            state = KineticSamplers.init(rngs, target, kernel, rΘ)
+            adapter = KineticSamplers.init_adaptation(
+                rngs, target, kernel, diagonal_warmup(1000, 50, mass, rules), state; check = false
+            )
+            halves(x) = x.b.sharding.device_to_array_slices
+            split_mass = [(1:2, 1:2), (1:2, 3:4)]
+            @test halves(adapter.kernel.params.inverse_mass) == split_mass
+            programs = Set(keys(target.programs))
+            kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
+            @test Set(keys(target.programs)) == programs
+            @test halves(kernel.params.inverse_mass) == split_mass
+            @test halves(state.θ) == halves(state.grad) == halves(rΘ)
+            moments = KineticSamplers.recording(adapter.tuners.inverse_mass, kernel, state)
+            KineticSamplers.start_recording!(moments, target.backend, alg, state, 50)
+            for x in values(moments.buffers.moments)
+                x isa NamedArrayPartition && @test halves(x) == halves(rΘ)
+            end
+            # `DiagonalMassAdaptation` fits `sqrt(var θ / var ∇log p)`, also `σ²` for a Gaussian.
+            @test rows(kernel.params.inverse_mass) ≈ σ .^ 2 rtol = 0.5
+            @test all(isfinite, Array(state.logp))
+        end
     end
 end

@@ -227,9 +227,10 @@ end
 """
     KineticSamplers.RecordMoments(; center = nothing, storage = KineticSamplers.Device())
 
-Records the sums over the steps of the chains' positions minus `center` (a vector of length
-`d`, or `nothing` for none) as `sums` and of their squares as `square_sums`: `d`, or `d × K`
-for `K` chains, with the number of steps summed as `steps`, one per chain. A center near the
+Records the sums over the steps of the chains' positions minus `center` (one position, a vector
+of length `d` for vector positions, or `nothing` for none) as `sums` and of their squares as
+`square_sums`, both like the chains' positions: `d`, or `d × K` for `K` chains, with the number
+of steps summed as `steps`, one per chain. A center near the
 chains keeps the square sums from losing precision to large means. The sums have no steps
 dimension, so the storage cannot be [`KineticSamplers.Host`](@ref)`()`.
 """
@@ -241,8 +242,8 @@ end
 RecordMoments(; center = nothing, storage = Device()) = RecordMoments(center, storage)
 
 init_buffer(recorder::RecordMoments, state, info, capacity) = (;
-    moments_buffer(similar(state.θ))...,
-    steps = fill!(similar(state.θ, Int, Base.tail(axes(state.θ))), 0),
+    moments_buffer(state.θ)...,
+    steps = fill!(similar(state.logp, Int), 0),
 )
 
 function record!(recorder::RecordMoments, buffer, i, state, info)
@@ -251,23 +252,25 @@ function record!(recorder::RecordMoments, buffer, i, state, info)
     return nothing
 end
 
-moments_buffer(sums) = (; sums = fill!(sums, 0), square_sums = fill!(similar(sums), 0))
+moments_buffer(like) = (; sums = zeros_like(like), square_sums = zeros_like(like))
+zeros_like(x) = map_arrays(a -> fill!(similar(a), 0), x)
 
-function add_moments!(buffer, Y)
-    buffer.sums .+= Y
-    buffer.square_sums .+= Y .^ 2
-    return nothing
-end
+add_moments!(buffer, Y) =
+    foreach(leaves(buffer.sums), leaves(buffer.square_sums), leaves(Y)) do sums, square_sums, y
+        sums .+= y
+        square_sums .+= y .^ 2
+    end
 
 centered(Y, ::Nothing) = Y
-centered(Y, center) = Y .- center
+centered(Y, center) = map_arrays((y, c) -> y .- c, Y, center)
 
 """
     MonitoredMoments(center, inverse_mass, storage)
 
 Records the sums over the steps of the chains' monitored coordinates (see
-`monitored_coordinates`) under `inverse_mass`, minus `center` (a vector of length `J` or
-`nothing`), as `sums` and of their squares as `square_sums`, `J × K`. Its result, from
+`monitored_coordinates`) under `inverse_mass`, minus `center` (the coordinates of one chain or
+`nothing`), as `sums` and of their squares as `square_sums`, each with a trailing chain
+dimension. Its result, from
 [`KineticSamplers.run!`](@ref) or a [`KineticSamplers.Recording`](@ref), also holds
 `inverse_mass`, on the host.
 """
@@ -277,16 +280,22 @@ struct MonitoredMoments{C, M, S}
     storage::S
 end
 
-init_buffer(recorder::MonitoredMoments, state, info, capacity) = moments_buffer(
-    similar(state.θ, (Base.OneTo(monitored_count(recorder.inverse_mass)), axes(state.θ, 2)))
-)
+init_buffer(recorder::MonitoredMoments, state, info, capacity) =
+    moments_buffer(monitored_like(recorder.inverse_mass, state.θ, state.logp))
+
+# An uninitialized array or position for the monitored coordinates of the chains at `Θ`.
+monitored_like(inverse_mass::LowRankInverseMass, Θ, logp) =
+    similar(Θ, (Base.OneTo(monitored_count(inverse_mass)), axes(Θ, 2)))
+monitored_like(::AbstractVector, Θ, ::AbstractVector) = map_arrays(similar, Θ)
+monitored_like(::AbstractVector, θ, logp::AbstractArray{<:Any, 0}) =
+    map_arrays(x -> chains_field(x, logp), θ)
 
 record!(recorder::MonitoredMoments, buffer, i, state, info) = add_moments!(
     buffer, centered(monitored_coordinates(recorder.inverse_mass, state.θ), recorder.center)
 )
 
 start_buffer!(recorder::Union{RecordMoments, MonitoredMoments}, buffer) =
-    foreach(x -> fill!(x, 0), buffer)
+    foreach(x -> fill!(x, 0), leaves(buffer))
 
 """
     Batched()
@@ -298,7 +307,8 @@ started afresh each block: the warmup and [`KineticSamplers.run!`](@ref) add the
 struct Batched end
 
 keep_host!(kept::BatchMeans, buffer) =
-    add_block!(kept, Array{Float64}(buffer.sums), Array{Float64}(buffer.square_sums))
+    add_block!(kept, float_copy(buffer.sums), float_copy(buffer.square_sums))
+float_copy(x) = map_arrays(a -> convert(Array{Float64}, Array(a)), x)
 
 """
     WindowCoordinates(rows, inverse_mass, storage)
@@ -340,11 +350,12 @@ storage(
 """
     monitored_coordinates(inverse_mass, Θ)
 
-The columns of `Θ` scaled by the standard deviations of `inverse_mass`, followed for a
+The positions `Θ` scaled by the standard deviations of `inverse_mass`, followed for a
 [`LowRankInverseMass`](@ref) by their coordinates along its directions (see
 `window_projections`).
 """
-monitored_coordinates(inverse_mass::AbstractVector, Θ) = Θ ./ sqrt.(inverse_mass)
+monitored_coordinates(inverse_mass::AbstractVector, Θ) =
+    map_arrays((a, m) -> a ./ sqrt.(m), Θ, inverse_mass)
 function monitored_coordinates(inverse_mass::LowRankInverseMass, Θ)
     Z = Θ ./ inverse_mass.stds
     return vcat(Z, inverse_mass.vecs' * Z)
@@ -384,7 +395,11 @@ with_settings(skeleton, arrays) = first(rebuild(skeleton, Tuple(arrays)))
 
 # `record` with `f` of each of its array settings.
 map_settings(f, record) = with_settings(settings_skeleton(record), map(f, settings_arrays(record)))
-settings_on(backend, record) = map_settings(x -> to_backend(backend, x), record)
+
+# `record` with its array settings on `backend`, those like a position of the chains of `state`
+# laid out as the chains are.
+settings_on(backend, record, state) =
+    map_settings(x -> position_on(backend, x, one_position(state)), record)
 
 """
     KineticSamplers.run!(rng, ℓ, kernel::KineticKernel, state, n;
@@ -419,8 +434,10 @@ function run!(
     target = as_target(ℓ)
     (; backend) = target
     rngs = chain_generators(backend, rngs)
-    record = settings_on(backend, record)
-    kernel = KineticKernel(kernel.alg, to_backend(backend, kernel.params))
+    record = settings_on(backend, record, state)
+    kernel = KineticKernel(
+        kernel.alg, to_backend(backend, arrays_on(backend, kernel.params, one_position(state)))
+    )
     info = chains_info(kernel.alg, state)
     blocks = n ÷ block
     buffers = map(r -> init_buffer(r, state, info, block_capacity(storage(r), n, block)), record)
@@ -477,7 +494,7 @@ start_block!(storage, recorder, buffer) = start_buffer!(recorder, buffer)
 # for `Batched()`.
 host_buffer(storage, recorder, buffer, state, info, n, block) = nothing
 host_buffer(::Host, recorder, buffer, state, info, n, block) =
-    init_buffer(map_settings(host_leaf, recorder), to_host(state), to_host(info), n)
+    init_buffer(map_settings(to_host, recorder), to_host(state), to_host(info), n)
 host_buffer(::Batched, recorder, buffer, state, info, n, block) =
     host_blocks(Batched(), buffer, block)
 

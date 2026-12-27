@@ -237,7 +237,7 @@ function coupled_moments(rngs, target, alg, params, chains, n, check, steps)
     (; backend) = target
     coarse_kernel, fine_kernel =
         map(m -> KineticKernel(alg, to_backend(backend, with_substeps(params, m))), (n, 2n))
-    record = settings_on(backend, (; moments = MonitoredMoments(nothing, params.inverse_mass, Host())))
+    record = settings_on(backend, (; moments = MonitoredMoments(nothing, params.inverse_mass, Host())), chains)
     coarse_trace = init_buffers(record, coarse, alg, check.batch)
     fine_trace = init_buffers(record, chains, alg, check.batch)
     blocks = steps ÷ check.batch

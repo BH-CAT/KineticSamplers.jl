@@ -248,9 +248,9 @@ function trajectory_times(rule::AutocorrelationTrajectory, times; warn = true)
 end
 
 function finite_rows(times, names)
-    τ = reduce(vcat, (vec(getfield(times, k)) for k in names))
-    resolved = haskey(times, :resolved) ?
-        reduce(vcat, (vec(getfield(times.resolved, k)) for k in names)) : trues(length(τ))
+    joined(x) = reduce(vcat, (vec(a) for k in names for a in leaves(getfield(x, k))))
+    τ = joined(times)
+    resolved = haskey(times, :resolved) ? joined(times.resolved) : trues(length(τ))
     keep = isfinite.(τ)
     return (; τ = τ[keep], resolved = resolved[keep])
 end
@@ -294,9 +294,11 @@ function recorders(rule::AutocorrelationTrajectory, alg, params, Θ)
     m = window_coordinates(rule, alg)
     if m === :all
         Y = monitored_coordinates(inverse_mass, Θ)
-        center = convert(Vector{eltype(Θ)}, vec(sum(Y; dims = 2)) ./ size(Y, 2))
+        T = eltype(Θ)
+        center = map_arrays(y -> convert(Array{T}, y), chain_mean(Y))
         return (; rows = MonitoredMoments(center, inverse_mass, Batched()), stats)
     end
+    check_one_array(Θ, "AutocorrelationTrajectory with a number of coordinates")
     d = size(Θ, 1)
     coordinates = unique(round.(Int, range(1, d; length = min(m, d))))
     return (; rows = WindowCoordinates(coordinates, inverse_mass, Host()), stats)
@@ -310,9 +312,7 @@ function fit_trajectory_length(rule::AutocorrelationTrajectory, alg, recorded, p
 end
 
 recorded_window_times(rows, logp) = haskey(rows, :batches) ?
-    streamed_window_times(
-        rows.batches, length(only(mass_axes(rows.inverse_mass))), projected_columns(rows.inverse_mass), logp
-    ) :
+    streamed_window_times(rows.batches, rows.inverse_mass, logp) :
     window_times(rows.coordinates, rows.projections[projected_columns(rows.inverse_mass), :, :], logp)
 
 # The fit of `rule` from a window, checked.
@@ -350,10 +350,10 @@ end
 VarianceTrajectory(; factor = 1) = VarianceTrajectory{typeof(factor)}(factor)
 
 recorders(::VarianceTrajectory, alg, params, Θ) =
-    (; moments = RecordMoments(; center = vec(sum(Θ; dims = 2)) ./ size(Θ, 2)))
+    (; moments = RecordMoments(; center = chain_mean(Θ)))
 
 function fit_trajectory_length(rule::VarianceTrajectory, alg, recorded, params)
-    variance, _ = pooled_variance(recorded.moments)
+    variance, _ = pooled_variance(to_host(recorded.moments))
     return (; trajectory_length = rule.factor * sqrt(sum(variance ./ params.inverse_mass)))
 end
 
@@ -374,7 +374,7 @@ struct TrajectoryTuner{R, F}
 end
 
 function trajectory_recording(rule, kernel, state)
-    made = recorders(rule, kernel.alg, to_host(kernel.params), to_host(getparams(state)))
+    made = recorders(rule, kernel.alg, to_host(kernel.params), host_positions(state))
     return Recording(made)
 end
 
@@ -389,7 +389,7 @@ function trajectory_tuner(rule, kernel::KineticKernel, state)
                 "KineticSamplers.fit_trajectory_length"
         )
     )
-    check_trajectory_tuner(rule, kernel, size(getparams(state), 2))
+    check_trajectory_tuner(rule, kernel, state_chains(state))
     L = host_leaf(params.trajectory_length)
     L isa AbstractFloat ||
         throw(ArgumentError("$(nameof(typeof(rule))) tunes a floating-point trajectory_length, got $L"))

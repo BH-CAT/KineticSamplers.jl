@@ -352,7 +352,7 @@ function harmonic_step_map(::Leapfrog, x)
 end
 
 function harmonic_step_map(::McLachlan, x)
-    b = MCLACHLAN_B
+    b = oftype(float(x), MCLACHLAN_B)
     return compose_harmonic(
         ((:kick, b * x), (:drift, x / 2), (:kick, (1 - 2b) * x), (:drift, x / 2), (:kick, b * x))
     )

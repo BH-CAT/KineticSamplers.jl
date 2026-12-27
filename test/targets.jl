@@ -13,7 +13,7 @@ end
 
 function (target::DiagonalGaussian)(θ)
     z = θ ./ target.scales
-    return -0.5 * sum(abs2, z), -(z ./ target.scales)
+    return -sum(abs2, z) / 2, -(z ./ target.scales)
 end
 
 LogDensityProblems.dimension(target::DiagonalGaussian) = length(target.scales)

@@ -184,9 +184,6 @@ Reactant target, it also compiles the block programs of every segment.
 function init_adaptation(
         rngs, ℓ, kernel::KineticKernel, adaptation::Adaptation, state; check = true, record = (;)
     )
-    array_layout(state.θ) isa WholeArray || throw(
-        ArgumentError("the warmup needs positions that are one array, got a $(nameof(typeof(state.θ)))")
-    )
     target = as_target(ℓ)
     (; backend) = target
     alg = something(adaptation.warmup_alg, kernel.alg)
@@ -215,14 +212,14 @@ function init_adaptation(
     end
     active = [merge(tuners, run.overrides) for run in runs]
     warn_stale(schedule, active)
-    made = KineticKernel(alg, arrays_on(backend, made.params))
+    made = KineticKernel(alg, arrays_on(backend, made.params, one_position(state)))
     info = chains_info(alg, state)
-    record = settings_on(backend, record)
+    record = settings_on(backend, record, state)
     recording_dimensions(record, state, info, block)
     trace = init_buffer(BLOCK_STATS, state, info, block)
     row = history_row(made, tuners, 1, 0, 0, nothing)
     adapter = AdaptationState(
-        adaptation, alg, kernel.alg, rules, tuners, runs, made, block, size(getparams(state), 1), 1, 0, 0, 0,
+        adaptation, alg, kernel.alg, rules, tuners, runs, made, block, state_dimension(state), 1, 0, 0, 0,
         trace, record, Recording[], held,
         slots, templates, Dict{Symbol, Recording}(), typeof(to_host(trace))[], typeof(row)[], params_signature(made.params), check
     )
@@ -266,10 +263,6 @@ override_tuner(segment::Segment, name, kernel, state, target) =
     tuner(segment.rules[name], name, kernel, state, target; steps = segment.steps)
 
 active_tuners(adapter::AdaptationState, run::SegmentRun) = merge(adapter.tuners, run.overrides)
-
-# `params` with its arrays on `backend` and its numbers on the host.
-arrays_on(backend, params) =
-    rebuild_from(params, map(x -> x isa AbstractArray ? to_backend(backend, x) : x, leaves(params)))
 
 # The type and size of each field of `params`, as the block program sees them.
 params_signature(params) =
@@ -511,7 +504,7 @@ its position. [`WALNUTS`](@ref), [`MCLMC`](@ref) and [`MAMS`](@ref) leave the ch
 are.
 """
 refresh_chains!(rngs, state, target, old, new) =
-    restart_chains!(rngs, target, new.alg, state, collect(axes(getparams(state), 2)))
+    restart_chains!(rngs, target, new.alg, state, collect(trailing_axis(getparams(state))))
 
 
 same_value(a, b) = a === b || typeof(a) == typeof(b) && all(map(==, leaves(to_host(a)), leaves(to_host(b))))
@@ -646,7 +639,7 @@ end
 moved_recordings(move, held) = Dict{Symbol, Recording}(name => on_backend(move, r) for (name, r) in held)
 
 # Compiles, without running them, the block programs of every segment of `adapter` and the
-# restart of chains.
+# restart of chains, and the programs of the fits.
 # The Reactant extension adds the methods: each compiles the program that the matching run
 # (`run_block!`, `restart_chains!`, `curvature_coefficients`, `negative_hessian_products`) runs
 # for these arguments.
@@ -673,8 +666,11 @@ function compile_warmup(rngs, target, adapter::AdaptationState, state)
         foreach(r -> start_recording!(r, backend, alg, state, block), (slots..., user))
         record, buffers = warmup_block_arguments(adapter, slots, user)
         compile_block(rngs, state, target, KineticKernel(alg, kernel.params), record, buffers, block)
+        foreach(adapter.slots, slots) do name, r
+            name in run.segment.fields && compile_fit(tuners[name], r, target)
+        end
     end
-    compile_restart(rngs, target, alg, state, collect(axes(getparams(state), 2)))
+    compile_restart(rngs, target, alg, state, collect(trailing_axis(getparams(state))))
     return nothing
 end
 

@@ -1,8 +1,9 @@
 """
     KineticSamplers.init_inverse_mass(rule, inverse_mass)
 
-The fit the mass rule `rule` starts from, given the starting `inverse_mass` (a vector holding the diagonal, or the inverse mass the
-kernel was built with), with which it shares no memory. Every later fit of `rule` must have the same
+The fit the mass rule `rule` starts from, given the starting `inverse_mass` (the diagonal, a
+position like the chains', or the inverse mass the kernel was built with, on the chains'
+backend), with which it shares no memory. Every later fit of `rule` must have the same
 type and array sizes, so that the programs of a Reactant target compile once. A fit is the inverse
 mass itself, on the host or on the chains' backend, or a value on the host that holds it with
 whatever else the next fit needs (see [`KineticSamplers.fitted_mass`](@ref)). By default it is a
@@ -40,8 +41,9 @@ fitted_mass(fit) = fit
 
 The recorders (see [`KineticSamplers.run!`](@ref)) of the mass or trajectory rule `rule` for
 the sampler `alg`, as a named tuple, made whenever they start
-afresh, for blocks run with the parameters `params` (on the host) from chains at the columns of
-the host matrix `Θ`. By default the two-argument method, which by default gives none. An
+afresh, for blocks run with the parameters `params` (on the host) from chains at the positions
+`Θ` on the host: the columns of a matrix for vector positions, and otherwise a position whose
+arrays have a trailing chain dimension. By default the two-argument method, which by default gives none. An
 [`KineticSamplers.InverseMassTuner`](@ref) holds those of a mass rule in a
 [`KineticSamplers.Recording`](@ref), and a [`KineticSamplers.TrajectoryTuner`](@ref) those of a
 trajectory rule; they start afresh at the start of each segment that fits the rule's field. Every
@@ -73,10 +75,17 @@ mutable struct InverseMassTuner{R}
     fit::Any
 end
 
-# `kernel` with the tuner's current inverse mass on the backend of `target`.
-with_fitted_mass(kernel, tuner::InverseMassTuner, target) = with_params(
-    kernel, (; inverse_mass = to_backend(as_target(target).backend, fitted_mass(tuner.fit)))
-)
+# `kernel` with the tuner's current inverse mass on the backend of `target`, laid out on the
+# devices as the kernel's is.
+function with_fitted_mass(kernel, tuner::InverseMassTuner, target)
+    like = scale_position(kernel.params.inverse_mass)
+    mass = arrays_on(as_target(target).backend, fitted_mass(tuner.fit), like)
+    return with_params(kernel, (; inverse_mass = mass))
+end
+
+# The part of the inverse mass that is like a position.
+scale_position(inverse_mass::AbstractVector) = inverse_mass
+scale_position(inverse_mass::LowRankInverseMass) = inverse_mass.stds
 
 # The fit of a `LowRankMassAdaptation`: the inverse mass and the summary of its stiff
 # directions, which the next fit starts from.
@@ -202,30 +211,52 @@ function diagonal_mass(rule, inverse_mass)
                 "element type $(eltype(inverse_mass))"
         )
     )
-    return copy(on_host(inverse_mass))
+    return copy(inverse_mass)
 end
 
 init_inverse_mass(rule::Union{VarianceMass, DiagonalMassAdaptation}, inverse_mass) =
     diagonal_mass(rule, inverse_mass)
 
 recorders(::VarianceMass, alg, params, Θ) =
-    (; moments = RecordMoments(; center = vec(sum(Θ; dims = 2)) ./ size(Θ, 2)))
+    (; moments = RecordMoments(; center = chain_mean(Θ)))
 
-function fit_inverse_mass!!(::VarianceMass, target, recorded, previous)
-    variance, n = pooled_variance(recorded.moments)
-    n >= 2 || return previous
-    T = eltype(previous)
-    return T.(n / (n + 5) .* variance .+ 1.0e-3 * 5 / (n + 5))
+fit_inverse_mass!!(::VarianceMass, target, recorded, previous) =
+    fit_diagonal(variance_mass!, target, previous, recorded.moments)
+
+function variance_mass!(mass, previous, moments)
+    variance, n = pooled_variance(moments)
+    foreach(leaves(mass), leaves(previous), leaves(variance)) do m, p, v
+        m .= ifelse.(n >= 2, n / (n + 5) .* v .+ 1.0e-3 * 5 / (n + 5), p)
+    end
+    return nothing
 end
+
+# A new inverse mass, laid out on the devices as `previous`, that `fit!(mass, previous, moments)`
+# fills: under a Reactant target one compiled program, whose mutated arguments keep their layout.
+function fit_diagonal(fit!, target, previous, moments)
+    target = as_target(target)
+    previous = to_backend(target.backend, previous)
+    mass = map_arrays(similar, previous)
+    run_fit!(fit!, target, mass, previous, moments)
+    return mass
+end
+
+run_fit!(fit!, ::Target{<:Any, Nothing}, args...) = fit!(args...)
 
 # The sample variance of the draws of all chains together, from their `RecordMoments`, and the
 # number of draws.
 function pooled_variance(moments)
-    (; sums, square_sums, steps) = map(Array, moments)
+    (; sums, square_sums, steps) = moments
     n = sum(steps)
-    mean = vec(sum(sums; dims = 2)) ./ n
-    return (vec(sum(square_sums; dims = 2)) .- n .* mean .^ 2) ./ (n - 1), n
+    variance = map_arrays(over_chains(sums, steps), over_chains(square_sums, steps)) do s, q
+        (q .- n .* (s ./ n) .^ 2) ./ (n - 1)
+    end
+    return variance, n
 end
+
+# The sum of `x` over the chains, which have one entry each in `per_chain`; `x` for one chain.
+over_chains(x, per_chain::AbstractArray{<:Any, 0}) = x
+over_chains(x, per_chain::AbstractVector) = chain_sum(x)
 
 """
     DiscountedDraws(init_count, inverse_mass, storage = Device())
@@ -245,54 +276,71 @@ DiscountedDraws(init_count, inverse_mass) = DiscountedDraws(init_count, inverse_
 
 function init_buffer(recorder::DiscountedDraws, state, info, capacity)
     (; init_count, inverse_mass) = recorder
-    chains = Base.tail(axes(state.θ))
-    zeros_like(x) = fill!(similar(x), 0)
+    repeated(x) = map_arrays((a, v) -> repeat_chains!(similar(a), v), state.θ, x)
     return (;
-        weight = fill!(similar(state.θ, chains), init_count),
-        steps = fill!(similar(state.θ, Int, chains), 0),
-        draw_mean = zeros_like(state.θ), draw_sum_sq_dev = zeros_like(state.θ) .+ init_count .* inverse_mass,
-        score_mean = zeros_like(state.θ), score_sum_sq_dev = zeros_like(state.θ) .+ init_count ./ inverse_mass,
+        weight = fill!(similar(state.logp), init_count),
+        steps = fill!(similar(state.logp, Int), 0),
+        draw_mean = zeros_like(state.θ), draw_sum_sq_dev = repeated(init_count .* inverse_mass),
+        score_mean = zeros_like(state.θ), score_sum_sq_dev = repeated(init_count ./ inverse_mass),
     )
 end
+
+# Writes the array `x` of one chain into each chain of `a`. The Reactant extension adds a method:
+# broadcast assignment onto a device array outside a compiled function replaces its buffers by
+# those of the right-hand side, whatever their size and layout.
+repeat_chains!(a, x) = a .= x
 
 function record!(recorder::DiscountedDraws, buffer, i, state, info)
     discount = 1 .- 1 ./ (recorder.init_count .+ buffer.steps)
     weight = discount .* buffer.weight .+ 1
-    observe!(buffer.draw_mean, buffer.draw_sum_sq_dev, chain_row(discount), chain_row(weight), state.θ)
-    observe!(buffer.score_mean, buffer.score_sum_sq_dev, chain_row(discount), chain_row(weight), state.grad)
+    observe!(buffer.draw_mean, buffer.draw_sum_sq_dev, discount, weight, state.θ)
+    observe!(buffer.score_mean, buffer.score_sum_sq_dev, discount, weight, state.grad)
     buffer.weight .= weight
     buffer.steps .+= 1
     return nothing
 end
 
-function observe!(mean, sum_sq_dev, discount, weight, y)
-    delta = y .- mean
-    mean .+= delta ./ weight
-    sum_sq_dev .= discount .* sum_sq_dev .+ delta .* (y .- mean)
-    return nothing
-end
-
-chain_row(x::AbstractVector) = reshape(x, 1, :)
-chain_row(x) = x
+observe!(means, sums, discount, weight, Y) =
+    foreach(leaves(means), leaves(sums), leaves(Y)) do mean, sum_sq_dev, y
+        delta = y .- mean
+        mean .+= delta ./ chain_row(weight, y)
+        sum_sq_dev .= chain_row(discount, y) .* sum_sq_dev .+ delta .* (y .- mean)
+    end
 
 storage(recorder::DiscountedDraws) = recorder.storage
 
 recorders(rule::DiagonalMassAdaptation, alg, params, Θ) =
     (; moments = DiscountedDraws(rule.init_count, diagonal_mass(rule, params.inverse_mass)))
 
-function fit_inverse_mass!!(::DiagonalMassAdaptation, target, recorded, previous)
-    moments = map(Array, recorded.moments)
-    weight = chain_row(moments.weight)
-    draws = pooled_variance(moments.draw_mean, moments.draw_sum_sq_dev ./ weight)
-    scores = pooled_variance(moments.score_mean, moments.score_sum_sq_dev ./ weight)
-    return eltype(previous).(sqrt.(draws ./ scores))
+fit_inverse_mass!!(::DiagonalMassAdaptation, target, recorded, previous) =
+    fit_diagonal(discounted_mass!, target, previous, recorded.moments)
+
+function discounted_mass!(mass, previous, moments)
+    (; weight) = moments
+    draws = mixture_variance(moments.draw_mean, moments.draw_sum_sq_dev, weight)
+    scores = mixture_variance(moments.score_mean, moments.score_sum_sq_dev, weight)
+    foreach((m, v, s) -> m .= sqrt.(v ./ s), leaves(mass), leaves(draws), leaves(scores))
+    return nothing
 end
 
-# The variance of the equal mixture of the chains, the columns of `mean` and `variance`.
-function pooled_variance(mean, variance)
-    K = size(mean, 2)
-    center = sum(mean; dims = 2) ./ K
-    return vec(sum(variance .+ (mean .- center) .^ 2; dims = 2)) ./ K
+# The variance of the equal mixture of the chains, each with the mean `means` and the variance
+# `sums ./ weight`.
+function mixture_variance(means, sums, weight)
+    K = length(weight)
+    return map_arrays(means, sums) do mean, sum_sq_dev
+        center = over_chains(mean, weight) ./ K
+        spread = sum_sq_dev ./ chain_row(weight, mean) .+ (mean .- center) .^ 2
+        over_chains(spread, weight) ./ K
+    end
+end
+
+# Compiles the program of the fits of `tuner` from the buffers of the started `recording`.
+compile_fit(tuner, recording, target) = nothing
+function compile_fit(
+        tuner::InverseMassTuner{<:Union{VarianceMass, DiagonalMassAdaptation}}, recording, target
+    )
+    fit_inverse_mass!!(tuner.rule, target, recording.buffers, tuner.fit)
+    return nothing
 end
 
 """
@@ -392,8 +440,8 @@ thinning_most(rule, d, K, ::Nothing) = typemax(Int)
 # The recording of `rule`'s recorders, from the chains of `state` and the params of `kernel`, for
 # `steps` steps, of a tuner whose longest recording has `longest` steps.
 function mass_recording(rule, kernel, state, steps, longest)
-    Θ = to_host(getparams(state))
-    d, K = size(Θ, 1), size(Θ, 2)
+    Θ = host_positions(state)
+    d, K = state_dimension(state), state_chains(state)
     most = thinning_most(rule, d, K, longest)
     made = map(r -> within_block(r, most), recorders(rule, kernel.alg, to_host(kernel.params), Θ))
     return spaced_recording(made, record_spacing(rule, d, K, steps))
@@ -414,8 +462,8 @@ function held_draws(rule::LowRankMassAdaptation, d, K, steps, block, longest)
 end
 
 
-function warn_unfit(tuner::InverseMassTuner, Θ, steps, block)
-    held = held_draws(tuner.rule, size(Θ, 1), size(Θ, 2), steps, block, tuner.longest)
+function warn_unfit(tuner::InverseMassTuner, state, steps, block)
+    held = held_draws(tuner.rule, state_dimension(state), state_chains(state), steps, block, tuner.longest)
     (isnothing(held) || held.draws >= held.needed) && return nothing
     @warn "the fits of the inverse mass over $steps steps in blocks of $block hold at most " *
         "$(held.draws) draws, fewer than the $(held.needed) its rule needs, so they keep the " *
@@ -442,7 +490,11 @@ function mass_tuner(rule, kernel::KineticKernel, state, target, steps)
                 "KineticSamplers.fit_inverse_mass!!"
         )
     )
+    rule isa LowRankMassAdaptation && check_one_array(state.θ, "LowRankMassAdaptation")
     mass_recording(rule, kernel, state, steps, steps)
+    (; backend) = as_target(target)
+    placed = arrays_on(backend, kernel.params.inverse_mass, one_position(state))
+    kernel = with_params(kernel, (; inverse_mass = placed))
     made = InverseMassTuner(rule, steps, init_inverse_mass(rule, kernel.params.inverse_mass))
     compile_products(as_target(target), rule, getparams(state))
     return with_fitted_mass(kernel, made, target), made
@@ -458,7 +510,7 @@ end
 
 function recording(tuner::InverseMassTuner, kernel, state; steps = nothing, block = nothing)
     made = mass_recording(tuner.rule, kernel, state, steps, tuner.longest)
-    isnothing(steps) || isnothing(block) || warn_unfit(tuner, getparams(state), steps, block)
+    isnothing(steps) || isnothing(block) || warn_unfit(tuner, state, steps, block)
     return made
 end
 

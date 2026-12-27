@@ -33,8 +33,11 @@ is one array. The RecursiveArrayTools extension defines these functions for `Arr
 and `NamedArrayPartition`, so the chains of a `NamedArrayPartition` position are a
 `NamedArrayPartition` whose arrays have a trailing chain dimension, each keeping its own
 shape and, under Reactant, its sharding. The inverse mass of a [`WalnutsParams`](@ref) or
-[`IsokineticParams`](@ref) is then a position like the chains' positions. The warmup of an
-[`Adaptation`](@ref) needs positions that are one array.
+[`IsokineticParams`](@ref) is then a position like the chains' positions. In the warmup of an
+[`Adaptation`](@ref), give the rules `inverse_mass = VarianceMass()` (or
+`DiagonalMassAdaptation()`) and `step_size = StepSize()`: the default
+[`LowRankMassAdaptation`](@ref) and [`CurvatureCap`](@ref) need positions that are one array, as
+does an [`AutocorrelationTrajectory`](@ref) with a number of `coordinates`.
 
 ```@docs
 arrays

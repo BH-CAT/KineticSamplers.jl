@@ -67,3 +67,39 @@ trailing_axis(x) = (a = first(leaves(x)); axes(a, ndims(a)))
 trailing_slice(x, k) = map_arrays(a -> a[trailing_indices(a, k)...], x)
 
 chain_count(Θ) = length(trailing_axis(Θ))
+
+# The sums and means of the stacked values `x` over the chains, their trailing dimension.
+chain_sum(x) = map_arrays(a -> dropdims(sum(a; dims = ndims(a)); dims = ndims(a)), x)
+chain_mean(x) = map_arrays(a -> a ./ chain_count(x), chain_sum(x))
+
+# One number per chain, `x`, shaped to broadcast with the array `a` of the chains.
+chain_row(x::AbstractArray{<:Any, 0}, a) = x
+chain_row(x::AbstractVector, a) = reshape(x, ntuple(_ -> 1, ndims(a) - 1)..., length(x))
+
+# Of one chain or several, by the log densities: the number of chains, and the dimension and an
+# uninitialized position of one chain.
+state_chains(state) = length(state.logp)
+state_dimension(state) = sum(length, leaves(state.θ)) ÷ state_chains(state)
+one_position(state) = one_position(state.θ, state.logp)
+one_position(θ, ::AbstractArray{<:Any, 0}) = θ
+one_position(Θ, ::AbstractVector) = map_arrays(a -> similar_axes(Base.front, a, eltype(a)), Θ)
+
+# A host copy of the chains' positions, with a trailing chain dimension for one chain too.
+host_positions(state) = map_arrays(a -> with_chains(Array(a), state.logp), state.θ)
+with_chains(a, ::AbstractArray{<:Any, 0}) = reshape(a, size(a)..., 1)
+with_chains(a, ::AbstractVector) = a
+
+check_one_array(θ, what) = array_layout(θ) isa WholeArray || throw(
+    ArgumentError("$what needs positions that are one array, got a $(nameof(typeof(θ)))")
+)
+
+# `x` with its arrays on `backend` and its numbers on the host. An array or position moved
+# there with the sizes of the position `like` is laid out on the devices as `like` is.
+arrays_on(backend, x::Number, like) = x
+arrays_on(backend, x::AbstractArray, like) = position_on(backend, x, like)
+arrays_on(backend, x::Union{Tuple, NamedTuple}, like) = map(y -> arrays_on(backend, y, like), x)
+arrays_on(backend, x, like) = isempty(leaves(x)) ? x :
+    constructor(typeof(x))(map(y -> arrays_on(backend, y, like), fields(x))...)
+
+# The Reactant extension adds the method of its backend.
+position_on(::Nothing, x, like) = x
