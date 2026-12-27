@@ -15,6 +15,15 @@ The supertype of the algorithms of the isokinetic dynamics with a fixed trajecto
 abstract type AbstractIsokinetic <: AbstractKineticAlgorithm end
 
 """
+    KineticSamplers.AbstractKineticState
+
+The supertype of the states of the algorithms, one chain or `K` chains: [`WalnutsState`](@ref)
+and [`IsokineticState`](@ref). A state has the fields `θ`, `logp` and `grad`: the position, its
+log density and the gradient of the log density.
+"""
+abstract type AbstractKineticState end
+
+"""
     KineticSamplers.metropolis_adjusted(alg)
 
 Whether `alg` corrects its integration error with a Metropolis test, so that its step-size

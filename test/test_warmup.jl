@@ -6,7 +6,7 @@ using Statistics: quantile
 # A slice sampler along a random direction scaled by the inverse mass, with no gradients.
 struct DirectionSlice <: KineticSamplers.AbstractKineticAlgorithm end
 
-struct DirectionSliceState{V, T}
+struct DirectionSliceState{V, T} <: KineticSamplers.AbstractKineticState
     θ::V
     logp::T
 end

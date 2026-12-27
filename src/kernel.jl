@@ -260,7 +260,7 @@ WalnutsParams(
 
 A position `θ` with its log density `logp` and the gradient `grad` of the log density.
 """
-struct WalnutsState{V, T}
+struct WalnutsState{V, T} <: AbstractKineticState
     θ::V
     logp::T
     grad::V

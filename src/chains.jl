@@ -47,7 +47,7 @@ The positions of the chains of `state`: one position, or for `K` chains a positi
 arrays have a trailing chain dimension (`d × K` for vector positions). They share memory with
 `state`.
 """
-getparams(state) = state.θ
+getparams(state::AbstractKineticState) = state.θ
 
 """
     KineticSamplers.setparams!!(ℓ, state, Θ)
@@ -62,7 +62,7 @@ and gradient under a new `ℓ`. With a Reactant [`KineticSamplers.Target`](@ref)
 compiled on its first call and kept in the target; with the log density itself it traces
 inside a function the caller compiles.
 """
-function setparams!!(ℓ, state, Θ)
+function setparams!!(ℓ, state::AbstractKineticState, Θ)
     sizes(x) = map(size, leaves(x))
     sizes(Θ) == sizes(state.θ) ||
         throw(DimensionMismatch("positions of sizes $(sizes(Θ)) for chains of sizes $(sizes(state.θ))"))

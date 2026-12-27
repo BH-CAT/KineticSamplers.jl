@@ -308,7 +308,7 @@ A position `θ` with its unit velocity `u` (in the whitened coordinates), its lo
 and the gradient `grad` of the log density. [`MCLMC`](@ref) carries the velocity from step to
 step; [`MAMS`](@ref) draws a new one each transition.
 """
-struct IsokineticState{V, T}
+struct IsokineticState{V, T} <: AbstractKineticState
     θ::V
     u::V
     logp::T

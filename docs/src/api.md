@@ -57,6 +57,7 @@ SavedDeviceRNG
 KineticKernel
 init
 run!
+AbstractKineticState
 WalnutsState
 IsokineticState
 ```

@@ -18,16 +18,20 @@ define the method for `rngs::AbstractVector` and its kernel type.
 """
 function step!(rng, state, ℓ, kernel::KineticKernel)
     ndims(state.logp) == 0 || throw(one_generator_for_chains(rng))
-    return step_single!(rng, state, step_density(ℓ), kernel)
+    density = step_density(ℓ)
+    check_traceable(rng, first(leaves(state.θ)))
+    return step_single!(rng, state, density, kernel)
 end
 
 function step!(rngs::AbstractVector, state, ℓ, kernel::KineticKernel)
     check_generators(rngs, state)
-    return step_chains!(rngs, state, step_density(ℓ), kernel)
+    density = step_density(ℓ)
+    check_traceable(rngs, first(leaves(state.θ)))
+    return step_chains!(rngs, state, density, kernel)
 end
 
-# Throws where `step!` cannot run on these generators and positions: the Reactant extension adds
-# the methods.
+# Throws where `step!` cannot run with the generators `rngs` on the position array `θ`: the
+# Reactant extension adds the methods.
 check_traceable(rngs, θ) = nothing
 
 """

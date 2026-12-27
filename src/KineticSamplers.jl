@@ -27,7 +27,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public Segment, refit_stage, trajectory_windows,
     default_adaptation, Adaptation, refresh_chains!
 @compat public WalnutsParams, IsokineticParams, LowRankInverseMass, KineticKernel
-@compat public WalnutsState, IsokineticState
+@compat public AbstractKineticState, WalnutsState, IsokineticState
 @compat public init, run!
 @compat public check_energy, energy_statistics, BiasCheck, measure_bias, tune_step_size
 @compat public init_buffer, init_buffers, record!, start_buffer!, storage, Device, Host, steps_buffer,

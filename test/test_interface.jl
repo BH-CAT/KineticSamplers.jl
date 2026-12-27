@@ -2,7 +2,7 @@ using KineticSamplers: KineticKernel, MAMS, MCLMC, IsokineticParams, draw_moment
 
 struct MALA <: KineticSamplers.AbstractKineticAlgorithm end
 
-struct MALAState{V, T}
+struct MALAState{V, T} <: KineticSamplers.AbstractKineticState
     θ::V
     logp::T
     grad::V

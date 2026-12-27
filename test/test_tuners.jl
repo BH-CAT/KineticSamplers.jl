@@ -9,7 +9,7 @@ using Statistics: quantile
 # A random-walk Metropolis algorithm whose params are its proposal scale.
 struct ScaledWalk <: KineticSamplers.AbstractKineticAlgorithm end
 
-struct ScaledWalkState{V, T}
+struct ScaledWalkState{V, T} <: KineticSamplers.AbstractKineticState
     θ::V
     logp::T
     grad::V

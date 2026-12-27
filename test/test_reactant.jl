@@ -794,6 +794,14 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         @test_throws "call step! inside Reactant.@compile" KineticSamplers.step!(
             Xoshiro.(1:K), state, target, kernel
         )
+        @test_throws "step! on device arrays runs only inside Reactant.@compile" KineticSamplers.step!(
+            Xoshiro.(1:K), state, ℓ, kernel
+        )
+        for (rng, chains) in ((Xoshiro.(1:K), state), (Xoshiro(1), single))
+            @test_throws "step! needs a ReactantRNG per chain" @compile KineticSamplers.step!(
+                rng, chains, ℓ, kernel
+            )
+        end
     end
 
     @testset "compiled curvature matches the dense Hessian: $name" for (name, quartic) in [

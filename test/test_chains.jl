@@ -1,7 +1,7 @@
 # A random-walk Metropolis algorithm that defines only `step_single!`.
 struct RandomWalk <: KineticSamplers.AbstractKineticAlgorithm end
 
-struct RandomWalkState{V, T}
+struct RandomWalkState{V, T} <: KineticSamplers.AbstractKineticState
     θ::V
     logp::T
     grad::V

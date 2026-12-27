@@ -14,7 +14,8 @@ of [`MAMS`](@ref) and [`MCLMC`](@ref) (src/isokinetic.jl) are worked examples.
 `K` chains and the Reactant extension stack, batch and rebuild an algorithm's state, its
 kernel parameters and, for a looped step, the step in progress, field by
 field: each must be an array, a number, or a struct, tuple or named tuple of these, and a struct
-must be constructible from its fields in order (the default constructor). The state also needs:
+must be constructible from its fields in order (the default constructor). The state is a subtype of
+[`KineticSamplers.AbstractKineticState`](@ref) and also needs:
 
 - fields `θ` (the position), `logp` (its log density, a 0-dimensional array in the state of
   one chain that [`KineticSamplers.init`](@ref) returns, a number in the state a looped step

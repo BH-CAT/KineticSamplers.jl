@@ -301,7 +301,7 @@ compile_rngs(backend, rngs) =
     KineticSamplers.backend_rngs(backend, map(rng -> rng isa ReactantRNG ? rng : copy(rng), rngs))
 
 KineticSamplers.check_traceable(rngs, ::Reactant.ConcreteRArray) = throw(
-    ArgumentError("step! on device arrays runs only inside Reactant.@compile; outside it, call step")
+    ArgumentError("step! on device arrays runs only inside Reactant.@compile; outside it, call run!")
 )
 
 KineticSamplers.check_traceable(rngs, ::TracedRArray) = throw(
@@ -310,7 +310,10 @@ KineticSamplers.check_traceable(rngs, ::TracedRArray) = throw(
             "generator would be fixed when the program compiles"
     )
 )
-KineticSamplers.check_traceable(::AbstractVector{<:ReactantRNG}, ::TracedRArray) = nothing
+const TraceableSource = Union{ReactantRNG, KineticSamplers.ScriptedDraws}
+KineticSamplers.check_traceable(
+    ::Union{TraceableSource, AbstractVector{<:TraceableSource}}, ::TracedRArray
+) = nothing
 
 KineticSamplers.saved_generator(rng::ReactantRNG) =
     KineticSamplers.SavedDeviceRNG(Array(rng.seed), rng.algorithm)
