@@ -110,19 +110,17 @@ function tuner(rule::StepSize, field::Symbol, kernel::KineticKernel, state, targ
     limit isa Union{Nothing, CurvatureCap} || throw(
         ArgumentError("the limit of a StepSize must be a CurvatureCap or nothing, got $limit")
     )
-    if !isnothing(limit)
-        check_one_array(state.θ, "the curvature cap")
-        check_curvature_cap(limit, alg)
-    end
+    isnothing(limit) || check_curvature_cap(limit, alg)
     isnothing(rule.trajectory_steps) || hasproperty(params, :trajectory_length) || throw(
         ArgumentError("trajectory_steps needs a trajectory_length in the params of $(nameof(typeof(alg)))")
     )
     h = host_leaf(getproperty(params, field))
     h isa AbstractFloat || throw(ArgumentError("StepSize tunes a floating-point $field, got $h"))
     target = as_target(target)
-    X = getparams(state)
-    isnothing(limit) || isnothing(target.backend) ||
-        compile_curvature(target, params.inverse_mass, zeros(eltype(X), size(X)), limit.iterations)
+    isnothing(limit) || isnothing(target.backend) || compile_curvature(
+        target, arrays_on(target.backend, params.inverse_mass, one_position(state)),
+        init_buffer(block_ends(limit, state_chains(state)), state, nothing, 1).positions, limit.iterations
+    )
     made = step_size_tuner(
         alg, isnothing(rule.rule) ? default_rule(alg) : rule.rule, h,
         isnothing(rule.target) ? step_size_target(alg) : rule.target, field,
@@ -142,7 +140,7 @@ function check_curvature_cap(limit::CurvatureCap, alg)
 end
 
 recording(tuner::StepSizeTuner, kernel, state; steps = nothing, block = nothing) =
-    isnothing(tuner.limit) ? nothing : block_ends_recording(tuner.limit, state_chains(state))
+    isnothing(tuner.limit) ? nothing : Recording((; ends = block_ends(tuner.limit, state_chains(state))))
 
 # After the inverse mass changed, a capped tuner computes its cap again.
 function restart!!(kernel, tuner::StepSizeTuner, ring, state, target, changed)

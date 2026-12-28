@@ -1,6 +1,7 @@
 using RecursiveArrayTools: ArrayPartition, NamedArrayPartition
 using Reactant: Reactant, @compile, @code_xla, @trace, Sharding
 using ADTypes: AutoReactant
+using LinearAlgebra: eigmax
 
 Reactant.set_default_backend("cpu")
 
@@ -33,6 +34,34 @@ LogDensityProblems.logdensity_and_gradient(g::CorrelatedGaussian, θ) =
 correlated_covariance(g::CorrelatedGaussian) =
     (u = collect(g.u); inv(Diagonal(1 ./ collect(g.σ) .^ 2) - g.c * u * u'))
 
+# `CorrelatedGaussian` with the quartic term `-sum(θ .^ 4) / 12`, so that the Hessian depends on
+# the position, and its own Hessian-vector product.
+struct QuarticGaussian{G}
+    gaussian::G
+end
+LogDensityProblems.dimension(q::QuarticGaussian) = LogDensityProblems.dimension(q.gaussian)
+LogDensityProblems.capabilities(::Type{<:QuarticGaussian}) = LogDensityProblems.LogDensityOrder{1}()
+LogDensityProblems.logdensity(q::QuarticGaussian, θ) = LogDensityProblems.logdensity(q.gaussian, θ) - sum(θ .^ 4) / 12
+function LogDensityProblems.logdensity_and_gradient(q::QuarticGaussian, θ)
+    _, grad = LogDensityProblems.logdensity_and_gradient(q.gaussian, θ)
+    return LogDensityProblems.logdensity(q, θ), grad .- θ .^ 3 ./ 3
+end
+struct QuarticGaussianProducts{Q}
+    quartic::Q
+end
+LogDensityProblems.dimension(q::QuarticGaussianProducts) = LogDensityProblems.dimension(q.quartic)
+LogDensityProblems.capabilities(::Type{<:QuarticGaussianProducts}) = LogDensityProblems.LogDensityOrder{1}()
+LogDensityProblems.logdensity(q::QuarticGaussianProducts, θ) = LogDensityProblems.logdensity(q.quartic, θ)
+LogDensityProblems.logdensity_and_gradient(q::QuarticGaussianProducts, θ) =
+    LogDensityProblems.logdensity_and_gradient(q.quartic, θ)
+KineticSamplers.has_hessian_vector_product(::Type{<:QuarticGaussianProducts}) = true
+function KineticSamplers.logdensity_and_hessian_vector_product(q::QuarticGaussianProducts, θ, v)
+    g = q.quartic.gaussian
+    return LogDensityProblems.logdensity(q, θ), (g.c * sum(g.u .* v)) .* g.u .- v ./ g.σ .^ 2 .- θ .^ 2 .* v
+end
+negative_hessian(q::QuarticGaussian, θ) =
+    (g = q.gaussian; u = collect(g.u); Diagonal(1 ./ collect(g.σ) .^ 2 .+ θ .^ 2) - g.c * u * u')
+
 # The positions in the columns of `v` (and further trailing dimensions) as a vector `a` of 3 and
 # a `2 × 4` matrix `b`, and back.
 partition_arrays(v) =
@@ -61,6 +90,7 @@ function scripted_draws(alg, d, steps, seed)
 end
 arranged(layout, s::ScriptedDraws) = ScriptedDraws(layout(s.normals), s.directions, s.uniforms, s.used)
 partitioned(s::ScriptedDraws) = arranged(partitioned, s)
+Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms, copy(s.used))
 
 @testset "positions made of several arrays" begin
     KineticKernel = KineticSamplers.KineticKernel
@@ -292,11 +322,6 @@ partitioned(s::ScriptedDraws) = arranged(partitioned, s)
         state = KineticSamplers.init([Xoshiro(k) for k in 1:K], ℓ, mclmc, partitioned(Θ))
         for (rule, field, what) in (
                 (
-                    KineticSamplers.LowRankMassAdaptation(; stiff = KineticSamplers.StiffDirections()),
-                    :inverse_mass, "LowRankMassAdaptation with stiff directions",
-                ),
-                (KineticSamplers.StepSize(; limit = KineticSamplers.CurvatureCap()), :step_size, "the curvature cap"),
-                (
                     KineticSamplers.AutocorrelationTrajectory(; coordinates = 5), :trajectory_length,
                     "AutocorrelationTrajectory with a number of coordinates",
                 ),
@@ -399,6 +424,85 @@ partitioned(s::ScriptedDraws) = arranged(partitioned, s)
             fit, flat_fit = (only(KineticSamplers.warmup_history(a).fits.trajectory_length) for a in (adapter, flat_adapter))
             @test rows(fit.coordinates) ≈ flat_fit.coordinates rtol = 1.0e-6
             @test fit.projections ≈ flat_fit.projections rtol = 1.0e-6
+        end
+    end
+
+    quartic(layout) = QuarticGaussian(CorrelatedGaussian(layout(σ)))
+    mclmc = KineticSamplers.MCLMC()
+    factor(m) = stack(i -> KineticSamplers.unwhitened(m, Float64.(1:d .== i)), 1:d)
+    whitened_curvature(m, x) =
+        eigmax(Symmetric(factor(joined_rows(m))' * negative_hessian(quartic(identity), x) * factor(joined_rows(m))))
+
+    @testset "curvatures match the dense Hessian: $what" for (what, layout) in [("vector", identity); layouts]
+        m = low_rank(layout)
+        starts, X = randn(Xoshiro(7), d, K), randn(Xoshiro(8), d, K)
+        coefficients(layout, m) = KineticSamplers.lanczos_coefficients(
+            KineticSamplers.whitened_hessian_products(QuarticGaussianProducts(quartic(layout)), m, layout(X)),
+            layout(starts), 4
+        )
+        for (x, expected) in zip(coefficients(layout, m), coefficients(identity, low_rank(identity)))
+            @test x ≈ expected
+        end
+        ring = randn(Xoshiro(9), d, 3, K)
+        for (ℓq, rtol) in ((quartic(layout), 1.0e-6), (QuarticGaussianProducts(quartic(layout)), 1.0e-9))
+            λ, products = KineticSamplers.largest_curvatures(ℓq, m, layout(ring); iterations = d, slots = 2:3)
+            @test λ ≈ vec([whitened_curvature(m, ring[:, slot, k]) for k in 1:K, slot in 2:3]) rtol = rtol
+            @test products == d * 2K
+            λ, _ = KineticSamplers.largest_curvatures(ℓq, m, layout(ring[:, :, 1]); iterations = d)
+            @test λ ≈ [whitened_curvature(m, ring[:, slot, 1]) for slot in 1:3] rtol = rtol
+        end
+    end
+
+    stiff_settings = (; draws = 2, directions = 2, block = 5, iterations = 4)
+    capped(stiff) = KineticSamplers.Adaptation(
+        400; block = 10, inverse_mass = KineticSamplers.LowRankMassAdaptation(; stiff),
+        step_size = KineticSamplers.StepSize(; limit = KineticSamplers.CurvatureCap()),
+        trajectory_length = KineticSamplers.AutocorrelationTrajectory()
+    )
+
+    @testset "a warmup with a curvature cap and stiff directions follows that of the flat vector: $what, $products" for (what, layout) in layouts,
+            products in ("the target's", "the user's")
+        scripts() = [scripted_draws(mclmc, d, 501, 70 + 3k) for k in 1:K]
+        function warm(layout)
+            ℓq = QuarticGaussianProducts(quartic(layout))
+            function hvp(θ, V)
+                @test typeof(θ) == typeof(layout(ones(d)))
+                return KineticSamplers.negative_hessian_products(KineticSamplers.Target(ℓq), θ)(θ, V)
+            end
+            stiff = products == "the user's" ? KineticSamplers.StiffDirections(hvp; stiff_settings...) :
+                KineticSamplers.StiffDirections(; stiff_settings...)
+            kernel = KineticKernel(mclmc, isokinetic(LowRankInverseMass(layout(ones(d)); rank = 5)))
+            return warmed(map(s -> arranged(layout, s), scripts()), ℓq, kernel, capped(stiff), layout(Θ))
+        end
+        flat_state, flat_kernel, flat_adapter = warm(identity)
+        state, kernel, adapter = warm(layout)
+        cap, flat_cap = (last(KineticSamplers.warmup_history(a).fits.step_size) for a in (adapter, flat_adapter))
+        @test cap.curvatures ≈ flat_cap.curvatures rtol = 1.0e-5
+        @test cap.step_size_cap ≈ flat_cap.step_size_cap rtol = 1.0e-5
+        @test adapter.tuners.inverse_mass.fit.stiff.curvatures ≈ flat_adapter.tuners.inverse_mass.fit.stiff.curvatures rtol = 1.0e-5
+        @test dense(kernel.params.inverse_mass) ≈ dense(flat_kernel.params.inverse_mass) rtol = 1.0e-5
+        @test kernel.params.step_size ≈ flat_kernel.params.step_size rtol = 1.0e-5
+        @test state.logp ≈ flat_state.logp rtol = 1.0e-4
+    end
+
+    @testset "the bias check follows that of the flat vector: $mass, $what" for mass in ("diagonal", "low rank"),
+            (what, layout) in layouts
+        check = KineticSamplers.BiasCheck(; steps = 200, batch = 20, focus = [2, 7])
+        function measured(layout)
+            m = mass == "diagonal" ? layout(σ .^ 2) : low_rank(layout)
+            kernel = KineticKernel(mclmc, isokinetic(m))
+            ℓl = PartitionGaussian(layout(σ))
+            sources = [arranged(layout, scripted_draws(mclmc, d, 501, 90 + 3k)) for k in 1:K]
+            state = KineticSamplers.init(sources, ℓl, kernel, layout(Θ))
+            return KineticSamplers.measure_bias(sources, ℓl, kernel, state, check)
+        end
+        estimate, expected = measured(layout), measured(identity)
+        @test estimate.ratio ≈ expected.ratio rtol = 1.0e-6
+        @test estimate.excess ≈ expected.excess rtol = 1.0e-6
+        for name in (:worst_mean, :worst_variance)
+            @test estimate[name].monitored == expected[name].monitored
+            @test estimate[name].bias ≈ expected[name].bias rtol = 1.0e-6
+            @test estimate[name].tolerance == expected[name].tolerance
         end
     end
 
@@ -568,6 +672,56 @@ partitioned(s::ScriptedDraws) = arranged(partitioned, s)
             @test !(Array(m.vals) ≈ ones(4))
             @test diag(dense(m)) ≈ diag(correlated_covariance(CorrelatedGaussian(σ))) rtol = 0.5
             @test all(isfinite, Array(state.logp))
+        end
+    end
+
+    @testset "a compiled warmup with a curvature cap and stiff directions keeps the layout of a split position" begin
+        devices = Reactant.addressable_devices()
+        if length(devices) < 2
+            @warn "Not enough addressable devices to test split positions"
+        else
+            mesh = Sharding.Mesh(reshape(devices[1:2], 2), (:x,))
+            split(dims...) = Sharding.NamedSharding(mesh, dims)
+            rΘ = partitioned(Θ)
+            rΘ = NamedArrayPartition(;
+                a = Reactant.to_rarray(rΘ.a; sharding = split(nothing, nothing)),
+                b = Reactant.to_rarray(rΘ.b; sharding = split(nothing, :x, nothing))
+            )
+            target = KineticSamplers.Target(quartic(partitioned); backend = AutoReactant())
+            rngs = [Reactant.ReactantRNG(Reactant.to_rarray(rand(Xoshiro(k), UInt64, 2))) for k in 1:K]
+            kernel = KineticKernel(mclmc, isokinetic(LowRankInverseMass(partitioned(ones(d)); rank = 5)))
+            state = KineticSamplers.init(rngs, target, kernel, rΘ)
+            adaptation = capped(KineticSamplers.StiffDirections(; stiff_settings...))
+            adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state; check = false)
+            programs = Set(keys(target.programs))
+            @test issubset((:curvature, :hvp), first.(programs))
+            kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
+            @test Set(keys(target.programs)) == programs
+            m = kernel.params.inverse_mass
+            halves(x) = x.b.sharding.device_to_array_slices
+            @test halves(m.stds) == [(1:2, 1:2), (1:2, 3:4)] && halves(m.vecs) == [(1:2, 1:2, 1:5), (1:2, 3:4, 1:5)]
+            @test halves(state.θ) == halves(rΘ)
+
+            held = KineticSamplers.recording(adapter.tuners.step_size, kernel, state)
+            KineticSamplers.run!(rngs, target, kernel, state, 100; record = (;), block = 50, recording = held)
+            ring = held.buffers.ends.positions
+            slots = size(ring.a, 2)
+            @test halves(ring) == [(1:2, 1:2, 1:slots, 1:K), (1:2, 3:4, 1:slots, 1:K)]
+            λ, _ = KineticSamplers.largest_curvatures(target, m, ring; slots = 1:2)
+            X = reshape(vcat(Array(ring.a), reshape(Array(ring.b), 8, slots, K)), d, slots, K)
+            @test λ ≈ vec([whitened_curvature(m, X[:, slot, k]) for k in 1:K, slot in 1:2]) rtol = 1.0e-6
+            hlo = map(p -> string(Reactant.XLA.get_hlo_modules(p.exec)), [p for (key, p) in target.programs if first(key) in (:curvature, :hvp)])
+            @test length(hlo) == 2 && !any(contains("all-gather"), hlo)
+
+            θ, V = partitioned(Θ[:, 1]), partitioned(vecs)
+            products = KineticSamplers.negative_hessian_products(target, m.stds)(θ, V)
+            @test flat(products) ≈ negative_hessian(quartic(identity), Θ[:, 1]) * vecs
+
+            estimate = KineticSamplers.measure_bias(
+                rngs, target, kernel, state, KineticSamplers.BiasCheck(; steps = 100, batch = 50)
+            )
+            @test isfinite(estimate.ratio)
+            @test halves(state.θ) == halves(rΘ)
         end
     end
 

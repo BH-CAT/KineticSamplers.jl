@@ -828,15 +828,15 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         @test (QUARTIC_PRODUCTS[] > calls) == (ℓ isa QuarticProducts)
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())
         λ, num_products =
-            KineticSamplers.largest_curvatures(target, M, X; iterations = d, width = 2)
+            KineticSamplers.largest_curvatures(target, M, X; iterations = d)
         @test λ ≈ [eigmax(whitened_hessian(x)) for x in eachcol(X)] rtol = 1.0e-10
-        @test num_products == d * 2 * 2
+        @test num_products == d * 3
         @test first(only(keys(target.programs))) === :curvature
         # Too few steps to converge, so the estimates depend on the starts, which come from `rng`:
-        # each group of columns draws its own.
+        # each slot and chain draws its own.
         short(rng) = first(
             KineticSamplers.largest_curvatures(
-                target, M, X[:, [1, 1, 1, 1]]; iterations = 2, width = 2, rng
+                target, M, reshape(X[:, [1, 1, 1, 1]], d, 2, 2); iterations = 2, rng
             )
         )
         estimates = short(Xoshiro(1))
@@ -879,11 +879,11 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         explicit(θ, V) = V ./ scales .^ 2
         settings = (; draws = 2, directions = 2, block = 4, iterations = 5)
         given = KineticSamplers.StiffDirections(explicit; settings...)
-        @test KineticSamplers.stiff_with_products(given, target) === given
+        @test KineticSamplers.stiff_with_products(given, target, zeros(d)) === given
         stiff =
             KineticSamplers.stiff_with_products(
             KineticSamplers.StiffDirections(; settings...),
-            target
+            target, zeros(d)
         )
         θ, V = randn(Xoshiro(1), d), randn(Xoshiro(2), d, 4)
         @test stiff.hvp(θ, V) ≈ explicit(θ, V) rtol = 1.0e-12
@@ -1095,8 +1095,7 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
             Array(run.positions)[:, end, :]
         end
         @test count(==(:block), first.(keys(target.programs))) == 1
-        X, chains = KineticSamplers.ring_positions(ring)
-        @test chains == K && X == reshape(stack((ends[3], ends[2]); dims = 2), d, :)
+        @test Array(ring.buffers.ends.positions) == stack((ends[3], ends[2]); dims = 2)
         kernel = KineticSamplers.restart!!(kernel, steps, ring, state, target, (:inverse_mass,))
         @test only(steps.caps).step_size_cap ≈ 1.2 * sqrt(d) * minimum(scales) rtol = 1.0e-6
     end
@@ -1481,17 +1480,19 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         seeds() = [ReactantRNG(Reactant.to_rarray(UInt64[k, 3k])) for k in 1:K]
         start() = KineticSamplers.init_state([Xoshiro(k) for k in 1:K], target, alg, Θ)
         _, plain = advanced(seeds(), target, alg, params, start(), n)
-        J = KineticSamplers.monitored_count(params.inverse_mass)
-        center = collect(range(-1.0, 1.0; length = J))
+        r = length(params.inverse_mass.vals)
+        center = (; coordinates = collect(range(-1.0, 1.0; length = d)), projections = collect(range(-0.5, 0.5; length = r)))
         recorder = KineticSamplers.MonitoredMoments(center, params.inverse_mass, KineticSamplers.Device())
         _, moments = advanced(seeds(), target, alg, params, start(), n; record = (; recorder))
         positions = Array(plain.positions)
-        Y = stack(
-            k -> KineticSamplers.monitored_coordinates(params.inverse_mass, positions[:, :, k]),
-            1:K
-        ) .- center
-        @test Array(moments.sums) ≈ dropdims(sum(Y; dims = 2); dims = 2)
-        @test Array(moments.square_sums) ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
+        for k in 1:K
+            Y = KineticSamplers.monitored_coordinates(params.inverse_mass, positions[:, :, k])
+            for name in (:coordinates, :projections)
+                y = Y[name] .- center[name]
+                @test Array(moments.sums[name])[:, k] ≈ vec(sum(y; dims = 2))
+                @test Array(moments.square_sums[name])[:, k] ≈ vec(sum(abs2, y; dims = 2))
+            end
+        end
     end
 
     @testset "warmups written as loops compile one block: $name, $shape" for
@@ -1562,9 +1563,15 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         recorder = KineticSamplers.MonitoredMoments(nothing, inverse_mass, KineticSamplers.Device())
         _, moments = advanced(seeds(), target, alg, params, start(), n; record = (; recorder))
         positions = Array(plain.positions)
-        Y = stack(k -> KineticSamplers.monitored_coordinates(inverse_mass, positions[:, :, k]), 1:K)
-        @test Array(moments.sums) ≈ dropdims(sum(Y; dims = 2); dims = 2)
-        @test Array(moments.square_sums) ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
+        for k in 1:K
+            Y = KineticSamplers.leaves(KineticSamplers.monitored_coordinates(inverse_mass, positions[:, :, k]))
+            sums, square_sums = map(KineticSamplers.leaves, (moments.sums, moments.square_sums))
+            @test length(sums) == length(Y)
+            for (s, q, y) in zip(sums, square_sums, Y)
+                @test Array(s)[:, k] ≈ vec(sum(y; dims = 2))
+                @test Array(q)[:, k] ≈ vec(sum(abs2, y; dims = 2))
+            end
+        end
         # The coupled runs take the step size and the substeps as traced numbers: one block
         # program serves every round. At h = 0.4 the stiff coordinate's variance bias is a clear
         # excess in runs of 800 steps.

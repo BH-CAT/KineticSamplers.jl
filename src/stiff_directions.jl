@@ -2,9 +2,11 @@
     StiffDirections(hvp=nothing; draws=2, directions=8, block=directions + 8, iterations=3,
                     power=8, level=1)
 
-Stiff directions added by a [`LowRankMassAdaptation`](@ref) to each of its estimates. `hvp(θ, V)` returns the Hessian of the negative log
-density at `θ` times each column of the matrix `V`; under Reactant it must trace. Without
-`hvp`, the fit takes the product from its [`KineticSamplers.Target`](@ref) (see
+Stiff directions added by a [`LowRankMassAdaptation`](@ref) to each of its estimates. `hvp(θ, V)`
+returns the Hessian of the negative log density at `θ` times each column of the matrix `V`, both
+on the host. For positions made of several arrays (see [`KineticSamplers.arrays`](@ref)), `θ` is
+such a position, and `V` and the result are ones whose arrays have a trailing dimension of the
+directions. Without `hvp`, the fit takes the product from its [`KineticSamplers.Target`](@ref) (see
 [`KineticSamplers.has_hessian_vector_product`](@ref)).
 
 In the coordinates whitened by the estimate, a block of `block` orthonormal columns takes
@@ -61,17 +63,24 @@ stiff_slots(::Nothing) = 0
 stiff_slots(stiff::StiffDirections) = stiff.directions
 
 """
-    stiff_with_products(stiff, target::Target)
+    stiff_with_products(stiff, target::Target, like)
 
 `stiff`, or for [`StiffDirections`](@ref) without a Hessian-vector product the same directions
-with the product of `target` (see `KineticSamplers.negative_hessian_products`).
+with the product of `target`, laid out on the devices as the position `like` (see
+`KineticSamplers.negative_hessian_products`).
 """
-stiff_with_products(stiff, target) = stiff
+stiff_with_products(stiff, target, like) = stiff
+stiff_with_products(stiff::StiffDirections{Nothing}, target, like) =
+    with_hvp(stiff, negative_hessian_products(target, like))
 
-stiff_with_products(stiff::StiffDirections{Nothing}, target) = StiffDirections(
-    negative_hessian_products(target), stiff.draws, stiff.directions,
-    stiff.block, stiff.iterations, stiff.power, stiff.level
+with_hvp(stiff::StiffDirections, hvp) = StiffDirections(
+    hvp, stiff.draws, stiff.directions, stiff.block, stiff.iterations, stiff.power, stiff.level
 )
+
+# `stiff` with a Hessian-vector product on positions like `like` joined into vectors.
+on_joined(::Nothing, like) = nothing
+on_joined(stiff::StiffDirections, like) =
+    with_hvp(stiff, (θ, V) -> joined_rows(stiff.hvp(split_rows(θ, like), split_rows(V, like))))
 
 check_stiff_products(stiff) = nothing
 

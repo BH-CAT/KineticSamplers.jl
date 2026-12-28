@@ -36,11 +36,9 @@ and `NamedArrayPartition`, so the chains of a `NamedArrayPartition` position are
 shape and, under Reactant, its sharding. The inverse mass of a [`WalnutsParams`](@ref) or
 [`IsokineticParams`](@ref) is then a position like the chains' positions, or a
 [`LowRankInverseMass`](@ref) whose directions are such positions,
-`LowRankInverseMass(diagonal; rank)` for a position `diagonal`. In the warmup of an
-[`Adaptation`](@ref), give the rule `step_size = StepSize()`: the [`CurvatureCap`](@ref) of the
-default needs positions that are one array, as do the stiff directions of a
-[`LowRankMassAdaptation`](@ref) and an [`AutocorrelationTrajectory`](@ref) with a number of
-`coordinates`.
+`LowRankInverseMass(diagonal; rank)` for a position `diagonal`. An
+[`AutocorrelationTrajectory`](@ref) with a number of `coordinates` needs positions that are one
+array.
 
 ```@docs
 arrays

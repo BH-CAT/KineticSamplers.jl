@@ -102,8 +102,9 @@ fitted_mass(fit::LowRankFit) = split_mass(fit.inverse_mass, fit.like)
 # another, and back. For vector positions both share the memory of `m`.
 joined_mass(m::LowRankInverseMass{<:Any, <:AbstractMatrix}) = m
 joined_mass(m::LowRankInverseMass) = LowRankInverseMass(
-    vcat(map(vec, leaves(m.stds))...), vcat(map(direction_columns, leaves(m.vecs))...), m.vals
+    vcat(map(vec, leaves(m.stds))...), joined_rows(m.vecs), m.vals
 )
+joined_rows(V) = vcat(map(direction_columns, leaves(V))...)
 split_mass(m::LowRankInverseMass, like) =
     LowRankInverseMass(split_rows(m.stds, like), split_rows(m.vecs, like), m.vals)
 
@@ -518,26 +519,36 @@ function mass_tuner(rule, kernel::KineticKernel, state, target, steps)
                 "KineticSamplers.fit_inverse_mass!!"
         )
     )
-    check_positions(rule, state.θ)
     mass_recording(rule, kernel, state, steps, steps)
     (; backend) = as_target(target)
     placed = arrays_on(backend, kernel.params.inverse_mass, one_position(state))
     kernel = with_params(kernel, (; inverse_mass = placed))
     made = InverseMassTuner(rule, steps, init_inverse_mass(rule, kernel.params.inverse_mass))
-    compile_products(as_target(target), rule, getparams(state))
+    compile_products(as_target(target), rule, placed)
     return with_fitted_mass(kernel, made, target), made
 end
 
-check_positions(rule, θ) = nothing
-check_positions(::LowRankMassAdaptation{<:Any, <:StiffDirections}, θ) =
-    check_one_array(θ, "LowRankMassAdaptation with stiff directions")
-
-compile_products(target, rule, Θ) = nothing
-function compile_products(target, rule::LowRankMassAdaptation, Θ)
+compile_products(target, rule, inverse_mass) = nothing
+function compile_products(target, rule::LowRankMassAdaptation, inverse_mass)
     (; stiff) = rule
     (isnothing(target.backend) || !(stiff isa StiffDirections{Nothing})) && return nothing
-    d = size(Θ, 1)
-    return compile_hessian_products(target, zeros(eltype(Θ), d), zeros(eltype(Θ), d, stiff.block))
+    like = scale_position(inverse_mass)
+    θ = map_arrays(a -> zeros(eltype(a), size(a)), like)
+    V = map_arrays(a -> zeros(eltype(a), size(a)..., stiff.block), like)
+    return compile_hessian_products(target, θ, V, like)
+end
+
+# `rule` with its Hessian-vector products from `target`, laid out on the devices as the position
+# `like`.
+rule_with_products(rule, target, like) = rule
+function rule_with_products(
+        rule::LowRankMassAdaptation{T, <:StiffDirections{Nothing}, D}, target, like
+    ) where {T, D}
+    stiff = stiff_with_products(rule.stiff, as_target(target), like)
+    return LowRankMassAdaptation{T, typeof(stiff), D}(
+        rule.gamma, rule.eigval_cutoff, rule.max_wide, stiff, rule.record_every, rule.discard,
+        rule.min_draws, rule.max_fit_draws
+    )
 end
 
 function recording(tuner::InverseMassTuner, kernel, state; steps = nothing, block = nothing)
@@ -549,7 +560,8 @@ end
 online(::InverseMassTuner) = false
 
 function fit!!(kernel, tuner::InverseMassTuner, recording, target)
-    (; rule, fit) = tuner
+    (; fit) = tuner
+    rule = rule_with_products(tuner.rule, target, scale_position(kernel.params.inverse_mass))
     tuner.fit = fit_inverse_mass!!(rule, target, fit_recorded(rule, recording), fit)
     return with_fitted_mass(kernel, tuner, target)
 end
@@ -633,12 +645,12 @@ function fit_inverse_mass!!(rule::LowRankMassAdaptation, target, recorded, previ
     check_fit_chains(rule, K)
     held * K >= rule.min_draws || return previous
     selected = fit_selection(held, min(rule.max_fit_draws ÷ K, held))
-    stiff = stiff_with_products(rule.stiff, isnothing(target) ? nothing : as_target(target))
+    stiff = stiff_with_products(rule.stiff, isnothing(target) ? nothing : as_target(target), previous.like)
     return LowRankFit(
         fit_low_rank(
             rule, select_steps(draws, selected), select_steps(grads, selected),
             collect(eachindex(selected)), length(selected), previous.inverse_mass,
-            previous.stiff; stiff, value_type = eltype(previous.inverse_mass.stds)
+            previous.stiff; stiff = on_joined(stiff, previous.like), value_type = eltype(previous.inverse_mass.stds)
         )..., previous.like
     )
 end

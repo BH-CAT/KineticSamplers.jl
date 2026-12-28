@@ -20,12 +20,15 @@ using KineticSamplers: MCLMC, IsokineticParams, LowRankInverseMass
         _, plain = run_chains(rngs(), target, MCLMC(), params, chains, 50)
         recorder = KineticSamplers.MonitoredMoments(nothing, inverse_mass, KineticSamplers.Device())
         _, moments = run_chains(rngs(), target, MCLMC(), params, chains, 50; record = (; recorder))
-        Y = stack(
-            k -> KineticSamplers.monitored_coordinates(inverse_mass, plain.positions[:, :, k]), 1:K
-        )
-        @test size(moments.sums) == (KineticSamplers.monitored_count(inverse_mass), K)
-        @test moments.sums ≈ dropdims(sum(Y; dims = 2); dims = 2)
-        @test moments.square_sums ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
+        for k in 1:K
+            Y = KineticSamplers.leaves(KineticSamplers.monitored_coordinates(inverse_mass, plain.positions[:, :, k]))
+            sums, square_sums = map(KineticSamplers.leaves, (moments.sums, moments.square_sums))
+            @test length(sums) == length(Y)
+            for (s, q, y) in zip(sums, square_sums, Y)
+                @test Array(s)[:, k] ≈ vec(sum(y; dims = 2))
+                @test Array(q)[:, k] ≈ vec(sum(abs2, y; dims = 2))
+            end
+        end
     end
 
     kernel(params) = KineticSamplers.KineticKernel(MCLMC(), params)

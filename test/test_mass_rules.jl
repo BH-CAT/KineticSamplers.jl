@@ -503,7 +503,7 @@ low_rank_fit(rule, draws, grads, previous) = KineticSamplers.fit_low_rank(
             KineticSamplers.logdensity_and_hessian_vector_product(Quartic(A), x, V[:, 1])
         )
         @test_throws "pass `hvp` to StiffDirections" KineticSamplers.negative_hessian_products(
-            KineticSamplers.Target(Quartic(A))
+            KineticSamplers.Target(Quartic(A)), x
         )
         # The fallback through the dense Hessian of a log density of order 2.
         dense = Quartic(A; order = 2)
@@ -512,13 +512,13 @@ low_rank_fit(rule, draws, grads, previous) = KineticSamplers.fit_low_rank(
         logp, Hv = KineticSamplers.logdensity_and_hessian_vector_product(dense, x, V[:, 1])
         @test logp == LogDensityProblems.logdensity(dense, x)
         @test Hv ≈ -(quartic_hessian(dense, x) * V[:, 1]) rtol = 1.0e-12
-        @test KineticSamplers.negative_hessian_products(KineticSamplers.Target(dense))(x, V) ≈
+        @test KineticSamplers.negative_hessian_products(KineticSamplers.Target(dense), x)(x, V) ≈
             quartic_hessian(dense, x) * V rtol = 1.0e-12
         # A log density's own product.
         own = QuarticProducts(Quartic(A))
         @test KineticSamplers.has_hessian_vector_product(own)
         calls = QUARTIC_PRODUCTS[]
-        @test KineticSamplers.negative_hessian_products(KineticSamplers.Target(own))(x, V) ≈
+        @test KineticSamplers.negative_hessian_products(KineticSamplers.Target(own), x)(x, V) ≈
             quartic_hessian(dense, x) * V rtol = 1.0e-12
         @test QUARTIC_PRODUCTS[] == calls + 3
     end
@@ -533,10 +533,10 @@ low_rank_fit(rule, draws, grads, previous) = KineticSamplers.fit_low_rank(
         settings = (; directions = 2, block = 6)
         θ, V = randn(Xoshiro(20), dim), randn(Xoshiro(21), dim, 3)
         target = KineticSamplers.Target(gaussian)
-        default = KineticSamplers.stiff_with_products(KineticSamplers.StiffDirections(; settings...), target)
+        default = KineticSamplers.stiff_with_products(KineticSamplers.StiffDirections(; settings...), target, θ)
         @test default.hvp(θ, V) == explicit(θ, V)
         given = KineticSamplers.StiffDirections(explicit; settings...)
-        @test KineticSamplers.stiff_with_products(given, target) === given
+        @test KineticSamplers.stiff_with_products(given, target, θ) === given
         function stiff_warmup(stiff, ℓ)
             rngs = [Xoshiro(100 + k) for k in 1:K]
             kernel = KineticKernel(MCLMC(), IsokineticParams(0.5, sqrt(dim), LowRankInverseMass(ones(dim); rank = 12)))

@@ -17,52 +17,82 @@ end
 """
     lanczos_coefficients(apply, start, iterations)
 
-For each column `p` of `start`, the tridiagonal matrix of `m = min(iterations, d)` Lanczos
-steps with full reorthogonalization, started at that column, for a symmetric operator `A_p`:
-its diagonal `α[:, p]` and off-diagonal `β[:, p]`, of which the first `steps[p]` and
-`steps[p] - 1` hold the steps taken. `apply(V)` returns the matrix whose column `p` is
-`A_p V[:, p]`, so the operators of all columns are applied in one call. A column whose Krylov
-space is exhausted stops early and then passes zero vectors to `apply`. Returns
-`(α, β, steps)`; under Reactant the steps are one traced loop.
+For each chain `p` of the stacked positions `start`, the tridiagonal matrix of
+`m = min(iterations, d)` Lanczos steps with full reorthogonalization, started at that position,
+for a symmetric operator `A_p`: its diagonal `α[:, p]` and off-diagonal `β[:, p]`, of which the
+first `steps[p]` and `steps[p] - 1` hold the steps taken. `apply(V)` returns the stacked
+positions whose chain `p` is `A_p` times that of `V`, so the operators of all chains are applied
+in one call. A chain whose Krylov space is exhausted stops early and then passes zeros to
+`apply`. Returns `(α, β, steps)`; under Reactant the steps are one traced loop.
 """
 function lanczos_coefficients(apply, start, iterations)
     iterations >= 1 || throw(ArgumentError("iterations must be at least 1, got $iterations"))
-    d, P = size(start)
-    T = eltype(start)
-    m = min(iterations, d)
-    basis = fill!(similar(start, (d, m, P)), 0)
-    α = fill!(similar(start, (m, P)), 0)
-    β = fill!(similar(start, (m, P)), 0)
-    steps = fill!(similar(start, Int, (1, P)), m)
-    V = start ./ sqrt.(sum(abs2, start; dims = 1))
+    a = first(leaves(start))
+    P = chain_count(start)
+    m = min(iterations, sum(length, leaves(start)) ÷ P)
+    basis = map_arrays(start) do v
+        fill!(similar_axes(axs -> (Base.front(axs)..., Base.OneTo(m), last(axs)), v, eltype(v)), 0)
+    end
+    α = fill!(similar(a, (m, P)), 0)
+    β = fill!(similar(a, (m, P)), 0)
+    steps = fill!(similar(a, Int, P), m)
+    V = scale_chains(start, inv.(sqrt.(chain_dots(start, start))))
     j = traced(0)
     @trace track_numbers = false while j < m
         j += 1
-        basis[:, j, :] = V
-        W = apply(V)
-        a = sum(W .* V; dims = 1)
-        for _ in 1:2
-            overlaps = sum(basis .* reshape(W, d, 1, P); dims = 1)
-            W = W .- dropdims(sum(basis .* overlaps; dims = 2); dims = 2)
-        end
-        b = sqrt.(sum(abs2, W; dims = 1))
-        running = j .<= steps
-        α[j, :] = vec(ifelse.(running, a, zero(T)))
-        exhausted = b .<= sqrt(eps(T)) .* maximum(abs, α; dims = 1)
-        β[j, :] = vec(ifelse.(running, b, zero(T)))
-        stopping = running .& (exhausted .| (j == m))
-        steps = ifelse.(stopping, j, steps)
-        V = ifelse.(running .& .!stopping, W ./ b, zero(T))
+        V, steps = lanczos_step!(basis, α, β, apply, V, steps, j)
     end
-    return α, β, vec(steps)
+    return α, β, steps
+end
+
+# Lanczos step `j` of `lanczos_coefficients` from the unit vectors `V`: the next ones, zero for
+# a chain that has stopped, and `steps`, with `j` for the chains that stop here.
+function lanczos_step!(basis, α, β, apply, V, steps, j)
+    T = eltype(α)
+    foreach((b, v) -> write_step!(b, j, v, steps), leaves(basis), leaves(V))
+    W = apply(V)
+    a = chain_dots(W, V)
+    for _ in 1:2
+        W = orthogonal_part(basis, W)
+    end
+    b = sqrt.(chain_dots(W, W))
+    running = j .<= steps
+    α[j, :] = ifelse.(running, a, zero(T))
+    β[j, :] = ifelse.(running, b, zero(T))
+    exhausted = b .<= sqrt(eps(T)) .* vec(maximum(abs, α; dims = 1))
+    stopping = running .& (exhausted .| (j == size(α, 1)))
+    going = running .& .!stopping
+    return scale_chains(W, ifelse.(going, inv.(b), zero(T))), ifelse.(stopping, j, steps)
+end
+
+# The dot product of each chain's positions in the stacked positions `X` and `Y`, and `X` with
+# each chain multiplied by its number in `s`.
+chain_dots(X, Y) = sum(
+    map((x, y) -> vec(sum(x .* y; dims = ntuple(identity, ndims(x) - 1))), leaves(X), leaves(Y))
+)
+scale_chains(X, s) = map_arrays(x -> x .* chain_row(s, x), X)
+
+# `W` minus its projection on `basis`, whose arrays have a dimension of the basis vectors before
+# that of the chains.
+function orthogonal_part(basis, W)
+    overlaps = sum(
+        map(leaves(basis), leaves(W)) do b, w
+            dims = ntuple(identity, ndims(w) - 1)
+            dropdims(sum(b .* reshape(w, Base.front(size(w))..., 1, size(w, ndims(w))); dims); dims)
+        end
+    )
+    return map_arrays(W, basis) do w, b
+        coefficients = reshape(overlaps, ntuple(_ -> 1, ndims(w) - 1)..., size(overlaps)...)
+        w .- dropdims(sum(b .* coefficients; dims = ndims(w)); dims = ndims(w))
+    end
 end
 
 """
     largest_eigenvalues(apply, start, iterations)
 
-For each column `p` of `start`, an estimate of the largest eigenvalue of a symmetric operator
-`A_p` by `iterations` Lanczos steps with full reorthogonalization started at that column (see
-`lanczos_coefficients`).
+For each chain `p` of the stacked positions `start`, an estimate of the largest eigenvalue of a
+symmetric operator `A_p` by `iterations` Lanczos steps with full reorthogonalization started at
+that position (see `lanczos_coefficients`).
 """
 largest_eigenvalues(apply, start, iterations) =
     tridiagonal_eigmax(lanczos_coefficients(apply, start, iterations)...)
@@ -79,38 +109,45 @@ mass_scale(inv_mass::LowRankInverseMass) = inv_mass.stds
 """
     whitened_hessian_products(ℓ, inverse_mass, X)
 
-The function `V ->` the matrix whose column `p` is `Lᵀ H(x_p) L V[:, p]`, for `H` the Hessian
-of the negative log density `ℓ` at the column `x_p` of `X` and `L` the factor of
-`inverse_mass` (see `whitened`), on the host. The products of `H` are
-[`KineticSamplers.logdensity_and_hessian_vector_product`](@ref) if `ℓ` has them (see
-[`KineticSamplers.has_hessian_vector_product`](@ref)), and otherwise central differences of the
-gradients of `ℓ`: with `u = L v`, `H u ≈ (∇(x - t u) - ∇(x + t u)) / 2t` for the gradient `∇`
-of the log density. The step is `t = ∛ε (1 + ‖x ./ s‖)`, with `ε` the machine epsilon of the
-positions and `s` the diagonal scale of `inverse_mass`, so that the perturbation, of size `t`
-in the whitened coordinates, is the step of a central difference relative to the size of the
-position in nearly whitened coordinates: it balances the truncation error, of order `t²`,
-against the rounding error, of order `ε / t`.
+The function `V ->` the stacked positions whose chain `p` is `Lᵀ H(x_p) L v_p`, for `v_p` that
+of `V`, `H` the Hessian of the negative log density `ℓ`, `x_p` the position of chain `p` of `X`
+and `L` the factor of `inverse_mass` (see `whitened`), on the host.
 """
 function whitened_hessian_products(ℓ, inverse_mass, X)
-    Base.require_one_based_indexing(X)
-    if has_hessian_vector_product(ℓ)
-        products(U) = -stack(axes(X, 2)) do p
-            last(logdensity_and_hessian_vector_product(ℓ, X[:, p], U[:, p]))
-        end
-        return V -> whitened_products(products, inverse_mass, V)
-    end
-    T = float(eltype(X))
-    t = cbrt(eps(T)) .* (1 .+ map(norm, eachcol(X ./ mass_scale(inverse_mass))))'
-    gradients(Y) = stack(p -> last(logdensity_and_gradient(ℓ, Y[:, p])), axes(Y, 2))
-    differences(U) = (gradients(X .- t .* U) .- gradients(X .+ t .* U)) ./ (2 .* t)
-    return V -> whitened_products(differences, inverse_mass, V)
+    chains = trailing_axis(X)
+    each = map(p -> negative_hessian_product(ℓ, inverse_mass, trailing_slice(X, p)), chains)
+    products(U) = stack_chains(map((product, p) -> product(trailing_slice(U, p)), each, chains))
+    return V -> whitened_products(products, inverse_mass, V)
+end
+
+"""
+    negative_hessian_product(ℓ, inverse_mass, x)
+
+The function `u -> H u` for the Hessian `H` of the negative log density `ℓ` at the position `x`
+of one chain, on the host: [`KineticSamplers.logdensity_and_hessian_vector_product`](@ref) if
+`ℓ` has it (see [`KineticSamplers.has_hessian_vector_product`](@ref)), and otherwise a central
+difference of the gradient `∇` of the log density, `H u ≈ (∇(x - t u) - ∇(x + t u)) / 2t`. The
+step is `t = ∛ε (1 + ‖x ./ s‖)`, with `ε` the machine epsilon of the position and `s` the
+diagonal scale of `inverse_mass`: for `u = L v` with a unit vector `v`, the perturbation, of size
+`t` in the whitened coordinates, is the step of a central difference relative to the size of the
+position in nearly whitened coordinates. It balances the truncation error, of order `t²`,
+against the rounding error, of order `ε / t`.
+"""
+function negative_hessian_product(ℓ, inverse_mass, x)
+    has_hessian_vector_product(ℓ) &&
+        return u -> -last(logdensity_and_hessian_vector_product(ℓ, x, u))
+    t = cbrt(eps(float(eltype(x)))) * (1 + norm(x ./ mass_scale(inverse_mass)))
+    # A copy: the log density may return the same array at every call.
+    gradient(y) = copy(last(logdensity_and_gradient(ℓ, y)))
+    return u -> (gradient(x .- t .* u) .- gradient(x .+ t .* u)) ./ (2 * t)
 end
 
 """
     whitened_products(products, inverse_mass, V)
 
-`Lᵀ A L V` for the factor `L` of `inverse_mass` (see `whitened`) and the operator `A` with
-`products(U) = A U`: the products of a Hessian in the coordinates the inverse mass whitens.
+`Lᵀ A L V` for the stacked positions `V`, the factor `L` of `inverse_mass` (see `whitened`) and
+the operator `A` with `products(U) = A U`: the products of a Hessian in the coordinates the
+inverse mass whitens.
 """
 whitened_products(products, inverse_mass, V) =
     whitened(inverse_mass, products(unwhitened(inverse_mass, V)))
@@ -128,50 +165,61 @@ const HESSIAN_VECTOR_GRADIENTS = 2
 to_backend(::Nothing, x) = x
 
 """
-    curvature_coefficients(target::Target, inverse_mass, X, rng, iterations)
+    curvature_coefficients(target::Target, inverse_mass, positions, slot, rng, iterations)
 
-The `lanczos_coefficients` of the whitened Hessians of the negative log density of
-`target` at the columns of `X` (on the host), started at normal vectors drawn from `rng`, a
-generator of the backend of `target`, on that backend, returned on the host. On the host the products come from
-`whitened_hessian_products`; with Reactant the whole Lanczos iteration is one compiled
-program, and so are the products: those of the log density if it has them (see
+The `lanczos_coefficients` of the whitened Hessians of the negative log density of `target` at
+the chains' positions in slot `slot` of `positions` (see `slot_positions`), started at normal
+draws from `rng`, a generator of the backend of `target`, on that backend, returned on the host.
+On the host the products come from `whitened_hessian_products`; with Reactant the whole Lanczos
+iteration, from the positions on the devices, is one compiled program, and so are the products:
+those of the log density if it has them (see
 [`KineticSamplers.has_hessian_vector_product`](@ref)), and otherwise forward-mode
 differentiation with Enzyme of its gradient.
 """
-curvature_coefficients(target::Target{<:Any, Nothing}, inverse_mass, X, rng, iterations) =
-    lanczos_coefficients(
-    whitened_hessian_products(target.ℓ, inverse_mass, X), randn(rng, float(eltype(X)), size(X)),
-    iterations
-)
+function curvature_coefficients(
+        target::Target{<:Any, Nothing}, inverse_mass, positions, slot, rng, iterations
+    )
+    X = slot_positions(positions, slot, scale_position(inverse_mass))
+    return lanczos_coefficients(
+        whitened_hessian_products(target.ℓ, inverse_mass, X), normal_like(rng, X), iterations
+    )
+end
+
+# The chains' positions in slot `slot` of `positions`, whose arrays have a dimension of slots
+# after those of the position `like` of one chain, and for several chains one of the chains after
+# it. The result has a chain dimension for one chain too.
+slot_positions(positions, slot, like) = map_arrays(positions, like) do a, l
+    dims = map(_ -> Colon(), size(l))
+    ndims(a) == ndims(l) + 1 ? reshape(a[dims..., slot], size(l)..., 1) : a[dims..., slot, :]
+end
+
+normal_like(rng, X) = map_arrays(a -> randn(rng, float(value_eltype(a)), size(a)...), X)
 
 """
-    largest_curvatures(target, inverse_mass, X; iterations=12, width=size(X, 2),
-                       rng=Random.Xoshiro(1))
+    largest_curvatures(target, inverse_mass, positions; iterations = 12, slots, rng = Xoshiro(1))
 
 The largest eigenvalue `λ_max` of the whitened Hessian `Lᵀ H L` of the negative log density of
-the [`KineticSamplers.Target`](@ref) (or log density) `target` at each column of `X`, with `L`
-the factor of `inverse_mass` (see `whitened`), by `iterations` Lanczos steps from starts
-drawn from `rng` (see `lanczos_coefficients`), on `width` columns at a time (see
-`curvature_coefficients`), the last group padded with copies of the last column. Returns
-`λ_max` and the number of Hessian-vector products, `width` per Lanczos step and group.
+the [`KineticSamplers.Target`](@ref) (or log density) `target`, with `L` the factor of
+`inverse_mass` (see `whitened`), at the chains' positions in the slots `slots` of `positions` (by
+default all; see `slot_positions`), one slot after another, by `iterations` Lanczos steps from
+starts drawn from `rng` (see `curvature_coefficients`). Returns `λ_max` and the number of
+Hessian-vector products.
 """
 function largest_curvatures(
-        target, inverse_mass, X; iterations = 12, width = size(X, 2), rng = Xoshiro(1)
+        target, inverse_mass, positions; iterations = 12,
+        slots = axes(first(leaves(positions)), ndims(first(leaves(scale_position(inverse_mass)))) + 1),
+        rng = Xoshiro(1)
     )
-    Base.require_one_based_indexing(X)
     target = as_target(target)
-    d, P = size(X)
     rng = chain_generators(target.backend, rng)
-    inverse_mass = to_backend(target.backend, inverse_mass)
-    groups = map(1:width:P) do first
-        columns = min.(first:(first + width - 1), P)
-        α, β, steps = curvature_coefficients(
-            target, inverse_mass, X[:, columns], rng, iterations
+    inverse_mass, positions = to_backend(target.backend, (inverse_mass, positions))
+    λ = map(slots) do slot
+        tridiagonal_eigmax(
+            curvature_coefficients(target, inverse_mass, positions, slot, rng, iterations)...
         )
-        kept = 1:(min(first + width - 1, P) - first + 1)
-        tridiagonal_eigmax(α[:, kept], β[:, kept], steps[kept])
     end
-    return reduce(vcat, groups), min(iterations, d) * width * length(groups)
+    λ = reduce(vcat, λ)
+    return λ, min(iterations, mass_dimension(inverse_mass)) * length(λ)
 end
 
 """
@@ -281,8 +329,8 @@ Base.hash(x::CapRecord, h::UInt) = hash(cap_fields(x), hash(CapRecord, h))
     BlockEnds(slots, block)
 
 Records each chain's position at the end of every block of `block` steps into a ring of
-`slots` positions per chain, `positions` (`d × slots`, or `d × slots × K`), the newest in place
-of the oldest, and counts the blocks recorded in `blocks`.
+`slots` positions per chain, `positions` (see [`KineticSamplers.steps_buffer`](@ref)), the newest
+in place of the oldest, and counts the blocks recorded in `blocks`.
 """
 struct BlockEnds
     slots::Int
@@ -292,8 +340,8 @@ end
 for_block(recorder::BlockEnds, n) = BlockEnds(recorder.slots, n)
 
 init_buffer(recorder::BlockEnds, state, info, capacity) = (;
-    positions = fill!(steps_buffer(state.θ, state, recorder.slots), 0),
-    blocks = fill!(similar(state.θ, Int, 1), 0),
+    positions = map_arrays(a -> fill!(a, 0), steps_buffer(state.θ, state, recorder.slots)),
+    blocks = fill!(similar_axes(_ -> (Base.OneTo(1),), state.logp, Int), 0),
 )
 
 # Every step of a block writes the same slot, so the block's last step stays there.
@@ -304,39 +352,29 @@ function record!(recorder::BlockEnds, buffer, i, state, info)
     return nothing
 end
 
-# A recording of the ring of block-end positions of `CurvatureCap` `limit` for `K` chains.
-block_ends_recording(limit::CurvatureCap, K) = Recording((; ends = BlockEnds(cld(limit.positions, K), 0)))
-
-# The positions the ring of `recording` holds, as the columns of a host matrix, and the number
-# of chains; `nothing` before a block has run.
-function ring_positions(recording::Recording)
-    recording.steps > 0 || return nothing
-    (; positions, blocks) = recording.buffers.ends
-    X = Array(positions)
-    held = min(only(Array(blocks)), size(X, 2))
-    return reshape(X[:, 1:held, :], size(X, 1), :), size(X, 3)
-end
+# The recorder of the ring of block-end positions of `CurvatureCap` `limit` for `K` chains.
+block_ends(limit::CurvatureCap, K) = BlockEnds(cld(limit.positions, K), 0)
 
 """
     curvature_cap(limit::CurvatureCap, alg, target, inverse_mass, recording, h)
 
 The [`KineticSamplers.CapRecord`](@ref) of the cap of `limit` for the sampler `alg` from the
 step size `h`, at the positions held by the ring `recording` (see `BlockEnds`) and the inverse
-mass `inverse_mass`, by `largest_curvatures` on one position per chain at a time; `nothing`
-before a block has run.
+mass `inverse_mass`, by `largest_curvatures`; `nothing` before a block has run.
 """
 function curvature_cap(limit::CurvatureCap, alg, target, inverse_mass, recording, h)
-    held = ring_positions(recording)
-    isnothing(held) && return nothing
-    X, K = held
+    recording.steps > 0 || return nothing
+    (; positions, blocks) = recording.buffers.ends
+    held = min(only(Array(blocks)), recording.recorders.ends.slots)
     λ, products = largest_curvatures(
-        target, inverse_mass, X; iterations = limit.iterations, width = K
+        target, inverse_mass, positions; limit.iterations, slots = 1:held
     )
     curvature = quantile_of(λ, limit.quantile)
+    d, K = mass_dimension(inverse_mass), length(λ) ÷ held
     return CapRecord{typeof(h)}(
-        recording.steps, h, mode_step_size(curvature, size(X, 1), mode_phase(limit, alg)),
+        recording.steps, h, mode_step_size(curvature, d, mode_phase(limit, alg)),
         curvature, quantile_of(λ, 0.5), quantile_of(λ, 0.9), quantile_of(λ, 0.99), maximum(λ),
-        size(X, 2), cld(HESSIAN_VECTOR_GRADIENTS * products, K), λ
+        length(λ), cld(HESSIAN_VECTOR_GRADIENTS * products, K), λ
     )
 end
 

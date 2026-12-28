@@ -43,14 +43,15 @@ struct WholeArray end
 # same place in `ys`, which have the structure of `x`. It rebuilds `x` level by level, so that
 # inference holds for any number of leaves in all.
 map_arrays(f::F, x::Number, ys...) where {F} = f(x, ys...)
-map_arrays(f::F, x::AbstractArray, ys...) where {F} = map_layout(f, array_layout(x), x, ys...)
+map_arrays(f::F, x::AbstractArray, ys::Vararg{Any, N}) where {F, N} =
+    map_layout(f, array_layout(x), x, ys...)
 map_arrays(f::F, x::Union{Tuple, NamedTuple}, ys...) where {F} =
     map((vs...) -> map_arrays(f, vs...), x, ys...)
 map_arrays(f::F, x, ys...) where {F} = isempty(leaves(x)) ? x :
     constructor(typeof(x))(map((vs...) -> map_arrays(f, vs...), fields(x), map(fields, ys)...)...)
 
-map_layout(f::F, ::WholeArray, xs...) where {F} = f(xs...)
-map_layout(f::F, layout, xs...) where {F} =
+map_layout(f::F, ::WholeArray, xs::Vararg{Any, N}) where {F, N} = f(xs...)
+map_layout(f::F, layout, xs::Vararg{Any, N}) where {F, N} =
     from_arrays(layout, map((as...) -> map_arrays(f, as...), map(arrays, xs)...))
 
 # An uninitialized array of element type `T` on the backend of the array `a`, with the axes
