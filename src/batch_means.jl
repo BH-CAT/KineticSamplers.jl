@@ -98,7 +98,7 @@ const BATCH_PLAIN = 25
 
 The integrated autocorrelation time of each row of the chains in `batches` together, as
 `(; times, errors, resolved)`, each like the sums of one chain, by the batch-means estimate of
-docs/src/adaptation.md with the thresholds `BATCH_SETTLED`, `BATCH_PLAIN` and
+docs/src/warmup_internals.md with the thresholds `BATCH_SETTLED`, `BATCH_PLAIN` and
 `BATCHES_RESOLVED`. A row that does not vary has time `NaN`.
 """
 function batch_times(batches::BatchMeans)

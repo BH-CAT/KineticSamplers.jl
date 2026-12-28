@@ -15,13 +15,19 @@ makedocs(;
     ),
     pages = [
         "Home" => "index.md",
-        "API" => "api.md",
-        "Warmup API" => "warmup_api.md",
-        "The warmup" => "adaptation.md",
-        "Writing a warmup" => "warmups.md",
-        "Adding an algorithm" => "extending.md",
-        "Stiff modes in MCLMC" => "stiff_modes.md",
-        "Step halving in MCLMC" => "halving.md",
+        "Guide" => [
+            "The warmup" => "adaptation.md",
+            "Writing a warmup" => "warmups.md",
+            "Retuning after a run" => "retuning.md",
+        ],
+        "Reference" => ["API" => "api.md", "Warmup API" => "warmup_api.md"],
+        "Developer docs" => [
+            "How the warmup works" => "warmup_internals.md",
+            "Compiling a sampling loop" => "compiled_loops.md",
+            "Adding an algorithm" => "extending.md",
+            "Stiff modes in MCLMC" => "stiff_modes.md",
+            "Step halving in MCLMC" => "halving.md",
+        ],
     ],
 )
 
