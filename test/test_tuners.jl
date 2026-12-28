@@ -155,14 +155,14 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
         end
         @test isempty(steps.caps)
         @test Array(ring.buffers.ends.blocks) == [5]
-        X, chains = KineticSamplers.ring_positions(ring)
-        @test chains == K && X == reshape(stack((ends[5], ends[4]); dims = 2), d, :)
+        X = ring.buffers.ends.positions
+        @test X == stack((ends[5], ends[4]); dims = 2)
 
         kernel = restart!!(kernel, steps, ring, state, ℓ, (:trajectory_length,))
         @test isempty(steps.caps)
         kernel = restart!!(kernel, steps, ring, state, ℓ, (:inverse_mass,))
         cap = only(steps.caps)
-        λ, _ = KineticSamplers.largest_curvatures(ℓ, ones(d), X; width = K)
+        λ, _ = KineticSamplers.largest_curvatures(ℓ, ones(d), X)
         @test cap.curvatures == λ && cap.positions == 2K && cap.steps == 5block
         @test cap.step_size_cap ≈ 1.2 * sqrt(d / 4) rtol = 1.0e-8
         @test cap.gradients == cld(2 * d * 2K, K)
@@ -195,8 +195,7 @@ KineticSamplers.step_size_target(::UnadjustedTestSampler) = 1.0e-3
             (; stats) = KineticSamplers.run!(rng, ℓ, kernel, state, block; record, recording = ring)
             kernel = tune!!(kernel, steps, stats)
         end
-        X, chains = KineticSamplers.ring_positions(ring)
-        @test chains == 1 && size(X) == (d, 3) && X[:, 3] == state.θ
+        @test ring.buffers.ends.positions[:, 3] == state.θ
         kernel = adapted(kernel, steps, ring, ℓ)
         @test only(steps.caps).positions == 3
         @test kernel.params.step_size <= only(steps.caps).step_size_cap
@@ -855,9 +854,9 @@ end
         )
         L = reduce(hcat, (KineticSamplers.unwhitened(M, Float64.(1:d .== i)) for i in 1:d))
         X = randn(Xoshiro(13), d, 5)
-        λ, products = KineticSamplers.largest_curvatures(ℓ, M, X; width = K)
+        λ, products = KineticSamplers.largest_curvatures(ℓ, M, X)
         @test λ ≈ fill(eigmax(Symmetric(L' * ℓ.precision * L)), 5) rtol = 1.0e-6
-        @test products == min(12, d) * K * cld(5, K)
+        @test products == min(12, d) * 5
         A = Matrix(Symmetric(ℓ.precision))
         V = randn(Xoshiro(14), d, 5)
         whitened_hessian(x) = Symmetric(L' * quartic_hessian(Quartic(A), x) * L)
@@ -872,8 +871,7 @@ end
         @test KineticSamplers.whitened_hessian_products(dense, M, X)(V) ≈ exact rtol = 1.0e-12
         λ, _ =
             KineticSamplers.largest_curvatures(
-            KineticSamplers.Target(dense), M, X; iterations = d,
-            width = 2
+            KineticSamplers.Target(dense), M, X; iterations = d
         )
         @test λ ≈ dense_λ rtol = 1.0e-10
         # A log density's own product.
@@ -881,8 +879,13 @@ end
         calls = QUARTIC_PRODUCTS[]
         @test KineticSamplers.whitened_hessian_products(own, M, X)(V) ≈ exact rtol = 1.0e-12
         @test QUARTIC_PRODUCTS[] == calls + 5
-        λ, products = KineticSamplers.largest_curvatures(own, M, X; width = 2)
-        @test products == min(12, d) * 2 * cld(5, 2)
+        # Five positions of one chain, or two slots of two chains.
+        λ_chains, products = KineticSamplers.largest_curvatures(own, M, reshape(X[:, 1:4], d, 2, 2); iterations = d)
+        @test λ_chains ≈ dense_λ[[1, 3, 2, 4]] rtol = 1.0e-10
+        @test QUARTIC_PRODUCTS[] == calls + 5 + products
+        calls += products
+        λ, products = KineticSamplers.largest_curvatures(own, M, X)
+        @test products == min(12, d) * 5
         @test QUARTIC_PRODUCTS[] == calls + 5 + products
         @test λ ≈ dense_λ rtol = 1.0e-6
         @test KineticSamplers.largest_eigenvalues(V -> 2 .* V, ones(d, 2), 12) ≈ [2.0, 2.0]

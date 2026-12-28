@@ -11,9 +11,10 @@ deviations, and of its variance, relative to it. The default tolerances are the 
 errors of a mean and of a variance (of a Gaussian) from `ess` independent draws, so a bias
 within them is no larger than the noise of an estimate from that effective sample size.
 
-The coordinates `focus` and the directions of a low-rank inverse mass form a second group, with
-the tolerances `focus_mean_bias` and `focus_variance_bias`, by default the Monte Carlo errors at
-`focus_ess`. A tighter tolerance there suits the few quantities, such as hyperparameters and the
+The coordinates `focus`, indices into one chain's position (for a position made of several
+arrays, in the order of its arrays), and the directions of a low-rank inverse mass form a second
+group, with the tolerances `focus_mean_bias` and `focus_variance_bias`, by default the Monte
+Carlo errors at `focus_ess`. A tighter tolerance there suits the few quantities, such as hyperparameters and the
 slowest directions, whose bias matters at the effective sample size of the whole run, while the
 many other coordinates keep the looser one. `tune_step_size` doubles the length of a round's
 coupled runs, up to `max_steps`, while the round can neither accept nor reject its step size.
@@ -194,7 +195,8 @@ estimate is resolved and within its tolerance, and otherwise does neither.
 - `accepted`, `rejected`;
 - `ratio`: the largest `|estimate| / tolerance`;
 - `excess`: the largest `(|estimate| - margin) / tolerance`;
-- `worst_mean`, `worst_variance`: the coordinate, estimate, standard error and tolerance of
+- `worst_mean`, `worst_variance`: the coordinate (`monitored`, an index as in `focus`, or past
+  the dimension that of a direction), estimate, standard error and tolerance of
   the mean and variance estimates nearest their tolerances;
 - `unresolved_means`, `unresolved_variances`: the counts of unresolved estimates.
 
@@ -221,8 +223,7 @@ function coupled_bias(
     target = as_target(target)
     rngs = backend_rngs(target.backend, rngs)
     chains, moments = coupled_moments(rngs, target, alg, params, chains, substeps, check, steps)
-    d = size(chains.θ, 1)
-    return chains, (; substeps, bias_estimates(moments..., check, d)...)
+    return chains, (; substeps, bias_estimates(moments..., check, state_dimension(chains))...)
 end
 
 with_substeps(params::IsokineticParams, n) =
@@ -241,7 +242,7 @@ function coupled_moments(rngs, target, alg, params, chains, n, check, steps)
     coarse_trace = init_buffers(record, coarse, alg, check.batch)
     fine_trace = init_buffers(record, chains, alg, check.batch)
     blocks = steps ÷ check.batch
-    sums = map(_ -> Array{Float64, 3}[], 1:4)
+    sums = map(_ -> Matrix{Float64}[], 1:4)
     for _ in 1:blocks
         run_block!(coarse_rngs, coarse, target, coarse_kernel, record, coarse_trace, 0, check.batch)
         run_block!(rngs, chains, target, fine_kernel, record, fine_trace, 0, check.batch)
@@ -251,11 +252,14 @@ function coupled_moments(rngs, target, alg, params, chains, n, check, steps)
                     fine_trace.moments.sums, fine_trace.moments.square_sums,
                 )
             )
-            push!(s, reshape(Array{Float64}(x) ./ check.batch, size(x)..., 1))
+            push!(s, chain_rows(x) ./ check.batch)
         end
     end
-    return chains, map(s -> reduce((a, b) -> cat(a, b; dims = 3), s), sums)
+    return chains, map(stack, sums)
 end
+
+# The entries of the stacked values `x` as rows × chains on the host, array after array.
+chain_rows(x) = reduce(vcat, map(a -> reshape(a, :, size(a, ndims(a))), leaves(float_copy(x))))
 
 # The bias estimates of the coarse run from the moments of the coarse and fine runs, with the
 # chains and blocks as units. The rows are the `d` coordinates followed by the directions of a

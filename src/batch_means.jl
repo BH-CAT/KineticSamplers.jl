@@ -183,13 +183,6 @@ end
 # The values `x`, one per monitored coordinate, of the scaled coordinates and of the projections.
 monitored_rows(::AbstractVector, x) =
     (; coordinates = x, projections = similar(first(leaves(x)), 0))
-monitored_rows(inverse_mass::LowRankInverseMass, x::NamedTuple) = (;
+monitored_rows(inverse_mass::LowRankInverseMass, x) = (;
     coordinates = x.coordinates, projections = x.projections[projected_columns(inverse_mass)],
 )
-function monitored_rows(inverse_mass::LowRankInverseMass, x)
-    d = length(inverse_mass.stds)
-    return (;
-        coordinates = x[begin:(begin + d - 1)],
-        projections = x[(firstindex(x) + d - 1) .+ projected_columns(inverse_mass)],
-    )
-end

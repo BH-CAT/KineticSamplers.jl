@@ -286,8 +286,6 @@ init_buffer(recorder::MonitoredMoments, state, info, capacity) =
     moments_buffer(monitored_like(recorder.inverse_mass, state.θ, state.logp))
 
 # An uninitialized array or position for the monitored coordinates of the chains at `Θ`.
-monitored_like(inverse_mass::LowRankInverseMass{<:Any, <:AbstractMatrix}, Θ, logp) =
-    similar(Θ, (Base.OneTo(monitored_count(inverse_mass)), axes(Θ, 2)))
 function monitored_like(inverse_mass::LowRankInverseMass, Θ, logp)
     a = first(leaves(Θ))
     projections = similar_axes(_ -> (axes(inverse_mass.vals, 1), axes(logp, 1)), a, eltype(a))
@@ -357,25 +355,16 @@ storage(
 """
     monitored_coordinates(inverse_mass, Θ)
 
-The positions `Θ` scaled by the standard deviations of `inverse_mass`, followed for a
-[`LowRankInverseMass`](@ref) by their coordinates along its directions (see
-`window_projections`). For positions made of several arrays these are the fields
-`coordinates` and `projections` of a named tuple.
+The positions `Θ` scaled by the standard deviations of `inverse_mass`, and for a
+[`LowRankInverseMass`](@ref) the named tuple of these, `coordinates`, and of their coordinates
+along its directions, `projections` (directions × chains).
 """
 monitored_coordinates(inverse_mass::AbstractVector, Θ) =
     map_arrays((a, m) -> a ./ sqrt.(m), Θ, inverse_mass)
-function monitored_coordinates(inverse_mass::LowRankInverseMass{<:Any, <:AbstractMatrix}, Θ)
-    Z = Θ ./ inverse_mass.stds
-    return vcat(Z, inverse_mass.vecs' * Z)
-end
 function monitored_coordinates(inverse_mass::LowRankInverseMass, Θ)
     Z = map_arrays((a, s) -> a ./ s, Θ, inverse_mass.stds)
     return (; coordinates = Z, projections = direction_coordinates(inverse_mass.vecs, Z))
 end
-
-monitored_count(inverse_mass::AbstractVector) = length(inverse_mass)
-monitored_count(inverse_mass::LowRankInverseMass) =
-    length(inverse_mass.stds) + size(inverse_mass.vecs, 2)
 
 """
     window_projections(inverse_mass, Θ)

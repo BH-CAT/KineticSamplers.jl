@@ -529,24 +529,29 @@ function KineticSamplers.run_fit!(fit!, target::ReactantTarget, args...)
 end
 
 function KineticSamplers.curvature_coefficients(
-        target::ReactantTarget, inverse_mass, X, rng, iterations
+        target::ReactantTarget, inverse_mass, positions, slot, rng, iterations
     )
-    args = (device(X), rng, device(inverse_mass))
+    args = (positions, Reactant.ConcreteRNumber(slot), rng, inverse_mass)
     return map(host_array, curvature_program(target, iterations, args)(args...))
 end
 
-KineticSamplers.compile_curvature(target::ReactantTarget, inverse_mass, X, iterations) =
-    curvature_program(target, iterations, (device(X), device_rng(Xoshiro(1)), device(inverse_mass)))
+function KineticSamplers.compile_curvature(target::ReactantTarget, inverse_mass, positions, iterations)
+    args = (positions, Reactant.ConcreteRNumber(1), device_rng(Xoshiro(1)), device(inverse_mass))
+    return curvature_program(target, iterations, args)
+end
 
 function curvature_program(target, iterations, args)
     key = (:curvature, iterations, map(signature, args)...)
     return compiled!(target, key) do
         ℓ = target.ℓ
         mode = KineticSamplers.forward_mode(target.backend)
-        function coefficients(X, rng, inverse_mass)
-            start = randn(rng, float(Reactant.unwrapped_eltype(X)), size(X)...)
+        function coefficients(positions, slot, rng, inverse_mass)
+            X = KineticSamplers.slot_positions(
+                positions, slot, KineticSamplers.scale_position(inverse_mass)
+            )
             return KineticSamplers.lanczos_coefficients(
-                whitened_hessian(ℓ, mode, inverse_mass, X), start, iterations
+                whitened_hessian(ℓ, mode, inverse_mass, X), KineticSamplers.normal_like(rng, X),
+                iterations
             )
         end
         @compile coefficients(args...)
@@ -558,30 +563,36 @@ end
 host_array(x::Base.ReshapedArray) = reshape(Array(parent(x)), size(x))
 host_array(x) = Array(x)
 
-# The function `V ->` the matrix whose column `p` is `Lᵀ H(x_p) L V[:, p]` (see
-# `KineticSamplers.whitened_hessian_products`), with the products of all columns batched.
+# The function `KineticSamplers.whitened_hessian_products` gives, with the products of all chains
+# batched.
 function whitened_hessian(ℓ, mode, inverse_mass, X)
-    products(U) = -batch_chains((_, x, u) -> hessian_product(ℓ, mode, x, u), size(X, 2), (;), X, U)
+    products(U) = batch_chains(
+        (_, x, u) -> -hessian_product(ℓ, mode, x, u), KineticSamplers.chain_count(X), (;), X, U
+    )
     return V -> KineticSamplers.whitened_products(products, inverse_mass, V)
 end
 
-function KineticSamplers.negative_hessian_products(target::ReactantTarget)
+function KineticSamplers.negative_hessian_products(target::ReactantTarget, like)
     return function (θ, V)
-        args = (device(θ), device(V))
-        return Array(hessian_products_program(target, args)(args...))
+        args = products_args(target, θ, V, like)
+        return KineticSamplers.to_host(hessian_products_program(target, args)(args...))
     end
 end
 
-KineticSamplers.compile_hessian_products(target::ReactantTarget, θ, V) =
-    hessian_products_program(target, (device(θ), device(V)))
+KineticSamplers.compile_hessian_products(target::ReactantTarget, θ, V, like) =
+    hessian_products_program(target, products_args(target, θ, V, like))
+
+products_args(target, θ, V, like) =
+    map(x -> KineticSamplers.position_on(target.backend, x, like), (θ, V))
 
 function hessian_products_program(target, args)
     key = (:hvp, map(signature, args)...)
     return compiled!(target, key) do
         ℓ = target.ℓ
         mode = KineticSamplers.forward_mode(target.backend)
-        negative_products(θ, V) = -batch_chains(
-            (shared, v) -> hessian_product(ℓ, mode, shared.θ, v), size(V, 2), (; θ), V
+        negative_products(θ, V) = batch_chains(
+            (shared, v) -> -hessian_product(ℓ, mode, shared.θ, v),
+            KineticSamplers.chain_count(V), (; θ), V
         )
         @compile negative_products(args...)
     end
