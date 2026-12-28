@@ -1,14 +1,15 @@
 """
-    StiffDirections(hvp=nothing; draws=2, directions=8, block=directions + 8, iterations=3,
-                    power=8, level=1)
+    HessianConditioning(hvp=nothing; draws=2, directions=8, block=directions + 8, iterations=3,
+                        power=8, level=1)
 
-Stiff directions added by a [`LowRankMassAdaptation`](@ref) to each of its estimates. `hvp(θ, V)`
-returns the Hessian of the negative log density at `θ` times each column of the matrix `V`. For
-positions made of several arrays (see [`KineticSamplers.arrays`](@ref)), `θ` is such a position,
-and `V` and the result are ones whose arrays have a trailing dimension of the directions. With a
-Reactant target the fit traces `hvp`, under the rules of a log density. Without `hvp`, the fit
-takes the product from its [`KineticSamplers.Target`](@ref) (see
-[`KineticSamplers.has_hessian_vector_product`](@ref)).
+Conditions each inverse mass that a [`LowRankMassAdaptation`](@ref) fits with Hessian-vector
+products of the log density: finds the most strongly curved (stiff) directions left after the fit
+and shrinks the inverse mass along them. `hvp(θ, V)` returns the Hessian of the negative log
+density at `θ` times each column of the matrix `V`. For positions made of several arrays (see
+[`KineticSamplers.arrays`](@ref)), `θ` is such a position, and `V` and the result are ones whose
+arrays have a trailing dimension of the directions. With a Reactant target the fit traces `hvp`,
+under the rules of a log density. Without `hvp`, the fit takes the product from its
+[`KineticSamplers.Target`](@ref) (see [`KineticSamplers.has_hessian_vector_product`](@ref)).
 
 In the coordinates whitened by the estimate, a block of `block` orthonormal columns takes
 `iterations` steps of subspace iteration on the Hessians at `draws` of the held draws, evenly
@@ -23,9 +24,9 @@ largest curvature among the others. Along the stiff directions with `ψ > level 
 mass is scaled by `level κ / ψ`, so they no longer limit the step size.
 
 Each estimate costs `iterations draws` calls of `hvp` on `block` columns. To add them only to
-later estimates, give the rule with `stiff` to a later [`KineticSamplers.Segment`](@ref) only.
+later estimates, give the rule with `hessian` to a later [`KineticSamplers.Segment`](@ref) only.
 """
-struct StiffDirections{H, T}
+struct HessianConditioning{H, T}
     hvp::H
     draws::Int
     directions::Int
@@ -33,7 +34,7 @@ struct StiffDirections{H, T}
     iterations::Int
     power::T
     level::T
-    function StiffDirections{H, T}(
+    function HessianConditioning{H, T}(
             hvp, draws, directions, block, iterations, power, level
         ) where {H, T}
         draws >= 1 || throw(ArgumentError("draws must be at least 1, got $draws"))
@@ -50,46 +51,46 @@ struct StiffDirections{H, T}
     end
 end
 
-function StiffDirections(hvp, draws, directions, block, iterations, power, level)
+function HessianConditioning(hvp, draws, directions, block, iterations, power, level)
     T = float(promote_type(typeof(power), typeof(level)))
-    return StiffDirections{typeof(hvp), T}(hvp, draws, directions, block, iterations, power, level)
+    return HessianConditioning{typeof(hvp), T}(hvp, draws, directions, block, iterations, power, level)
 end
 
-StiffDirections(
+HessianConditioning(
     hvp = nothing; draws = 2, directions = 8, block = directions + 8, iterations = 3,
     power = 8, level = 1
-) = StiffDirections(hvp, draws, directions, block, iterations, power, level)
+) = HessianConditioning(hvp, draws, directions, block, iterations, power, level)
 
-stiff_slots(::Nothing) = 0
-stiff_slots(stiff::StiffDirections) = stiff.directions
+hessian_slots(::Nothing) = 0
+hessian_slots(hessian::HessianConditioning) = hessian.directions
 
 """
-    hessian_products(target, stiff::StiffDirections)
+    hessian_products(target, hessian::HessianConditioning)
 
 The function `(θ, V) ->` the Hessian of the negative log density at the position `θ` times each
-of the columns `V`: that of `stiff`, or without one that of `target` (see
+of the columns `V`: that of `hessian`, or without one that of `target` (see
 `KineticSamplers.negative_hessian_products`).
 """
-hessian_products(target, stiff::StiffDirections) = stiff.hvp
-hessian_products(target, ::StiffDirections{Nothing}) = negative_hessian_products(target)
-hessian_products(target::Compiling, stiff::StiffDirections{Nothing}) =
-    hessian_products(target.target, stiff)
+hessian_products(target, hessian::HessianConditioning) = hessian.hvp
+hessian_products(target, ::HessianConditioning{Nothing}) = negative_hessian_products(target)
+hessian_products(target::Compiling, hessian::HessianConditioning{Nothing}) =
+    hessian_products(target.target, hessian)
 
 """
-    initial_stiff_summary(stiff, target, inverse_mass)
+    initial_hessian_summary(hessian, target, inverse_mass)
 
-The summary of a fit that applies no stiff directions (see `stiff_correction`) for the
+The summary of a fit that applies no stiff directions (see `hessian_correction`) for the
 [`LowRankInverseMass`](@ref) `inverse_mass`: NaN curvatures, none active and a zero block, or
-`(;)` without `stiff`.
+`(;)` without `hessian`.
 """
-initial_stiff_summary(::Nothing, target, inverse_mass) = (;)
+initial_hessian_summary(::Nothing, target, inverse_mass) = (;)
 
-function initial_stiff_summary(stiff::StiffDirections, target, inverse_mass)
+function initial_hessian_summary(hessian::HessianConditioning, target, inverse_mass)
     (; stds, vecs, vals) = inverse_mass
     T = promote_type(eltype(vals), Float64)
     return (;
-        curvatures = fill(T(NaN), stiff.directions), bulk = T(NaN), cap = T(NaN), active = 0,
-        basis = zeroed(target_on(target, stds), columns_like(stds, eltype(vecs), stiff.block)),
+        curvatures = fill(T(NaN), hessian.directions), bulk = T(NaN), cap = T(NaN), active = 0,
+        basis = zeroed(target_on(target, stds), columns_like(stds, eltype(vecs), hessian.block)),
     )
 end
 
@@ -114,7 +115,7 @@ function (op::HessianBlock)(H, sums, V, inverse_mass, draws, i)
     return nothing
 end
 
-function with_stiff(stiff::StiffDirections, target, inverse_mass, kept, picks, previous_stiff, like)
+function with_hessian(hessian::HessianConditioning, target, inverse_mass, kept, picks, previous_summary, like)
     evenly_spaced(m) = [picks[(i - 1) * (length(picks) - 1) ÷ max(m - 1, 1) + 1] for i in 1:m]
     function held(x, T, m)
         y, center = columns_like(like, T, m), arrays_on(target.backend, x.center, like)
@@ -125,13 +126,13 @@ function with_stiff(stiff::StiffDirections, target, inverse_mass, kept, picks, p
         release!(buffer)
         return y
     end
-    draws = held(kept.draws, eltype(like), stiff.draws)
-    grads = held(kept.grads, eltype(inverse_mass.stds), stiff.block)
-    basis = position_on(target.backend, previous_stiff.basis, like)
-    result = stiff_correction(stiff, target, inverse_mass, draws, grads, basis)
+    draws = held(kept.draws, eltype(like), hessian.draws)
+    grads = held(kept.grads, eltype(inverse_mass.stds), hessian.block)
+    basis = position_on(target.backend, previous_summary.basis, like)
+    result = hessian_correction(hessian, target, inverse_mass, draws, grads, basis)
     foreach(release!, (draws, grads))
     (; vecs, vals) = inverse_mass
-    isnothing(result) && return vecs, fill!(similar(vals), NaN), previous_stiff
+    isnothing(result) && return vecs, fill!(similar(vals), NaN), previous_summary
     release!(vecs)
     return result
 end
@@ -148,21 +149,21 @@ function whiten!(y, inverse_mass, x)
 end
 
 """
-    stiff_correction(stiff, target, inverse_mass, draws, grads, previous_basis)
+    hessian_correction(hessian, target, inverse_mass, draws, grads, previous_basis)
 
-The directions and eigenvalues of `inverse_mass` with the stiff directions of `stiff` (see
-[`StiffDirections`](@ref)) found from the Hessians at the `stiff.draws` columns `draws`, starting
-from `previous_basis` and the whitened `stiff.block` columns `grads`, and their summary
-`(; curvatures, bulk, cap, active, basis)`: the curvatures `ψ` of the `stiff.directions`
+The directions and eigenvalues of `inverse_mass` with the stiff directions of `hessian` (see
+[`HessianConditioning`](@ref)) found from the Hessians at the `hessian.draws` columns `draws`, starting
+from `previous_basis` and the whitened `hessian.block` columns `grads`, and their summary
+`(; curvatures, bulk, cap, active, basis)`: the curvatures `ψ` of the `hessian.directions`
 stiffest directions, the bulk curvature `κ`, the cap `level κ`, the number of directions with
 `ψ` above the cap, which are the ones scaled, and the last block, ordered by mean curvature, in
 the element type of `previous_basis`. The Hessian-vector product sees arrays of the element
 type of `draws`. If a Hessian is not finite, the result is `nothing`. The eigenvalues of
 `inverse_mass` are on the host, the other arrays on the backend of `target`.
 """
-function stiff_correction(stiff, target, inverse_mass, draws, grads, previous_basis)
-    m, k, b = stiff.draws, stiff.directions, stiff.block
-    add_block! = HessianBlock(hessian_products(target, stiff))
+function hessian_correction(hessian, target, inverse_mass, draws, grads, previous_basis)
+    m, k, b = hessian.draws, hessian.directions, hessian.block
+    add_block! = HessianBlock(hessian_products(target, hessian))
     (; stds, vals) = inverse_mass
     T = eltype(stds)
 
@@ -178,7 +179,7 @@ function stiff_correction(stiff, target, inverse_mass, draws, grads, previous_ba
 
     H = zeros(T, b, b, m)
     local block
-    for iteration in 1:stiff.iterations
+    for iteration in 1:hessian.iterations
         iteration == 1 || release!(block)
         block = span_basis(target, products)
         release!(products)
@@ -201,11 +202,11 @@ function stiff_correction(stiff, target, inverse_mass, draws, grads, previous_ba
     along = [LinearAlgebra.dot(v, view(hessians, :, :, i), v) for i in 1:m, v in eachcol(V)]
     top = max(maximum(along), floatmin(T))
     curvatures = top .* vec(
-        sum((max.(along, zero(T)) ./ top) .^ stiff.power; dims = 1) ./ m
-    ) .^ (1 / stiff.power)
+        sum((max.(along, zero(T)) ./ top) .^ hessian.power; dims = 1) ./ m
+    ) .^ (1 / hessian.power)
     ψ = curvatures[1:k]
     κ = maximum(curvatures[(k + 1):b])
-    cap = stiff.level * κ
+    cap = hessian.level * κ
     scaled = (ψ .> cap) .& (cap > 0)
     shrink = ifelse.(scaled, cap ./ ψ, one(T))
     directions = combined(target, T, (block,), (V[:, 1:k],))

@@ -20,7 +20,7 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public DiagonalMassAdaptation, LowRankMassAdaptation,
     init_inverse_mass, fit_inverse_mass!!, fitted_mass, fit_trajectory_length, recorders,
     InverseMassTuner, TrajectoryTuner,
-    StiffDirections
+    HessianConditioning
 @compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton, StepSizeTuner, tune!!
 @compat public tuner, recording, fit!!, restart!!, adapted, restarts, online, report, fits, StepSize, MicroSteps,
     step_size_statistic, VarianceMass, CurvatureCap
@@ -56,7 +56,7 @@ include("batch_means.jl")
 include("recorders.jl")
 include("recording.jl")
 include("low_rank_fit.jl")
-include("stiff_directions.jl")
+include("hessian_conditioning.jl")
 include("curvature.jl")
 include("step_size.jl")
 include("tuners.jl")

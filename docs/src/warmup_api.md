@@ -37,7 +37,7 @@ MicroSteps
 
 ```@docs
 LowRankMassAdaptation
-StiffDirections
+HessianConditioning
 DiagonalMassAdaptation
 VarianceMass
 ```
