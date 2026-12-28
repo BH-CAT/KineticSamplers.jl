@@ -330,7 +330,7 @@ function init(rng, ℓ, alg::AbstractIsokinetic, θ)
     return IsokineticState(state.θ, unit_vector(draw_momentum(rng, θ)), state.logp, state.grad)
 end
 
-unit_vector(z) = z ./ norm(z)
+unit_vector(z) = z ./ position_norm(z)
 
 select_state(condition, a::IsokineticState, b::IsokineticState) = IsokineticState(
     select(condition, a.θ, b.θ), select(condition, a.u, b.u),
@@ -390,10 +390,10 @@ isokinetic_velocity(inv_mass, u, grad, step) =
     isokinetic_velocity(u, whitened(inv_mass, grad), step)
 
 function isokinetic_velocity(u, g, step)
-    g_norm = norm(g)
+    g_norm = position_norm(g)
     e = ifelse(g_norm > 0, one(g_norm) / g_norm, zero(g_norm)) .* g
     # Rounding can put |u ⋅ e| above 1, which would make `stretch` negative.
-    ue = clamp(dot(u, e), -one(g_norm), one(g_norm))
+    ue = clamp(position_dot(u, e), -one(g_norm), one(g_norm))
     d1 = length(u) - 1
     δ = step * g_norm / d1
     ζ = exp(-δ)

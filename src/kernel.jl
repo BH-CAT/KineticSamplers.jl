@@ -335,7 +335,8 @@ function uturn(forward, inv_mass, θ_old, ρ_old, v_old, θ_new, ρ_new, v_new)
     return (momentum_dot(inv_mass, fw..., diff) < 0) | (momentum_dot(inv_mass, bk..., diff) < 0)
 end
 
-points_against(v_a, v_b, ρ_sum) = (dot(v_a, ρ_sum) <= 0) | (dot(v_b, ρ_sum) <= 0)
+points_against(v_a, v_b, ρ_sum) =
+    (position_dot(v_a, ρ_sum) <= 0) | (position_dot(v_b, ρ_sum) <= 0)
 
 """
 Whether the trajectory made of subtree 1 followed (in build order) by subtree 2 makes a

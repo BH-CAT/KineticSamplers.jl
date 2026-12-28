@@ -69,6 +69,11 @@ trailing_slice(x, k) = map_arrays(a -> a[trailing_indices(a, k)...], x)
 
 chain_count(Θ) = length(trailing_axis(Θ))
 
+# `dot` and `norm` of positions, array by array: LinearAlgebra's methods index a position made of
+# several arrays one element at a time.
+position_dot(x, y) = sum(map(dot, leaves(x), leaves(y)))
+position_norm(x) = reduce(hypot, map(norm, leaves(x)))
+
 # The sums and means of the stacked values `x` over the chains, their trailing dimension.
 chain_sum(x) = map_arrays(a -> dropdims(sum(a; dims = ndims(a)); dims = ndims(a)), x)
 chain_mean(x) = map_arrays(a -> a ./ chain_count(x), chain_sum(x))
