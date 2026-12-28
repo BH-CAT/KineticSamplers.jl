@@ -1,15 +1,16 @@
 """
-    KineticSamplers.init_inverse_mass(rule, inverse_mass)
+    KineticSamplers.init_inverse_mass(rule, target, inverse_mass)
 
 The fit the mass rule `rule` starts from, given the starting `inverse_mass` (the diagonal, a
 position like the chains', or the inverse mass the kernel was built with, on the chains'
-backend), with which it shares no memory. Every later fit of `rule` must have the same
-type and array sizes, so that the programs of a Reactant target compile once. A fit is the inverse
-mass itself, on the host or on the chains' backend, or a value on the host that holds it with
-whatever else the next fit needs (see [`KineticSamplers.fitted_mass`](@ref)). By default it is a
-copy of `inverse_mass`.
+backend), with which it shares no memory. `target` is that of the fits (see
+[`KineticSamplers.fit_inverse_mass!!`](@ref)). Every later fit of `rule` must have the same type and
+array sizes, so that the programs of a Reactant target compile once. A fit is the inverse mass
+itself, on the host or on the chains' backend, or a value on the host that holds it with whatever
+else the next fit needs (see [`KineticSamplers.fitted_mass`](@ref)). By default it is a copy of
+`inverse_mass`.
 """
-init_inverse_mass(rule, inverse_mass) = copy(inverse_mass)
+init_inverse_mass(rule, target, inverse_mass) = copy(inverse_mass)
 
 """
     KineticSamplers.fit_inverse_mass!!(rule, target, recorded, previous)
@@ -87,26 +88,18 @@ end
 scale_position(inverse_mass::AbstractVector) = inverse_mass
 scale_position(inverse_mass::LowRankInverseMass) = inverse_mass.stds
 
-# The fit of a `LowRankMassAdaptation`: the inverse mass of the joined positions (see
-# `joined_mass`), the summary of its stiff directions, which the next fit starts from, and a
-# host position of one chain (`like`) that the inverse mass is split into.
-struct LowRankFit{L, S, P}
+# The fit of a `LowRankMassAdaptation`: the inverse mass and the summary of its stiff directions,
+# which the next fit starts from.
+struct LowRankFit{L, S}
     inverse_mass::L
     stiff::S
-    like::P
 end
 
-fitted_mass(fit::LowRankFit) = split_mass(fit.inverse_mass, fit.like)
+fitted_mass(fit::LowRankFit) = fit.inverse_mass
 
-# The low-rank inverse mass of positions joined into one vector, their arrays one after
-# another, and back. For vector positions both share the memory of `m`.
-joined_mass(m::LowRankInverseMass{<:Any, <:AbstractMatrix}) = m
-joined_mass(m::LowRankInverseMass) = LowRankInverseMass(
-    vcat(map(vec, leaves(m.stds))...), joined_rows(m.vecs), m.vals
-)
+# The columns `V`, positions with a trailing dimension, as a matrix whose rows are those of their
+# arrays one after another.
 joined_rows(V) = vcat(map(direction_columns, leaves(V))...)
-split_mass(m::LowRankInverseMass, like) =
-    LowRankInverseMass(split_rows(m.stds, like), split_rows(m.vecs, like), m.vals)
 
 # The rows of `x` as a position like `like`, each of its arrays followed by the trailing
 # dimensions of `x`.
@@ -154,8 +147,9 @@ DiagonalMassAdaptation(; init_count = 4) =
 
 """
     LowRankMassAdaptation(; gamma = 1e-5, eigval_cutoff = 2.0, max_wide = 80, stiff = nothing,
-                             store_eltype = nothing, record_every = nothing, discard = 0.5,
-                             min_draws = 12, max_fit_draws = 192)
+                             storage = KineticSamplers.Host(), store_eltype = nothing,
+                             record_every = nothing, discard = 0.5, min_draws = 12,
+                             max_fit_draws = 192)
 
 Fits the [`LowRankInverseMass`](@ref) of the params, keeping its rank and the element type of its
 columns; start the params from `LowRankInverseMass(diagonal; rank)`. The estimate, as in nutpie
@@ -167,12 +161,15 @@ the rank holds, at most `max_wide` of them with `λ > 1` (`nothing`: no limit), 
 `2 max_fit_draws` for `d > 2 max_fit_draws`. `stiff = StiffDirections(...)` also shrinks the
 inverse mass along stiff directions, which take `stiff.directions` of the columns.
 
-It records positions and gradients on the host in element type `store_eltype` (by default that
-of the positions). The fits compute in at least `Float64`; `Float32` records halve the memory of
-`Float64` positions, but a coordinate whose spread is below about `1e-6` times its mean loses its
-variance to rounding. A fit drops the oldest share `discard` of the blocks, uses at most
-`max_fit_draws ÷ K` evenly spaced steps of `K` chains, and keeps the inverse mass it starts from
-with fewer than `min_draws` draws.
+It records the positions, minus the chains' mean when a recording starts, and the gradients in
+element type `store_eltype` (by default that of the positions). The fits compute in at least
+`Float64`, so `Float32` records halve the memory of `Float64` positions at little loss. With
+`storage = KineticSamplers.Host()` the records are kept on the host, and a fit with a Reactant
+target copies them to the devices a few at a time; with
+[`KineticSamplers.Device`](@ref)`()` they stay on the chains' backend, laid out like the
+positions, which takes about `4 max_fit_draws` arrays of the size of a position there. A fit drops
+the oldest share `discard` of the blocks, uses at most `max_fit_draws ÷ K` evenly spaced steps of
+`K` chains, and keeps the inverse mass it starts from with fewer than `min_draws` draws.
 
 With `record_every = nothing`, a recording of `steps` steps has the spacing
 `s = ⌈(1 - discard) steps / ⌈2 max_fit_draws / K⌉⌉`. Every recording records every `m`-th step
@@ -182,14 +179,15 @@ and keeps a block once per `s · block / m` steps, so it holds at most about
 `⌈2 max_fit_draws / K⌉` steps per chain. With `record_every = k`, it records every `k`-th step
 of every block, and `k` must divide the block.
 
-For positions made of several arrays, a fit joins the arrays of each recorded draw and gradient
-into one vector on the host, and the inverse mass it gives is split back into their arrays.
+With a Reactant target the fits run compiled programs on the devices, except for a dimension
+`d <= 2 max_fit_draws` without `stiff`, for which they run on the host.
 """
-struct LowRankMassAdaptation{T, S, D}
+struct LowRankMassAdaptation{T, S, D, H}
     gamma::T
     eigval_cutoff::T
     max_wide::Int
     stiff::S
+    storage::H
     record_every::Union{Int, Nothing}
     discard::T
     min_draws::Int
@@ -197,8 +195,9 @@ struct LowRankMassAdaptation{T, S, D}
 end
 
 function LowRankMassAdaptation(;
-        gamma = 1.0e-5, eigval_cutoff = 2.0, max_wide = 80, stiff = nothing, store_eltype = nothing,
-        record_every = nothing, discard = 0.5, min_draws = 12, max_fit_draws = 192
+        gamma = 1.0e-5, eigval_cutoff = 2.0, max_wide = 80, stiff = nothing, storage = Host(),
+        store_eltype = nothing, record_every = nothing, discard = 0.5, min_draws = 12,
+        max_fit_draws = 192
     )
     gamma > 0 || throw(ArgumentError("gamma must be positive, got $gamma"))
     eigval_cutoff > 1 ||
@@ -211,18 +210,22 @@ function LowRankMassAdaptation(;
     max_fit_draws >= min_draws || throw(
         ArgumentError("max_fit_draws must be at least min_draws = $min_draws, got $max_fit_draws")
     )
-    check_stiff(stiff)
+    storage in (Host(), Device()) || throw(
+        ArgumentError(
+            "storage must be KineticSamplers.Host() or KineticSamplers.Device(), got $storage; " *
+                "the rule's own discard sets the share of the blocks left out"
+        )
+    )
     D = column_eltype_parameter(store_eltype, :store_eltype)
     T = float(promote_type(typeof(gamma), typeof(eigval_cutoff), typeof(discard)))
-    return LowRankMassAdaptation{T, typeof(stiff), D}(
-        gamma, eigval_cutoff, unbounded(max_wide), stiff, record_every,
+    return LowRankMassAdaptation{T, typeof(stiff), D, typeof(storage)}(
+        gamma, eigval_cutoff, unbounded(max_wide), stiff, storage, record_every,
         discard, min_draws, max_fit_draws
     )
 end
 
-
 estimate_columns(rule::LowRankMassAdaptation) = rule.max_fit_draws
-store_eltype(::LowRankMassAdaptation{T, S, D}, default) where {T, S, D} =
+store_eltype(::LowRankMassAdaptation{<:Any, <:Any, D}, default) where {D} =
     column_eltype(D, default)
 
 # Every fit of the rule corrects the stiff directions: the schedule decides when fits happen.
@@ -243,7 +246,7 @@ function diagonal_mass(rule, inverse_mass)
     return copy(inverse_mass)
 end
 
-init_inverse_mass(rule::Union{VarianceMass, DiagonalMassAdaptation}, inverse_mass) =
+init_inverse_mass(rule::Union{VarianceMass, DiagonalMassAdaptation}, target, inverse_mass) =
     diagonal_mass(rule, inverse_mass)
 
 recorders(::VarianceMass, alg, params, Θ) =
@@ -270,7 +273,8 @@ function fit_diagonal(fit!, target, previous, moments)
     return mass
 end
 
-run_fit!(fit!, ::Target{<:Any, Nothing}, args...) = fit!(args...)
+# Calls `fit!(args...)`, which writes into arrays of `args` that no other argument shares.
+run_fit!(fit!::F, ::Target{<:Any, Nothing}, args::Vararg{Any, N}) where {F, N} = fit!(args...)
 
 # The sample variance of the draws of all chains together, from their `RecordMoments`, and the
 # number of draws.
@@ -373,34 +377,49 @@ function compile_fit(
 end
 
 """
-    StoredSteps{T}(field, thin, storage, most = typemax(Int))
+    StoredSteps{T}(field, center, thin, storage, most = typemax(Int))
 
-Records the state's `field` (`:θ` or `:grad`) every `thin` steps in element type `T` (`Nothing`:
-that of the field), as [`KineticSamplers.RecordPositions`](@ref) does; `thin = 0` records every
-`m`-th step of each block, with `m` the largest divisor of the block not above `most`.
+Records the state's `field` (`:θ` or `:grad`), minus the position `center` unless it is `nothing`,
+every `thin` steps in element type `T` (`Nothing`: that of the field), as
+[`KineticSamplers.RecordPositions`](@ref) does; `thin = 0` records every `m`-th step of each
+block, with `m` the largest divisor of the block not above `most`. Its result is a `KeptSteps`.
 """
-struct StoredSteps{T, S}
+struct StoredSteps{T, C, S}
     field::Symbol
+    center::C
     thin::Int
     storage::S
     most::Int
 end
 
-StoredSteps{T}(field, thin, storage, most = typemax(Int)) where {T} =
-    StoredSteps{T, typeof(storage)}(field, thin, storage, most)
+StoredSteps{T}(field, center, thin, storage, most = typemax(Int)) where {T} =
+    StoredSteps{T, typeof(center), typeof(storage)}(field, center, thin, storage, most)
+
+with_thinning(r::StoredSteps{T}, thin, most = typemax(Int)) where {T} =
+    StoredSteps{T}(r.field, r.center, thin, r.storage, most)
+
+constructor(::Type{<:StoredSteps{T}}) where {T} = StoredSteps{T}
 
 # The largest divisor of `n` not above `most`.
 block_thinning(n, most) = findlast(m -> n % m == 0, 1:min(n, most))
 
-for_block(recorder::StoredSteps{T}, n) where {T} = recorder.thin == 0 ?
-    StoredSteps{T}(recorder.field, block_thinning(n, recorder.most), recorder.storage) : recorder
+for_block(recorder::StoredSteps, n) = recorder.thin == 0 ?
+    with_thinning(recorder, block_thinning(n, recorder.most)) : recorder
 
 chosen_steps(recorder::StoredSteps, n) = recorder.thin == 0 ? n ÷ block_thinning(n, recorder.most) : 1
 
 # `recorder` thinning its blocks to the largest divisor not above `most` steps.
 within_block(recorder, most) = recorder
-within_block(recorder::StoredSteps{T}, most) where {T} =
-    recorder.thin == 0 ? StoredSteps{T}(recorder.field, 0, recorder.storage, most) : recorder
+within_block(recorder::StoredSteps, most) =
+    recorder.thin == 0 ? with_thinning(recorder, 0, most) : recorder
+
+# `run!` returns every step, on the backend for `DeviceBlocks`.
+for_run(recorder::StoredSteps{T, <:Any, DeviceBlocks}) where {T} = recorder.storage.discard == 0 ?
+    StoredSteps{T}(recorder.field, recorder.center, recorder.thin, Device(), recorder.most) :
+    throw(ArgumentError("run! keeps every step it records on the devices: set discard = 0, or pass a Recording"))
+
+recorder_result(recorder::StoredSteps, result) =
+    KeptSteps([result], isnothing(recorder.center) ? nothing : copy(recorder.center))
 
 stored_eltype(::StoredSteps{Nothing}, x) = eltype(x)
 stored_eltype(::StoredSteps{T}, x) where {T} = T
@@ -413,11 +432,13 @@ function init_buffer(recorder::StoredSteps, state, info, capacity)
 end
 
 function record!(recorder::StoredSteps, buffer, i, state, info)
-    x = getproperty(state, recorder.field)
-    T = eltype(buffer)
-    record_step!(buffer, thinned_step(i, recorder.thin), eltype(x) === T ? x : T.(x), state)
+    x = stored(eltype(buffer), getproperty(state, recorder.field), recorder.center)
+    record_step!(buffer, thinned_step(i, recorder.thin), x, state)
     return nothing
 end
+
+stored(::Type{T}, x, ::Nothing) where {T} = eltype(x) === T ? x : T.(x)
+stored(::Type{T}, x, center) where {T} = map_arrays((y, c) -> T.(y .- c), x, center)
 
 storage(recorder::StoredSteps) = recorder.storage
 
@@ -429,11 +450,17 @@ check_fit_chains(rule::LowRankMassAdaptation, K) = K <= rule.max_fit_draws || th
 )
 
 function recorders(rule::LowRankMassAdaptation, alg, params, Θ)
-    check_fit_chains(rule, length(Θ) ÷ mass_dimension(params.inverse_mass))
-    storage = Host(; discard = rule.discard)
+    d = mass_dimension(params.inverse_mass)
+    check_fit_chains(rule, length(Θ) ÷ d)
+    storage = rule.storage isa Host ? Host(; discard = rule.discard) : DeviceBlocks(rule.discard)
     T = store_eltype(rule, eltype(Θ))
     thin = something(rule.record_every, 0)
-    return (; draws = StoredSteps{T}(:θ, thin, storage), grads = StoredSteps{T}(:grad, thin, storage))
+    one_chain = ndims(first(leaves(Θ))) == ndims(first(leaves(scale_position(params.inverse_mass))))
+    center = one_chain ? copy(Θ) : chain_mean(Θ)
+    return (;
+        draws = StoredSteps{T}(:θ, center, thin, storage),
+        grads = StoredSteps{T}(:grad, nothing, thin, storage),
+    )
 end
 
 # The steps per chain a recording of the rule aims to hold; an explicit `record_every` may
@@ -523,32 +550,8 @@ function mass_tuner(rule, kernel::KineticKernel, state, target, steps)
     (; backend) = as_target(target)
     placed = arrays_on(backend, kernel.params.inverse_mass, one_position(state))
     kernel = with_params(kernel, (; inverse_mass = placed))
-    made = InverseMassTuner(rule, steps, init_inverse_mass(rule, kernel.params.inverse_mass))
-    compile_products(as_target(target), rule, placed)
+    made = InverseMassTuner(rule, steps, init_inverse_mass(rule, target, kernel.params.inverse_mass))
     return with_fitted_mass(kernel, made, target), made
-end
-
-compile_products(target, rule, inverse_mass) = nothing
-function compile_products(target, rule::LowRankMassAdaptation, inverse_mass)
-    (; stiff) = rule
-    (isnothing(target.backend) || !(stiff isa StiffDirections{Nothing})) && return nothing
-    like = scale_position(inverse_mass)
-    θ = map_arrays(a -> zeros(eltype(a), size(a)), like)
-    V = map_arrays(a -> zeros(eltype(a), size(a)..., stiff.block), like)
-    return compile_hessian_products(target, θ, V, like)
-end
-
-# `rule` with its Hessian-vector products from `target`, laid out on the devices as the position
-# `like`.
-rule_with_products(rule, target, like) = rule
-function rule_with_products(
-        rule::LowRankMassAdaptation{T, <:StiffDirections{Nothing}, D}, target, like
-    ) where {T, D}
-    stiff = stiff_with_products(rule.stiff, as_target(target), like)
-    return LowRankMassAdaptation{T, typeof(stiff), D}(
-        rule.gamma, rule.eigval_cutoff, rule.max_wide, stiff, rule.record_every, rule.discard,
-        rule.min_draws, rule.max_fit_draws
-    )
 end
 
 function recording(tuner::InverseMassTuner, kernel, state; steps = nothing, block = nothing)
@@ -560,62 +563,24 @@ end
 online(::InverseMassTuner) = false
 
 function fit!!(kernel, tuner::InverseMassTuner, recording, target)
-    (; fit) = tuner
-    rule = rule_with_products(tuner.rule, target, scale_position(kernel.params.inverse_mass))
+    (; rule, fit) = tuner
     tuner.fit = fit_inverse_mass!!(rule, target, fit_recorded(rule, recording), fit)
     return with_fitted_mass(kernel, tuner, target)
 end
 
 function restart!!(kernel, tuner::InverseMassTuner, recording, state, target, changed)
-    :inverse_mass in changed && (tuner.fit = init_inverse_mass(tuner.rule, kernel.params.inverse_mass))
+    :inverse_mass in changed && (tuner.fit = init_inverse_mass(tuner.rule, target, kernel.params.inverse_mass))
     return kernel
-end
-
-"""
-    KeptSteps(blocks)
-
-The steps a recording kept on the host of a recorder of positions: the positions `blocks`,
-oldest first, whose arrays have a dimension of the steps of a block after their own, and for
-several chains one of the chains after it.
-"""
-struct KeptSteps{A}
-    blocks::Vector{A}
-end
-
-# The arrays of each block of the recorded positions `x`, each as rows × steps × chains. The
-# position `like` of one chain tells the dimensions of its arrays from those of steps and chains.
-step_rows(x::KeptSteps, like) = map(b -> array_rows(b, like), x.blocks)
-step_rows(x, like) = [array_rows(x, like)]
-array_rows(block, like) = map(leaves(block), leaves(like)) do a, l
-    reshape(a, length(l), size(a, ndims(l) + 1), size(a, ndims(l) + 2))
-end
-
-# Of the `blocks` of `step_rows`: the steps per chain, the chains, and the steps `selected`, in
-# order, as one `d × length(selected) × K` array of the rows of the arrays one after another.
-held_steps(blocks) = sum(b -> size(first(b), 2), blocks; init = 0)
-held_chains(blocks) = size(first(first(blocks)), 3)
-function select_steps(blocks, selected)
-    arrays = first(blocks)
-    per_block, K = size(first(arrays), 2), held_chains(blocks)
-    ends = cumsum(map(a -> size(a, 1), arrays))
-    joined = Array{mapreduce(eltype, promote_type, arrays)}(undef, last(ends), length(selected), K)
-    for k in 1:K, (n, j) in pairs(selected)
-        foreach(blocks[cld(j, per_block)], ends) do a, last_row
-            step = view(a, :, mod1(j, per_block), k)
-            copyto!(view(joined, (last_row - length(step) + 1):last_row, n, k), step)
-        end
-    end
-    return joined
 end
 
 # What a fit of `rule` reads of `recording`.
 fit_recorded(rule, recording::Recording) = recorded(recording)
 function fit_recorded(::LowRankMassAdaptation, recording::Recording)
     recording.steps > 0 || throw(ArgumentError("no run! has recorded into the recording"))
-    return map(KeptSteps, recording.blocks)
+    return map((r, blocks) -> KeptSteps(blocks, r.center), recording.recorders, recording.blocks)
 end
 
-function init_inverse_mass(rule::LowRankMassAdaptation, inverse_mass)
+function init_inverse_mass(rule::LowRankMassAdaptation, target, inverse_mass)
     inverse_mass isa LowRankInverseMass || throw(
         ArgumentError(
             "LowRankMassAdaptation fits a LowRankInverseMass, but the kernel's inverse_mass " *
@@ -632,27 +597,47 @@ function init_inverse_mass(rule::LowRankMassAdaptation, inverse_mass)
                 "fit from the draws"
         )
     )
-    host = copy(on_host(inverse_mass))
-    low_rank = joined_mass(host)
-    return LowRankFit(low_rank, initial_stiff_summary(rule.stiff, low_rank), host.stds)
+    fitted = map_arrays(copy, inverse_mass)
+    return LowRankFit(fitted, initial_stiff_summary(rule.stiff, as_target(target), fitted))
 end
 
 function fit_inverse_mass!!(rule::LowRankMassAdaptation, target, recorded, previous)
-    draws, grads = step_rows(recorded.draws, previous.like), step_rows(recorded.grads, previous.like)
-    held = held_steps(draws)
-    held == 0 && return previous
-    K = held_chains(draws)
+    draws, grads = kept_steps(recorded.draws), kept_steps(recorded.grads)
+    isempty(draws.blocks) && return previous
+    like = previous.inverse_mass.stds
+    per_block, K = block_size(draws, like)
+    held = length(draws.blocks) * per_block
     check_fit_chains(rule, K)
     held * K >= rule.min_draws || return previous
-    selected = fit_selection(held, min(rule.max_fit_draws ÷ K, held))
-    stiff = stiff_with_products(rule.stiff, isnothing(target) ? nothing : as_target(target), previous.like)
-    return LowRankFit(
-        fit_low_rank(
-            rule, select_steps(draws, selected), select_steps(grads, selected),
-            collect(eachindex(selected)), length(selected), previous.inverse_mass,
-            previous.stiff; stiff = on_joined(stiff, previous.like), value_type = eltype(previous.inverse_mass.stds)
-        )..., previous.like
-    )
+    picks = chain_columns(draws, like, fit_selection(held, min(rule.max_fit_draws ÷ K, held)))
+    place = fit_target(rule, as_target(target), length(like))
+    if isnothing(place.backend)
+        draws, grads = host_steps(draws), host_steps(grads)
+        previous = LowRankFit(on_host(previous.inverse_mass), previous.stiff)
+    else
+        previous = LowRankFit(arrays_on(place.backend, previous.inverse_mass, like), previous.stiff)
+    end
+    return LowRankFit(fit_low_rank(rule, place, draws, grads, picks, previous.inverse_mass, previous.stiff)...)
+end
+
+# The target whose backend the fits of `rule` in dimension `d` run on. A small fit without stiff
+# directions, which need the Hessian on the backend, runs on the host and compiles nothing.
+fit_target(rule, target, d) =
+    full_space(rule, d) && isnothing(rule.stiff) ? Target(nothing) : target
+
+function compile_fit(tuner::InverseMassTuner{<:LowRankMassAdaptation}, recording, target)
+    (; rule, fit) = tuner
+    like = fit.inverse_mass.stds
+    place = fit_target(rule, target, length(like))
+    isnothing(place.backend) && return nothing
+    kept = map(recording.recorders, recording.buffers) do r, x
+        keep!(storage(r), kept_blocks(storage(r), x, recording.block), x)
+    end
+    draws, grads = map((r, blocks) -> KeptSteps(blocks, r.center), recording.recorders, kept)
+    picks = [(; block = 1, step = 1, chain = 1)]
+    fit_low_rank(rule, Compiling(place), draws, grads, picks, fit.inverse_mass, fit.stiff)
+    foreach((r, blocks) -> release_kept!(storage(r), blocks), recording.recorders, kept)
+    return nothing
 end
 
 to_host(tuner::InverseMassTuner) = deepcopy(
@@ -662,7 +647,7 @@ to_host(tuner::InverseMassTuner) = deepcopy(
     )
 )
 host_fit(fit) = fitted_mass(fit) === fit ? on_host(fit) : fit
-host_fit(fit::LowRankFit) = fit
+host_fit(fit::LowRankFit) = on_host(fit)
 function to_backend(target::Target, tuner::InverseMassTuner)
     host = to_host(tuner)
     return InverseMassTuner(

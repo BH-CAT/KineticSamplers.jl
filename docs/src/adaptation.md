@@ -281,9 +281,9 @@ adapter = KineticSamplers.to_backend(target, host_adapter)
 ```
 
 Besides the params, the adapter holds the tuners' recordings while the warmup runs. In a
-segment that fits it, a [`LowRankMassAdaptation`](@ref)'s recording holds on the host the
-positions and gradients of at most about `⌈2 max_fit_draws / K⌉` steps per chain, of its
-`store_eltype`. With the curvature cap, the step-size tuner's recording holds `⌈positions / K⌉`
+segment that fits it, a [`LowRankMassAdaptation`](@ref)'s recording holds the positions and
+gradients of at most about `⌈2 max_fit_draws / K⌉` steps per chain, of its `store_eltype` and in
+its `storage`. With the curvature cap, the step-size tuner's recording holds `⌈positions / K⌉`
 block-end positions per chain. The adapter drops each recording when the segments that read it
 end, so a finished warmup holds none.
 
@@ -306,7 +306,7 @@ trajectory = AutocorrelationTrajectory()
 record = (; recorders(mass, alg, params, Θ)..., recorders(trajectory, alg, params, Θ)...)
 out = run!(rngs, target, kernel, state, n; record, block)
 
-fit = fit_inverse_mass!!(mass, target, out, init_inverse_mass(mass, params.inverse_mass))
+fit = fit_inverse_mass!!(mass, target, out, init_inverse_mass(mass, target, params.inverse_mass))
 (; trajectory_length) = fit_trajectory_length(trajectory, alg, out, params)
 ```
 
@@ -502,9 +502,11 @@ inverse mass along stiff directions (see [`StiffDirections`](@ref)). Their Hessi
 products are by default those of the target: of the log density on the host, which must then
 have them (see [`KineticSamplers.has_hessian_vector_product`](@ref)), and with Reactant those of
 the log density if it has them and otherwise forward-mode differentiation by Enzyme of its
-gradient, compiled. `StiffDirections(hvp)` uses `hvp` instead.
+gradient, compiled. `StiffDirections(hvp)` uses `hvp` instead, which Reactant traces like the log
+density.
 
-The rule records the positions and gradients of evenly spaced steps on the host, spaced so that
+The rule records the positions and gradients of evenly spaced steps, by default on the host and
+with `storage = KineticSamplers.Device()` on the chains' backend, spaced so that
 a segment's recording holds about `⌈2 max_fit_draws / K⌉` steps per chain (see
 [`LowRankMassAdaptation`](@ref) for the spacing, and `record_every` to set it). A fit uses at
 most `max_fit_draws ÷ K` evenly spaced steps from the newer share `1 - discard` (by default

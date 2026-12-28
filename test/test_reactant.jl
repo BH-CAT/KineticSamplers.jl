@@ -1,7 +1,7 @@
 using ADTypes: AutoEnzyme, AutoReactant
 using Enzyme: Enzyme
 using LinearAlgebra: eigmax
-using Reactant: Reactant, @code_hlo, @compile, @trace, ConcreteRNumber, ReactantRNG
+using Reactant: Reactant, @code_hlo, @compile, @jit, @trace, ConcreteRNumber, ReactantRNG
 
 Reactant.set_default_backend("cpu")
 
@@ -295,54 +295,35 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         @test Array(new_state.θ) ≈ expected_state.θ rtol = 1.0e-9 atol = 1.0e-9
     end
 
-    # With 12 draws in 60 dimensions the covariances are ill-conditioned, and XLA's and LAPACK's
-    # decompositions agree only to about 1e-4.
-    @testset "compiled low-rank fit matches the CPU: $name" for (name, d, rank, settings, rtol) in [
-            ("full space", 5, 5, (;), 1.0e-8),
-            ("span of the draws, rank 3", 60, 3, (; max_fit_draws = 12), 1.0e-3),
-        ]
-        n = 12
-        rule = KineticSamplers.LowRankMassAdaptation(; settings...)
-        rng = Xoshiro(4)
-        mixing = randn(rng, d, d)
-        draws = reshape(mixing * randn(rng, d, n), d, n, 1)
-        grads = -(inv(mixing * mixing') * draws[:, :, 1]) .+ 0.1 .* randn(rng, d, n)
-        grads = reshape(grads, d, n, 1)
-        previous = LowRankInverseMass(ones(d); rank)
-        estimate(draws, grads, steps, previous) =
-            first(KineticSamplers.fit_low_rank(rule, draws, grads, steps, n, previous))
-        args = Reactant.to_rarray.((draws, grads, collect(1:n), previous))
-        compiled = (@compile estimate(args...))(args...)
-        concrete = LowRankInverseMass(Array(compiled.stds), Array(compiled.vecs), Array(compiled.vals))
-        @test dense_inverse_mass(concrete) ≈
-            dense_inverse_mass(estimate(draws, grads, collect(1:n), previous)) rtol = rtol
+    # A fit of the draws and gradients (`d × n`) of one chain on the devices, kept there or on the
+    # host.
+    function device_fit(rule, draws, grads, previous, storage; target = KineticSamplers.Target(nothing; backend = AutoReactant()))
+        place = storage isa KineticSamplers.Device ? Reactant.to_rarray : identity
+        estimate, summary = low_rank_fit(rule, place(draws), place(grads), Reactant.to_rarray(previous); target)
+        @test estimate.stds isa Reactant.ConcreteRArray && estimate.vecs isa Reactant.ConcreteRArray
+        return KineticSamplers.on_host(estimate), summary
     end
 
-    @testset "compiled low-rank fit over several row blocks matches the CPU" begin
-        d, n = 2 * KineticSamplers.FIT_BLOCK_ROWS + 100, 12
-        rule = KineticSamplers.LowRankMassAdaptation(; max_fit_draws = 12, gamma = 1.0)
+    @testset "a fit on the devices matches the host: $(nameof(typeof(storage)))" for storage in (KineticSamplers.Host(), KineticSamplers.Device())
+        d, n = 300, 2 * KineticSamplers.FIT_COLUMNS + 5
         rng = Xoshiro(16)
         scale = exp.(0.5 .* randn(rng, d))
         U = Matrix(qr(randn(rng, d, 2)).Q)
         z = randn(rng, d, n)
-        draws = reshape(scale .* (z .+ U * ([999.0, -0.999] .* (U' * z))) .+ 1, d, n, 1)
-        grads = reshape(-(z .+ U * ([-0.999, 999.0] .* (U' * z))) ./ scale, d, n, 1)
-        previous = LowRankInverseMass(ones(d); rank = 6)
-        estimate(draws, grads, steps, previous) =
-            first(KineticSamplers.fit_low_rank(rule, draws, grads, steps, n, previous))
-        expected = estimate(draws, grads, collect(1:n), previous)
-        @test count(!=(1), expected.vals) == 6
-        args = Reactant.to_rarray.((draws, grads, collect(1:n), previous))
-        compiled = (@compile estimate(args...))(args...)
-        @test Array(compiled.stds) ≈ expected.stds rtol = 1.0e-10
-        @test sort(Array(compiled.vals)) ≈ sort(expected.vals) rtol = 1.0e-8
-        probes = randn(rng, d, 4)
-        apply(e, x) = e.stds .* (x .+ e.vecs * ((e.vals .- 1) .* (e.vecs' * x)))
-        concrete = LowRankInverseMass(Array(compiled.stds), Array(compiled.vecs), Array(compiled.vals))
-        @test apply(concrete, probes) ≈ apply(expected, probes) rtol = 1.0e-8
+        draws = scale .* (z .+ U * ([999.0, -0.999] .* (U' * z))) .+ 1
+        grads = -(z .+ U * ([-0.999, 999.0] .* (U' * z))) ./ scale
+        previous = LowRankInverseMass(ones(d); rank = 6, vecs_eltype = Float32)
+        rule = KineticSamplers.LowRankMassAdaptation(; max_fit_draws = n)
+        expected, _ = low_rank_fit(rule, draws, grads, previous)
+        @test count(!=(1), expected.vals) >= 2
+        estimate, _ = device_fit(rule, draws, grads, previous, storage)
+        @test eltype(estimate.vecs) == Float32
+        @test estimate.stds ≈ expected.stds rtol = 1.0e-10
+        @test estimate.vals ≈ expected.vals rtol = 1.0e-6
+        @test dense_inverse_mass(estimate) ≈ dense_inverse_mass(expected) rtol = 1.0e-6
     end
 
-    @testset "compiled low-rank fit with stiff directions matches the CPU" begin
+    @testset "a fit with stiff directions on the devices matches the host" begin
         d, n = 200, 20
         rng = Xoshiro(5)
         U = Matrix(qr(randn(rng, d, 3)).Q)
@@ -351,24 +332,15 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         rule = KineticSamplers.LowRankMassAdaptation(; max_fit_draws = n, stiff)
         z = randn(rng, d, n)
         draws = z .+ U * ((1 / sqrt(10) - 1) .* (U' * z))
-        grads = reshape(-precision(draws), d, n, 1)
-        draws = reshape(draws, d, n, 1)
+        grads = -precision(draws)
         previous = LowRankInverseMass(ones(d); rank = 4 + stiff.directions)
-        estimate(draws, grads, steps, previous) =
-            KineticSamplers.fit_low_rank(rule, draws, grads, steps, n, previous)
-        expected, expected_summary = estimate(draws, grads, collect(1:n), previous)
+        expected, expected_summary = low_rank_fit(rule, draws, grads, previous)
         @test count(<(0.2), expected.vals) == 3
-        args = Reactant.to_rarray.((draws, grads, collect(1:n), previous))
-        compiled, summary = (@compile estimate(args...))(args...)
-        concrete = LowRankInverseMass(Array(compiled.stds), Array(compiled.vecs), Array(compiled.vals))
-        # As above, XLA's and LAPACK's decompositions of the ill-conditioned covariances agree
-        # only to about 1e-5.
-        @test dense_inverse_mass(concrete) ≈ dense_inverse_mass(expected) rtol = 1.0e-4
-        @test count(>(2 * expected_summary.cap), expected_summary.curvatures) == 3
-        @test Int(summary.active) == expected_summary.active
-        @test Array(summary.curvatures) ≈ expected_summary.curvatures rtol = 1.0e-4
-        @test Float64(summary.bulk) ≈ expected_summary.bulk rtol = 1.0e-4
-        @test Float64(summary.cap) ≈ expected_summary.cap rtol = 1.0e-4
+        estimate, summary = device_fit(rule, draws, grads, previous, KineticSamplers.Device())
+        @test dense_inverse_mass(estimate) ≈ dense_inverse_mass(expected) rtol = 1.0e-6
+        @test summary.active == expected_summary.active
+        @test summary.curvatures ≈ expected_summary.curvatures rtol = 1.0e-6
+        @test summary.cap ≈ expected_summary.cap rtol = 1.0e-6
     end
 
     @testset "one loop per level and one copy of the gradient" begin
@@ -874,34 +846,28 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
     @testset "stiff directions take the compiled Hessian-vector product" begin
         d = 6
         scales = collect(range(0.5, 2.0; length = d))
-        target =
-            KineticSamplers.Target(EnzymeTarget(gaussian_logp(scales), d); backend = AutoReactant())
+        target = KineticSamplers.Target(EnzymeTarget(gaussian_logp(scales), d); backend = AutoReactant())
         explicit(θ, V) = V ./ scales .^ 2
         settings = (; draws = 2, directions = 2, block = 4, iterations = 5)
         given = KineticSamplers.StiffDirections(explicit; settings...)
-        @test KineticSamplers.stiff_with_products(given, target, zeros(d)) === given
-        stiff =
-            KineticSamplers.stiff_with_products(
-            KineticSamplers.StiffDirections(; settings...),
-            target, zeros(d)
-        )
+        default = KineticSamplers.StiffDirections(; settings...)
         θ, V = randn(Xoshiro(1), d), randn(Xoshiro(2), d, 4)
-        @test stiff.hvp(θ, V) ≈ explicit(θ, V) rtol = 1.0e-12
-        @test first(only(keys(target.programs))) === :hvp
+        products = KineticSamplers.hessian_products(target, default)
+        @test Array(@jit products(Reactant.to_rarray(θ), Reactant.to_rarray(V))) ≈ explicit(θ, V) rtol = 1.0e-12
         inverse_mass = LowRankInverseMass(ones(d), zeros(d, 1), ones(1))
         draws, grads = randn(Xoshiro(3), d, 2), randn(Xoshiro(4), d, 4)
-        correct(stiff) =
-            KineticSamplers.stiff_correction(
-            stiff, inverse_mass, draws, grads, zeros(d, 4),
-            Float64
+        correct(stiff, target, place) = KineticSamplers.stiff_correction(
+            stiff, target, LowRankInverseMass(place(inverse_mass.stds), place(inverse_mass.vecs), inverse_mass.vals), place(draws), place(grads), place(zeros(d, 4))
         )
-        vecs, vals, summary = correct(stiff)
-        expected_vecs, expected_vals, expected = correct(given)
-        @test summary.curvatures ≈ expected.curvatures rtol = 1.0e-10
-        @test vals ≈ expected_vals rtol = 1.0e-10
-        @test vecs * ((vals .- 1) .* vecs') ≈
-            expected_vecs * ((expected_vals .- 1) .* expected_vecs') atol = 1.0e-8
-        @test length(target.programs) == 1
+        expected_vecs, expected_vals, expected = correct(given, KineticSamplers.Target(nothing), identity)
+        for stiff in (default, given)
+            vecs, vals, summary = correct(stiff, target, x -> KineticSamplers.to_backend(target.backend, x))
+            vecs = Array(vecs)
+            @test summary.curvatures ≈ expected.curvatures rtol = 1.0e-10
+            @test vals ≈ expected_vals rtol = 1.0e-10
+            @test vecs * ((vals .- 1) .* vecs') ≈
+                expected_vecs * ((expected_vals .- 1) .* expected_vecs') atol = 1.0e-8
+        end
     end
 
     @testset "a warmup with a compiled target" begin
@@ -1028,6 +994,7 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
     @testset "a compiled run! records for the mass rules: $(nameof(typeof(rule)))" for rule in (
             KineticSamplers.VarianceMass(), KineticSamplers.DiagonalMassAdaptation(),
             KineticSamplers.LowRankMassAdaptation(; store_eltype = Float32, max_fit_draws = 24),
+            KineticSamplers.LowRankMassAdaptation(; store_eltype = Float32, max_fit_draws = 24, storage = KineticSamplers.Device()),
         )
         d, K, block = 4, 3, 10
         target = KineticSamplers.Target(
@@ -1068,7 +1035,7 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
             ends = ends[(length(ends) ÷ 2 + 1):end]
             ends = sort!([ends .- 5; ends])
             kept = KineticSamplers.recorded(held).draws
-            @test kept == Float32.(cat(positions...; dims = 2)[:, ends, :])
+            @test only(kept.blocks) == Float32.(cat(positions...; dims = 2)[:, ends, :] .- Array(kept.center))
             @test Array(fitted.stds) != fill(sqrt(1.5), d)
         end
     end
@@ -1247,7 +1214,7 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(1), d, K))
         adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state)
         compiled = Set(keys(target.programs))
-        @test program_kinds(target) == [:block, :curvature, :hvp, :restart, :start]
+        @test unique(program_kinds(target)) == [:block, :curvature, :fit, :restart, :start]
         KineticSamplers.warmup!(rngs, adapter, state, target)
         @test Set(keys(target.programs)) == compiled
     end

@@ -3,10 +3,11 @@
                     power=8, level=1)
 
 Stiff directions added by a [`LowRankMassAdaptation`](@ref) to each of its estimates. `hvp(θ, V)`
-returns the Hessian of the negative log density at `θ` times each column of the matrix `V`, both
-on the host. For positions made of several arrays (see [`KineticSamplers.arrays`](@ref)), `θ` is
-such a position, and `V` and the result are ones whose arrays have a trailing dimension of the
-directions. Without `hvp`, the fit takes the product from its [`KineticSamplers.Target`](@ref) (see
+returns the Hessian of the negative log density at `θ` times each column of the matrix `V`. For
+positions made of several arrays (see [`KineticSamplers.arrays`](@ref)), `θ` is such a position,
+and `V` and the result are ones whose arrays have a trailing dimension of the directions. With a
+Reactant target the fit traces `hvp`, under the rules of a log density. Without `hvp`, the fit
+takes the product from its [`KineticSamplers.Target`](@ref) (see
 [`KineticSamplers.has_hessian_vector_product`](@ref)).
 
 In the coordinates whitened by the estimate, a block of `block` orthonormal columns takes
@@ -63,185 +64,185 @@ stiff_slots(::Nothing) = 0
 stiff_slots(stiff::StiffDirections) = stiff.directions
 
 """
-    stiff_with_products(stiff, target::Target, like)
+    hessian_products(target, stiff::StiffDirections)
 
-`stiff`, or for [`StiffDirections`](@ref) without a Hessian-vector product the same directions
-with the product of `target`, laid out on the devices as the position `like` (see
+The function `(θ, V) ->` the Hessian of the negative log density at the position `θ` times each
+of the columns `V`: that of `stiff`, or without one that of `target` (see
 `KineticSamplers.negative_hessian_products`).
 """
-stiff_with_products(stiff, target, like) = stiff
-stiff_with_products(stiff::StiffDirections{Nothing}, target, like) =
-    with_hvp(stiff, negative_hessian_products(target, like))
-
-with_hvp(stiff::StiffDirections, hvp) = StiffDirections(
-    hvp, stiff.draws, stiff.directions, stiff.block, stiff.iterations, stiff.power, stiff.level
-)
-
-# `stiff` with a Hessian-vector product on positions like `like` joined into vectors.
-on_joined(::Nothing, like) = nothing
-on_joined(stiff::StiffDirections, like) =
-    with_hvp(stiff, (θ, V) -> joined_rows(stiff.hvp(split_rows(θ, like), split_rows(V, like))))
-
-check_stiff_products(stiff) = nothing
-
-check_stiff_products(::StiffDirections{Nothing}) = throw(
-    ArgumentError(
-        "StiffDirections without `hvp` take the Hessian-vector product from the " *
-            "KineticSamplers.Target of a warmup only; pass `hvp` to StiffDirections"
-    )
-)
+hessian_products(target, stiff::StiffDirections) = stiff.hvp
+hessian_products(target, ::StiffDirections{Nothing}) = negative_hessian_products(target)
+hessian_products(target::Compiling, stiff::StiffDirections{Nothing}) =
+    hessian_products(target.target, stiff)
 
 """
-    initial_stiff_summary(stiff, inverse_mass)
+    initial_stiff_summary(stiff, target, inverse_mass)
 
 The summary of a fit that applies no stiff directions (see `stiff_correction`) for the
 [`LowRankInverseMass`](@ref) `inverse_mass`: NaN curvatures, none active and a zero block, or
 `(;)` without `stiff`.
 """
-initial_stiff_summary(::Nothing, inverse_mass) = (;)
+initial_stiff_summary(::Nothing, target, inverse_mass) = (;)
 
-function initial_stiff_summary(stiff::StiffDirections, inverse_mass)
+function initial_stiff_summary(stiff::StiffDirections, target, inverse_mass)
     (; stds, vecs, vals) = inverse_mass
     T = promote_type(eltype(vals), Float64)
     return (;
-        curvatures = fill!(similar(vals, T, stiff.directions), NaN),
-        bulk = traced(T(NaN)), cap = traced(T(NaN)), active = traced(0),
-        basis = fill!(similar(vecs, (length(stds), stiff.block)), 0),
+        curvatures = fill(T(NaN), stiff.directions), bulk = T(NaN), cap = T(NaN), active = 0,
+        basis = zeroed(target_on(target, stds), columns_like(stds, eltype(vecs), stiff.block)),
     )
 end
 
 """
-    shifted_eigen(C)
+    HessianBlock(products)
 
-The eigenvalues, in decreasing order, and orthonormal eigenvectors of the symmetric matrix
-`C`, from the SVD of a positive shift of it. The values are the Rayleigh quotients of the
-singular vectors, not the singular values: Reactant's compiled SVD returns wrong singular
-vectors when another SVD in the same program uses only its singular values.
+The function `(H, sums, V, inverse_mass, draws, i) -> nothing` that writes `Vᵀ A V` into the matrix
+`H` and adds `A V` to `sums`, for the columns `V` and the Hessian `A` at column `i` of `draws` in the
+coordinates whitened by the [`LowRankInverseMass`](@ref) `inverse_mass`. `products(θ, U)` gives
+the products of the Hessian (see `hessian_products`) and sees arrays of the element type of `draws`.
 """
-function shifted_eigen(C)
-    i = axes(C, 1)
-    U = svd_robust(C .+ sum(abs, C) .* (i .== permutedims(i))).U
-    return vec(sum(U .* (C * U); dims = 1)), U
+struct HessianBlock{P}
+    products::P
 end
 
-"""
-    WhitenedHessian{S, T}(hvp)
-
-The operator `(V, stds, vecs, vals, x) ->` the Hessian `hvp` at `x` times the columns of `V`,
-in the coordinates whitened by the [`LowRankInverseMass`](@ref) `(stds, vecs, vals)`. `hvp`
-sees arrays of element type `S`, and the result has element type `T`.
-"""
-struct WhitenedHessian{S, T, H}
-    hvp::H
+function (op::HessianBlock)(H, sums, V, inverse_mass, draws, i)
+    T, x = eltype(H), trailing_slice(draws, i)
+    products(U) = as_eltype(T, op.products(x, as_eltype(eltype(x), U)))
+    Z = whitened_products(products, inverse_mass, V)
+    H .= direction_coordinates(V, Z)
+    foreach((s, z) -> s .+= z, leaves(sums), leaves(Z))
+    return nothing
 end
 
-WhitenedHessian{S, T}(hvp) where {S, T} = WhitenedHessian{S, T, typeof(hvp)}(hvp)
-
-function (op::WhitenedHessian{S, T})(V, stds, vecs, vals, x) where {S, T}
-    products(U) = as_eltype(T, op.hvp(as_eltype(S, x), as_eltype(S, U)))
-    return whitened_products(products, LowRankInverseMass(stds, vecs, vals), V)
-end
-
-"""
-    stiff_draws(stiff, draws, grads, columns, count, T)
-
-The `stiff.draws` draws, and the gradients of `stiff.block` draws, evenly spaced among the
-columns `columns[1:count]` of `draws` and `grads` (see `fit_low_rank`), with element
-type `T`, or `nothing` without `stiff`.
-"""
-stiff_draws(::Nothing, draws, grads, columns, count, T) = nothing
-
-function stiff_draws(stiff::StiffDirections, draws, grads, columns, count, T)
-    function evenly_spaced(m)
-        targets = ((Base.OneTo(m) .- 1) .* (count - 1)) .÷ max(m - 1, 1) .+ 1
-        held = sum(columns .* (Base.OneTo(length(columns)) .== reshape(targets, 1, :)); dims = 1)
-        return ifelse.(Base.OneTo(size(draws, 2)) .== held, one(eltype(draws)), zero(eltype(draws)))
+function with_stiff(stiff::StiffDirections, target, inverse_mass, kept, picks, previous_stiff, like)
+    evenly_spaced(m) = [picks[(i - 1) * (length(picks) - 1) ÷ max(m - 1, 1) + 1] for i in 1:m]
+    function held(x, T, m)
+        y, center = columns_like(like, T, m), arrays_on(target.backend, x.center, like)
+        buffer = column_buffer(x, like, m)
+        with_columns(target, (; x = buffer), (; x), evenly_spaced(m), like) do columns
+            run_fit!(uncentered!, target, y, columns.x, center)
+        end
+        release!(buffer)
+        return y
     end
-    return as_eltype(T, draws * evenly_spaced(stiff.draws)),
-        as_eltype(T, grads * evenly_spaced(stiff.block))
+    draws = held(kept.draws, eltype(like), stiff.draws)
+    grads = held(kept.grads, eltype(inverse_mass.stds), stiff.block)
+    basis = position_on(target.backend, previous_stiff.basis, like)
+    result = stiff_correction(stiff, target, inverse_mass, draws, grads, basis)
+    foreach(release!, (draws, grads))
+    (; vecs, vals) = inverse_mass
+    isnothing(result) && return vecs, fill!(similar(vals), NaN), previous_stiff
+    release!(vecs)
+    return result
+end
+
+uncentered!(y, x, ::Nothing) = convert_position!(y, x)
+function uncentered!(y, x, center)
+    foreach((b, a, c) -> b .= a .+ as_eltype(eltype(b), c), leaves(y), leaves(x), leaves(center))
+    return nothing
+end
+
+function whiten!(y, inverse_mass, x)
+    foreach((b, a) -> b .= a, leaves(y), leaves(whitened(inverse_mass, x)))
+    return nothing
 end
 
 """
-    stiff_correction(stiff, inverse_mass, draws, grads, previous_basis, S)
+    stiff_correction(stiff, target, inverse_mass, draws, grads, previous_basis)
 
 The directions and eigenvalues of `inverse_mass` with the stiff directions of `stiff` (see
-[`StiffDirections`](@ref)) found from the Hessians at the columns of `draws`, starting from
-`previous_basis` and the whitened `grads` (see `stiff_draws`), and their summary
+[`StiffDirections`](@ref)) found from the Hessians at the `stiff.draws` columns `draws`, starting
+from `previous_basis` and the whitened `stiff.block` columns `grads`, and their summary
 `(; curvatures, bulk, cap, active, basis)`: the curvatures `ψ` of the `stiff.directions`
 stiffest directions, the bulk curvature `κ`, the cap `level κ`, the number of directions with
 `ψ` above the cap, which are the ones scaled, and the last block, ordered by mean curvature, in
-the element type of `previous_basis`. The Hessian-vector product sees arrays of element type `S`.
+the element type of `previous_basis`. The Hessian-vector product sees arrays of the element
+type of `draws`. If a Hessian is not finite, the result is `nothing`. The eigenvalues of
+`inverse_mass` are on the host, the other arrays on the backend of `target`.
 """
-function stiff_correction(stiff, inverse_mass, draws, grads, previous_basis, S)
-    T = eltype(draws)
+function stiff_correction(stiff, target, inverse_mass, draws, grads, previous_basis)
     m, k, b = stiff.draws, stiff.directions, stiff.block
-    op = WhitenedHessian{S, T}(stiff.hvp)
-    (; stds, vecs, vals) = inverse_mass
+    add_block! = HessianBlock(hessian_products(target, stiff))
+    (; stds, vals) = inverse_mass
+    T = eltype(stds)
 
-    seeds = whitened(inverse_mass, grads)
-    seeds = seeds ./ max.(sqrt.(sum(abs2, seeds; dims = 1)), floatmin(T))
-    previous = as_eltype(T, previous_basis[:, 1:k])
-    present = sum(abs2, previous; dims = 1) .> T(0.5)
-    products = hcat(ifelse.(present, previous, seeds[:, 1:k]), seeds[:, (k + 1):b])
+    seeds = columns_like(stds, T, b)
+    run_fit!(whiten!, target, seeds, inverse_mass, grads)
+    norms = sqrt.(LinearAlgebra.diag(inner_products(target, seeds, seeds)))
+    present = LinearAlgebra.diag(inner_products(target, previous_basis, previous_basis)) .> 0.5
+    present[(k + 1):b] .= false
+    from_previous = Matrix{T}(LinearAlgebra.Diagonal(present))
+    from_seeds = Matrix{T}(LinearAlgebra.Diagonal(.!present ./ max.(norms, floatmin(T))))
+    products = combined(target, T, (previous_basis, seeds), (from_previous, from_seeds))
+    release!(seeds)
 
-    # Traced loops, so the Hessian-vector product is traced once. Each draw's Hessian on the
-    # block fills its rows of `H` by a masked update.
-    draw_of = (Base.OneTo(b * m) .- 1) .÷ b .+ 1
-    H = fill!(similar(draws, (b * m, b)), 0)
-    block = span_basis(products, T)
-    iteration = traced(1)
-    @trace track_numbers = false while iteration <= stiff.iterations
-        block = span_basis(products, T)
-        products = zero(block)
-        i = traced(1)
-        @trace track_numbers = false while i <= m
-            Z = op(block, stds, vecs, vals, draws[:, i])
-            products = products .+ Z
-            H = ifelse.(draw_of .== i, repeat((block' * Z .+ Z' * block) ./ 2, m, 1), H)
-            i += 1
+    H = zeros(T, b, b, m)
+    local block
+    for iteration in 1:stiff.iterations
+        iteration == 1 || release!(block)
+        block = span_basis(target, products)
+        release!(products)
+        products = zeroed(target, columns_like(stds, T, b))
+        for i in 1:m
+            Hi = small_array(stds, T, b, b)
+            run_fit!(add_block!, target, Hi, products, block, inverse_mass, draws, i)
+            H[:, :, i] = small_result(target, Hi)
         end
-        iteration += 1
+        if !all(isfinite, H)
+            foreach(release!, (block, products))
+            return nothing
+        end
     end
-    _, V = shifted_eigen(dropdims(sum(reshape(H, b, m, b); dims = 2); dims = 2) ./ m)
+    release!(products)
+    hessians = (H .+ permutedims(H, (2, 1, 3))) ./ 2
+    mean_hessian = LinearAlgebra.Symmetric(dropdims(sum(hessians; dims = 3); dims = 3) ./ m)
+    V = LinearAlgebra.eigen(mean_hessian; sortby = -).vectors
     # The curvature of each draw (rows) along each eigenvector (columns).
-    along = dropdims(sum(reshape(repeat(V, m, 1) .* (H * V), b, m, b); dims = 1); dims = 1)
+    along = [LinearAlgebra.dot(v, view(hessians, :, :, i), v) for i in 1:m, v in eachcol(V)]
     top = max(maximum(along), floatmin(T))
     curvatures = top .* vec(
         sum((max.(along, zero(T)) ./ top) .^ stiff.power; dims = 1) ./ m
     ) .^ (1 / stiff.power)
-    ordered = block * V
     ψ = curvatures[1:k]
     κ = maximum(curvatures[(k + 1):b])
     cap = stiff.level * κ
     scaled = (ψ .> cap) .& (cap > 0)
     shrink = ifelse.(scaled, cap ./ ψ, one(T))
-    vecs, vals = whiten_on_top(inverse_mass, ordered[:, 1:k], shrink)
+    directions = combined(target, T, (block,), (V[:, 1:k],))
+    vecs, vals = whiten_on_top(target, inverse_mass, directions, shrink)
     summary = (;
-        curvatures = ψ, bulk = κ, cap, active = sum(ifelse.(scaled, 1, 0)),
-        basis = as_eltype(eltype(previous_basis), ordered),
+        curvatures = ψ, bulk = κ, cap, active = count(scaled),
+        basis = combined(target, eltype(previous_basis), (block,), (V,)),
     )
+    foreach(release!, (block, directions))
     return vecs, vals, summary
 end
 
 """
-    outside_span(vecs, directions, F)
+    outside_span(target, vecs, directions)
 
 Orthonormal columns, one per column of `directions` (unit vectors), spanning the part of
 `directions` outside the span of `vecs`, whose columns are orthonormal or zero: zero columns
-where a direction lies in that span to within about `√eps(F)`.
+where a direction lies in that span to within about `√eps`.
 """
-function outside_span(vecs, directions, F)
-    residual = directions .- vecs * (vecs' * directions)
-    residual = residual .- vecs * (vecs' * residual)
-    E = symmetric_svd(residual' * residual)
-    tol = max(one(F), size(directions, 2) * maximum(E.S)) * eps(F)
-    scale = ifelse.(E.S .> tol, inv.(sqrt.(max.(E.S, tol))), zero(F))
-    basis = residual * (E.U .* reshape(scale, 1, :))
-    return orthonormalized(basis .- vecs * (vecs' * basis))
+function outside_span(target, vecs, directions)
+    T, k = eltype(vecs), chain_count(directions)
+    # `X C` minus its projection on the span of `vecs`.
+    outside(X, C) = combined(target, T, (X, vecs), (C, -inner_products(target, vecs, X) * C))
+    first_pass = outside(directions, Matrix{T}(LinearAlgebra.I, k, k))
+    residual = outside(first_pass, Matrix{T}(LinearAlgebra.I, k, k))
+    E = symmetric_svd(inner_products(target, residual, residual))
+    tol = max(one(T), k * maximum(E.S)) * eps(T)
+    scale = ifelse.(E.S .> tol, inv.(sqrt.(max.(E.S, tol))), zero(T))
+    basis = combined(target, T, (residual,), (E.U .* reshape(scale, 1, :),))
+    cleaned = outside(basis, Matrix{T}(LinearAlgebra.I, k, k))
+    result = orthonormalized(target, cleaned)
+    foreach(release!, (first_pass, residual, basis, cleaned))
+    return result
 end
 
 """
-    whiten_on_top(inverse_mass, directions, shrink)
+    whiten_on_top(target, inverse_mass, directions, shrink)
 
 The directions and eigenvalues of `L B Lᵀ`, where `L` is the factor of `inverse_mass` (see
 `whitened`) and `B = I + directions (shrink - 1) directionsᵀ` scales the whitened
@@ -249,22 +250,25 @@ coordinates along the orthonormal `directions`. In the scaled coordinates the re
 `A B A` with `A = I + U (√Λ - 1) Uᵀ`, which is the identity outside the span of `U` and
 `directions` and is diagonalized on it.
 """
-function whiten_on_top(inverse_mass, directions, shrink)
+function whiten_on_top(target, inverse_mass, directions, shrink)
     (; vecs, vals) = inverse_mass
-    T = eltype(vecs)
-    r = size(vecs, 2)
-    outside = outside_span(vecs, directions, T)
+    T, r = eltype(vecs), length(vals)
+    outside = outside_span(target, vecs, directions)
     # With the basis Q = [vecs outside], A Q = Q + vecs X, so (A Q)ᵀ B A Q needs only the Gram
     # products of Q and directions.
-    vecs_Q = hcat(vecs' * vecs, vecs' * outside)
-    gram = vcat(vecs_Q, hcat(outside' * vecs, outside' * outside))
+    vecs_outside = inner_products(target, vecs, outside)
+    vecs_Q = hcat(inner_products(target, vecs, vecs), vecs_outside)
+    gram = vcat(vecs_Q, hcat(vecs_outside', inner_products(target, outside, outside)))
     X = (sqrt.(vals) .- 1) .* vecs_Q
     vecs_X = vecs_Q[:, 1:r] * X
     AQ_AQ = gram .+ vecs_Q' * X .+ X' * vecs_Q .+ X' * vecs_X
-    AQ_directions = vcat(vecs' * directions, outside' * directions) .+ X' * (vecs' * directions)
+    vecs_directions = inner_products(target, vecs, directions)
+    outside_directions = inner_products(target, outside, directions)
+    AQ_directions = vcat(vecs_directions, outside_directions) .+ X' * vecs_directions
     E = symmetric_svd(AQ_AQ .+ AQ_directions * ((shrink .- 1) .* AQ_directions'))
-    new_vecs = vecs * E.U[1:r, :] .+ outside * E.U[(r + 1):end, :]
+    new_vecs = combined(target, T, (vecs, outside), (E.U[1:r, :], E.U[(r + 1):end, :]))
+    release!(outside)
     # Null columns of Q give zero directions, which must keep eigenvalue 1.
-    present = vec(sum(abs2, new_vecs; dims = 1)) .> T(0.5)
+    present = vec(sum(E.U .* (gram * E.U); dims = 1)) .> T(0.5)
     return new_vecs, ifelse.(present, E.S, one(T))
 end

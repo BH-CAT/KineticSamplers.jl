@@ -210,8 +210,8 @@ to_host(x) = isempty(leaves(x)) ? x : rebuild_from(x, map(host_leaf, leaves(x)))
 host_leaf(x::AbstractArray) = Array(x)
 host_leaf(x::Number) = x
 
-# `mass` with its arrays on the host, without a copy of those already there.
-on_host(mass) = rebuild_from(mass, map(x -> convert(Array, x), leaves(mass)))
+# `x` with its arrays on the host, without a copy of those already there.
+on_host(x) = rebuild_from(x, map(a -> a isa Number ? host_leaf(a) : convert(Array, a), leaves(x)))
 
 # The values of `xs`, one per chain, stacked leaf by leaf along a new trailing dimension.
 function stack_chains(xs)

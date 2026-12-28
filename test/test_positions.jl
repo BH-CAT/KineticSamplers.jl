@@ -1,5 +1,5 @@
 using RecursiveArrayTools: ArrayPartition, NamedArrayPartition
-using Reactant: Reactant, @compile, @code_xla, @trace, Sharding
+using Reactant: Reactant, @compile, @code_xla, @jit, @trace, Sharding
 using ADTypes: AutoReactant
 using LinearAlgebra: eigmax
 
@@ -369,7 +369,7 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
     vecs = Matrix(qr(randn(Xoshiro(5), d, 2)).Q)
     low_rank(layout, stds = collect(range(0.8, 1.3; length = d))) =
         LowRankInverseMass(layout(stds), layout(vecs), [4.0, 0.3])
-    joined_rows(m) = KineticSamplers.joined_mass(KineticSamplers.to_host(m))
+    joined_rows(m) = (h = KineticSamplers.to_host(m); LowRankInverseMass(collect(h.stds), KineticSamplers.joined_rows(h.vecs), h.vals))
     dense(m) = (j = joined_rows(m); D = Diagonal(j.stds); D * (I + j.vecs * Diagonal(j.vals .- 1) * j.vecs') * D)
 
     @testset "a low-rank inverse mass steps as on the flat vector: $name, $what" for (name, alg, params) in samplers,
@@ -396,15 +396,12 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         @test start.vecs isa NamedArrayPartition && size(start.vecs.b) == (2, 4, 3) && eltype(start.vecs) == Float32
         @test collect(start.stds) == fill(2.0, d) && start.vals == ones(3)
 
-        joined, split = KineticSamplers.joined_mass, KineticSamplers.split_mass
         for (_, layout) in layouts
             m = low_rank(layout)
-            @test joined(m).vecs == vecs && joined(m).stds == low_rank(identity).stds
-            back = split(joined(m), m.stds)
-            @test typeof(back) == typeof(m) && back.vecs == m.vecs && back.stds == m.stds
+            @test KineticSamplers.joined_rows(m.vecs) == vecs
+            back = KineticSamplers.split_rows(vecs, m.stds)
+            @test typeof(back) == typeof(m.vecs) && KineticSamplers.leaves(back) == KineticSamplers.leaves(m.vecs)
         end
-        m = low_rank(identity)
-        @test joined(m) === m && Base.mightalias(split(m, m.stds).vecs, m.vecs)
 
         # As many entries in all as a position of `ℓ`, in arrays of other sizes.
         other = LowRankInverseMass(NamedArrayPartition(; a = ones(5), b = ones(2, 3)); rank = 2)
@@ -416,15 +413,18 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         )
     end
 
-    @testset "recorded steps are selected across blocks and arrays" begin
+    @testset "columns are read across blocks and arrays" begin
         draws = randn(Xoshiro(6), d, 12, K)
         selected = [2, 3, 7, 12]
+        host = KineticSamplers.Target(nothing)
         for (_, layout) in [("vector", identity); layouts], chains in (1:K, 1)
             recorded(steps) = layout(draws[:, steps, chains])
-            for x in (KineticSamplers.KeptSteps(map(recorded, [1:4, 5:8, 9:12])), recorded(1:12))
-                blocks = KineticSamplers.step_rows(x, layout(ones(d)))
-                @test KineticSamplers.held_steps(blocks) == 12 && KineticSamplers.held_chains(blocks) == length(chains)
-                @test KineticSamplers.select_steps(blocks, selected) == draws[:, selected, first(chains):last(chains)]
+            like = layout(ones(d))
+            for x in (KineticSamplers.KeptSteps(map(recorded, [1:4, 5:8, 9:12])), KineticSamplers.kept_steps(recorded(1:12)))
+                picks = KineticSamplers.chain_columns(x, like, selected)
+                buffer = KineticSamplers.column_buffer(x, like, length(picks))
+                columns = KineticSamplers.with_columns(c -> KineticSamplers.joined_rows(c.x), host, (; x = buffer), (; x), picks, like)
+                @test columns == reshape(permutedims(draws[:, selected, first(chains):last(chains)], (1, 3, 2)), d, :)
             end
         end
     end
@@ -501,7 +501,7 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             ℓq = QuarticGaussianProducts(quartic(layout))
             function hvp(θ, V)
                 @test typeof(θ) == typeof(layout(ones(d)))
-                return KineticSamplers.negative_hessian_products(KineticSamplers.Target(ℓq), θ)(θ, V)
+                return KineticSamplers.negative_hessian_products(KineticSamplers.Target(ℓq))(θ, V)
             end
             stiff = products == "the user's" ? KineticSamplers.StiffDirections(hvp; stiff_settings...) :
                 KineticSamplers.StiffDirections(; stiff_settings...)
@@ -559,7 +559,7 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         refit = KineticSamplers.LowRankMassAdaptation(; record_every = 10, discard = 0)
         record = KineticSamplers.recorders(refit, alg, kernel.params, state.θ)
         out = KineticSamplers.run!(rng, ℓl, kernel, state, 2000; record, block = 10)
-        fit = KineticSamplers.fit_inverse_mass!!(refit, ℓl, out, KineticSamplers.init_inverse_mass(refit, start.params.inverse_mass))
+        fit = KineticSamplers.fit_inverse_mass!!(refit, ℓl, out, KineticSamplers.init_inverse_mass(refit, ℓl, start.params.inverse_mass))
         @test diag(dense(KineticSamplers.fitted_mass(fit))) ≈ truth rtol = 0.5
         # Fewer draws than coordinates, which are not chains.
         few = KineticSamplers.LowRankMassAdaptation(; min_draws = 4, max_fit_draws = d - 1)
@@ -730,7 +730,7 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             adaptation = capped(KineticSamplers.StiffDirections(; stiff_settings...))
             adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state; check = false)
             programs = Set(keys(target.programs))
-            @test issubset((:curvature, :hvp), first.(programs))
+            @test issubset((:curvature, :fit), first.(programs))
             kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
             @test Set(keys(target.programs)) == programs
             m = kernel.params.inverse_mass
@@ -746,18 +746,62 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             λ, _ = KineticSamplers.largest_curvatures(target, m, ring; slots = 1:2)
             X = reshape(vcat(Array(ring.a), reshape(Array(ring.b), 8, slots, K)), d, slots, K)
             @test λ ≈ vec([whitened_curvature(m, X[:, slot, k]) for k in 1:K, slot in 1:2]) rtol = 1.0e-6
-            hlo = map(p -> string(Reactant.XLA.get_hlo_modules(p.exec)), [p for (key, p) in target.programs if first(key) in (:curvature, :hvp)])
-            @test length(hlo) == 2 && !any(contains("all-gather"), hlo)
+            hlo = map(p -> string(Reactant.XLA.get_hlo_modules(p.exec)), [p for (key, p) in target.programs if first(key) in (:curvature, :fit)])
+            @test length(hlo) > 2 && !any(contains("all-gather"), hlo)
 
             θ, V = partitioned(Θ[:, 1]), partitioned(vecs)
-            products = KineticSamplers.negative_hessian_products(target, m.stds)(θ, V)
-            @test flat(products) ≈ negative_hessian(quartic(identity), Θ[:, 1]) * vecs
+            products = @jit KineticSamplers.negative_hessian_products(target)(Reactant.to_rarray(θ), Reactant.to_rarray(V))
+            @test flat(KineticSamplers.to_host(products)) ≈ negative_hessian(quartic(identity), Θ[:, 1]) * vecs
 
             estimate = KineticSamplers.measure_bias(
                 rngs, target, kernel, state, KineticSamplers.BiasCheck(; steps = 100, batch = 50)
             )
             @test isfinite(estimate.ratio)
             @test halves(state.θ) == halves(rΘ)
+        end
+    end
+
+    @testset "a compiled warmup fits a low-rank inverse mass on the devices of a split position: $(nameof(typeof(storage)))" for storage in
+            (KineticSamplers.Host(), KineticSamplers.Device())
+        devices = Reactant.addressable_devices()
+        if length(devices) < 2
+            @warn "Not enough addressable devices to test split positions"
+        else
+            mesh = Sharding.Mesh(reshape(devices[1:2], 2), (:x,))
+            split(dims...) = Sharding.NamedSharding(mesh, dims)
+            rΘ = partitioned(Θ)
+            rΘ = NamedArrayPartition(;
+                a = Reactant.to_rarray(rΘ.a; sharding = split(nothing, nothing)),
+                b = Reactant.to_rarray(rΘ.b; sharding = split(nothing, :x, nothing))
+            )
+            target = KineticSamplers.Target(quartic(partitioned); backend = AutoReactant())
+            rngs = [Reactant.ReactantRNG(Reactant.to_rarray(rand(Xoshiro(k), UInt64, 2))) for k in 1:K]
+            kernel = KineticKernel(mclmc, isokinetic(LowRankInverseMass(partitioned(ones(d)); rank = 4)))
+            state = KineticSamplers.init(rngs, target, kernel, rΘ)
+            # Fewer than d / 2 draws, so the fit works in their span.
+            mass = KineticSamplers.LowRankMassAdaptation(; max_fit_draws = 5, min_draws = 4, store_eltype = Float32, storage)
+            @test !KineticSamplers.full_space(mass, d)
+            adaptation = KineticSamplers.Adaptation(
+                1000; block = 50, inverse_mass = mass, step_size = KineticSamplers.StepSize(), trajectory_length = nothing
+            )
+            adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state; check = false)
+            programs = Set(keys(target.programs))
+            # Records on the host are copied there.
+            @test any(key -> key[2] === KineticSamplers.copy_columns!, programs) == (storage isa KineticSamplers.Device)
+            halves(x) = x.b.sharding.device_to_array_slices
+            while adapter.segment < 3 || adapter.steps == 0
+                KineticSamplers.step_warmup!(rngs, adapter, state, target)
+            end
+            kept = adapter.held[:inverse_mass].blocks.draws
+            @test all(x -> KineticSamplers.on_devices(x) == (storage isa KineticSamplers.Device), kept)
+            storage isa KineticSamplers.Device && @test all(x -> map(s -> s[1:2], halves(x)) == [(1:2, 1:2), (1:2, 3:4)], kept)
+            kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
+            @test Set(keys(target.programs)) == programs
+            m = kernel.params.inverse_mass
+            @test halves(m.stds) == [(1:2, 1:2), (1:2, 3:4)] && halves(m.vecs) == [(1:2, 1:2, 1:4), (1:2, 3:4, 1:4)]
+            @test all(x -> isfinite(x) && x > 0, Array(m.stds.b)) && Array(m.stds.b) != ones(2, 4)
+            hlo = [string(Reactant.XLA.get_hlo_modules(p.exec)) for (key, p) in target.programs if first(key) == :fit]
+            @test !isempty(hlo) && !any(contains("all-gather"), hlo)
         end
     end
 
@@ -781,9 +825,9 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             mass = KineticSamplers.LowRankMassAdaptation(; record_every = 50, discard = 0)
             record = KineticSamplers.recorders(mass, alg, kernel.params, θ)
             out = KineticSamplers.run!(rng, target, kernel, state, 20_000; record, block = 50)
-            @test size(out.draws.b) == (2, 4, 400)
+            @test size(only(out.draws.blocks).b) == (2, 4, 400)
             fit = KineticSamplers.fit_inverse_mass!!(
-                mass, nothing, out, KineticSamplers.init_inverse_mass(mass, kernel.params.inverse_mass)
+                mass, nothing, out, KineticSamplers.init_inverse_mass(mass, nothing, kernel.params.inverse_mass)
             )
             m = KineticSamplers.fitted_mass(fit)
             @test diag(dense(m)) ≈ diag(correlated_covariance(CorrelatedGaussian(σ))) rtol = 0.5

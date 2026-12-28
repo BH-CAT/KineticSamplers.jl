@@ -484,6 +484,7 @@ function end_segment!(adapter::AdaptationState, run::SegmentRun, i, rngs, state,
     end
     isempty(fit_fields(run)) || refresh!(adapter, rngs, state, target, old)
     last_segment && adapter.check && warmup_check(adapter.alg, adapter.stats, adapter)
+    foreach(name -> release_blocks!(held_recording(adapter, run, name)), fit_fields(run))
     empty!(run.held)
     foreach(name -> haskey(run.overrides, name) || delete!(adapter.held, name), fit_fields(run))
     last_segment && foreach(empty!, (adapter.held, adapter.templates, adapter.scratch))
@@ -641,12 +642,11 @@ moved_recordings(move, held) = Dict{Symbol, Recording}(name => on_backend(move, 
 # Compiles, without running them, the block programs of every segment of `adapter` and the
 # restart of chains, and the programs of the fits.
 # The Reactant extension adds the methods: each compiles the program that the matching run
-# (`run_block!`, `restart_chains!`, `curvature_coefficients`, `negative_hessian_products`) runs
+# (`run_block!`, `restart_chains!`, `curvature_coefficients`) runs
 # for these arguments.
 function compile_block end
 function compile_restart end
 function compile_curvature end
-function compile_hessian_products end
 
 function compile_warmup(rngs, target, adapter::AdaptationState, state)
     (; backend) = target
