@@ -1,5 +1,5 @@
 using RecursiveArrayTools: ArrayPartition, NamedArrayPartition
-using Reactant: Reactant
+using Reactant: Reactant, @compile, @code_xla, Sharding
 using ADTypes: AutoReactant
 using LinearAlgebra: eigmax
 
@@ -179,6 +179,9 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         @test chains.θ.b[:, :, 1] == moved.b[:, :, 2] && chains.θ.a[:, 3] == moved.a[:, 1]
     end
 
+    mams = ("MAMS", KineticSamplers.MAMS(), isokinetic)
+    langevin = ("MAMS, Langevin", KineticSamplers.MAMS(; refresh = KineticSamplers.LangevinRefresh()), isokinetic)
+
     # Warmups with a diagonal inverse mass: the rules of the inverse mass and of the trajectory.
     warmups = [
         ("WALNUTS, VarianceMass", samplers[1], KineticSamplers.VarianceMass(), (;)),
@@ -190,6 +193,10 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         (
             "MCLMC, VarianceTrajectory", samplers[2], KineticSamplers.DiagonalMassAdaptation(),
             (; trajectory_length = KineticSamplers.VarianceTrajectory()),
+        ),
+        (
+            "MAMS, AutocorrelationTrajectory", mams, KineticSamplers.VarianceMass(),
+            (; trajectory_length = KineticSamplers.AutocorrelationTrajectory(; coordinates = 5)),
         ),
     ]
     diagonal_warmup(steps, block, inverse_mass, rules) = KineticSamplers.Adaptation(
@@ -226,18 +233,44 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         end
     end
 
-    @testset "rules that need positions of one array" begin
-        mclmc = KineticKernel(KineticSamplers.MCLMC(), isokinetic(partitioned(ones(d))))
-        state = KineticSamplers.init([Xoshiro(k) for k in 1:K], ℓ, mclmc, partitioned(Θ))
-        for (rule, field, what) in (
-                (
-                    KineticSamplers.AutocorrelationTrajectory(; coordinates = 5), :trajectory_length,
-                    "AutocorrelationTrajectory with a number of coordinates",
-                ),
+    @testset "a window records the same rows of every layout: $what" for (what, layout) in layouts, picked in ([2, 3, 4, 9], [5, 11])
+        kernel = KineticKernel(KineticSamplers.MCLMC(), isokinetic(layout(ones(d))))
+        state = KineticSamplers.init([Xoshiro(k) for k in 1:K], PartitionGaussian(layout(σ)), kernel, layout(Θ))
+        window = KineticSamplers.WindowCoordinates(
+            KineticSamplers.rows_by_array(state.θ, picked), kernel.params.inverse_mass, KineticSamplers.Device()
+        )
+        buffer = KineticSamplers.init_buffer(window, state, nothing, 2)
+        KineticSamplers.record!(window, buffer, 2, state, nothing)
+        @test size(buffer.coordinates) == (length(picked), 2, K) && size(buffer.projections) == (0, 2, K)
+        @test buffer.coordinates[:, 2, :] == Θ[picked, :]
+    end
+
+    @testset "a compiled window records rows of split arrays without gathering them" begin
+        devices = Reactant.addressable_devices()
+        if length(devices) < 2
+            @warn "Not enough addressable devices to test split positions"
+        else
+            mesh = Sharding.Mesh(reshape(devices[1:2], 2), (:x,))
+            split(dims...) = Sharding.NamedSharding(mesh, dims)
+            place(x, dims...) = Reactant.to_rarray(x; sharding = split(dims...))
+            # The split array comes first, and no row is in the second array.
+            (; a, b) = partitioned(Θ)
+            θ = NamedArrayPartition(; b = place(b, nothing, :x, nothing), a = place(a, nothing, nothing))
+            state = (; θ, logp = place(zeros(K), nothing))
+            window = KineticSamplers.WindowCoordinates(
+                KineticSamplers.rows_by_array(θ, [2, 5, 8]), ones(d), KineticSamplers.Device()
             )
-            @test_throws "$what needs positions that are one array, got a NamedArrayPartition" KineticSamplers.tuner(
-                rule, field, mclmc, state, ℓ
+            settings = KineticSamplers.settings_skeleton(window)
+            record!(state, buffer, arrays) = (
+                KineticSamplers.record!(KineticSamplers.with_settings(settings, arrays), buffer, 2, state, nothing);
+                nothing
             )
+            arrays = map(Reactant.to_rarray, KineticSamplers.settings_arrays(window))
+            buffer = KineticSamplers.init_buffer(window, state, nothing, 2)
+            args = (state, buffer, arrays)
+            (@compile record!(args...))(args...)
+            @test Array(buffer.coordinates)[:, 2, :] == reshape(b, 8, K)[[2, 5, 8], :]
+            @test !occursin("all-gather", string(@code_xla record!(args...)))
         end
     end
 
@@ -308,6 +341,7 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
     @testset "a low-rank warmup follows that of the flat vector: $name, $what" for (name, (_, alg, params), rules) in [
                 ("WALNUTS", samplers[1], (;)),
                 ("MCLMC, AutocorrelationTrajectory", samplers[2], (; trajectory_length = KineticSamplers.AutocorrelationTrajectory())),
+                ("MAMS, AutocorrelationTrajectory", mams, (; trajectory_length = KineticSamplers.AutocorrelationTrajectory())),
             ], (what, layout) in layouts
         adaptation = KineticSamplers.Adaptation(
             400; block = 10, inverse_mass = KineticSamplers.LowRankMassAdaptation(),

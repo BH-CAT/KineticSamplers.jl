@@ -90,10 +90,6 @@ host_positions(state) = map_arrays(a -> with_chains(Array(a), state.logp), state
 with_chains(a, ::AbstractArray{<:Any, 0}) = reshape(a, size(a)..., 1)
 with_chains(a, ::AbstractVector) = a
 
-check_one_array(θ, what) = array_layout(θ) isa WholeArray || throw(
-    ArgumentError("$what needs positions that are one array, got a $(nameof(typeof(θ)))")
-)
-
 # `x` with its arrays on `backend` and its numbers on the host. An array or position moved
 # there with the sizes of the position `like` is laid out on the devices as `like` is.
 arrays_on(backend, x::Number, like) = x
