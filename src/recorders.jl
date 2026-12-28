@@ -316,9 +316,11 @@ float_copy(x) = map_arrays(a -> convert(Array{Float64}, Array(a)), x)
 """
     WindowCoordinates(rows, inverse_mass, storage)
 
-Records the coordinates `rows` of the positions as `coordinates`, `length(rows) × n × K`,
-and their projections on the directions of `inverse_mass` as `projections`, `r × n × K` (see
-`window_projections`; `r = 0` for a diagonal `inverse_mass`). Its result, from
+Records the coordinates `rows` of the positions as `coordinates`, rows × steps × chains,
+and their projections on the directions of `inverse_mass` as `projections`, directions × steps ×
+chains (none for a diagonal `inverse_mass`). `rows` holds the linear indices into one chain's
+position, or for a position made of several arrays a tuple of those into each array (see
+`rows_by_array`), whose coordinates follow one another. Its result, from
 [`KineticSamplers.run!`](@ref) or a [`KineticSamplers.Recording`](@ref), also holds
 `inverse_mass`, on the host.
 """
@@ -328,20 +330,42 @@ struct WindowCoordinates{R, M, S}
     storage::S
 end
 
+# The coordinates `rows` of one chain, counted through the arrays of the chains `Θ` in order,
+# as a tuple of the rows of each array.
+function rows_by_array(Θ, rows)
+    lengths = map(a -> length(a) ÷ chain_count(Θ), leaves(Θ))
+    return map((n, stop) -> filter(in(1:n), rows .- (stop - n)), lengths, cumsum(lengths))
+end
+
 function init_buffer(recorder::WindowCoordinates, state, info, capacity)
-    steps, chains = Base.OneTo(capacity), axes(state.θ, 2)
+    a = first(leaves(state.θ))
+    window(n) = similar_axes(_ -> map(Base.OneTo, (n, capacity, state_chains(state))), a, eltype(a))
     return (;
-        coordinates = similar(state.θ, (axes(recorder.rows, 1), steps, chains)),
-        projections = similar(state.θ, (projection_axis(recorder.inverse_mass), steps, chains)),
+        coordinates = window(sum(length, leaves(recorder.rows))),
+        projections = window(direction_count(recorder.inverse_mass)),
     )
 end
 
 function record!(recorder::WindowCoordinates, buffer, i, state, info)
-    Θ = state.θ
-    record_step!(buffer.coordinates, i, Θ[recorder.rows, :], state)
-    record_step!(buffer.projections, i, window_projections(recorder.inverse_mass, Θ), state)
+    K = state_chains(state)
+    stop = 0
+    for (a, rows) in zip(leaves(state.θ), leaves(recorder.rows))
+        # Reactant cannot index with an empty vector.
+        isempty(rows) && continue
+        written = (stop + 1):(stop + length(rows))
+        buffer.coordinates[written, i, :] = reshape(a, :, K)[rows, :]
+        stop = last(written)
+    end
+    record_projections!(buffer.projections, i, recorder.inverse_mass, state.θ, K)
     return nothing
 end
+
+record_projections!(buffer, i, inverse_mass::AbstractVector, Θ, K) = nothing
+record_projections!(buffer, i, inverse_mass::LowRankInverseMass, Θ, K) =
+    buffer[:, i, :] = reshape(monitored_coordinates(inverse_mass, Θ).projections, :, K)
+
+direction_count(inverse_mass::AbstractVector) = 0
+direction_count(inverse_mass::LowRankInverseMass) = length(inverse_mass.vals)
 
 storage(
     recorder::Union{
@@ -363,20 +387,6 @@ function monitored_coordinates(inverse_mass::LowRankInverseMass, Θ)
     Z = map_arrays((a, s) -> a ./ s, Θ, inverse_mass.stds)
     return (; coordinates = Z, projections = direction_coordinates(inverse_mass.vecs, Z))
 end
-
-"""
-    window_projections(inverse_mass, Θ)
-
-The coordinates of the columns of `Θ`, scaled by `inverse_mass.stds`, along the orthonormal
-columns of `inverse_mass.vecs` for a [`LowRankInverseMass`](@ref), and none for a diagonal
-`inverse_mass` (a vector).
-"""
-window_projections(inverse_mass::LowRankInverseMass, Θ) =
-    inverse_mass.vecs' * (Θ ./ inverse_mass.stds)
-window_projections(inverse_mass::AbstractVector, Θ) = similar(Θ, (Base.OneTo(0), axes(Θ, 2)))
-
-projection_axis(inverse_mass::LowRankInverseMass) = axes(inverse_mass.vecs, 2)
-projection_axis(inverse_mass::AbstractVector) = Base.OneTo(0)
 
 # A recorder's settings split into its arrays, which compiled blocks take as arguments, and
 # a skeleton of the rest, which they hold as constants.

@@ -539,8 +539,9 @@ the draws, as BlackJAX does; and any rule with a method of
 the window (see [Trajectory rules](@ref)). The rest of this section describes
 `AutocorrelationTrajectory`, whose window records at every step:
 
-- with `coordinates = m`, `m` evenly spaced coordinates (by default 1000 for MAMS; MCLMC
-  by default records every coordinate as batch means, `coordinates = :all`, see below);
+- with `coordinates = m`, `m` evenly spaced coordinates, counted through the arrays of a
+  position made of several (by default 1000 for MAMS; MCLMC by default records every coordinate
+  as batch means, `coordinates = :all`, see below);
 - the coordinates of the position, scaled by the diagonal of the inverse mass, along its
   directions whose eigenvalue is not 1: the directions the fit found to be wide or narrow, which
   evenly spaced coordinates can miss;

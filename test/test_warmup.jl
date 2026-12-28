@@ -609,6 +609,19 @@ end
         coordinates === :all || @test params.trajectory_length ≈ params.step_size * maximum(τ)
     end
 
+    @testset "one MAMS chain fits its trajectory length as a vector and as a matrix" begin
+        alg = MAMS(; shared_steps = false)
+        rule = KineticSamplers.AutocorrelationTrajectory()
+        schedule = [KineticSamplers.refit_stage(1000; block = 10); KineticSamplers.trajectory_windows(200)]
+        adaptation = Adaptation(schedule; block = 10, trajectory_length = rule)
+        lengths = map((Xoshiro(1) => Θ[:, 1], [Xoshiro(1)] => Θ[:, 1:1])) do (rng, θ)
+            _, params, history, _ = warmed(rng, ℓ, adaptation, alg, θ)
+            @test length(only(history.fits.trajectory_length).coordinates) == d
+            params.trajectory_length
+        end
+        @test first(lengths) ≈ last(lengths) rtol = 1.0e-6
+    end
+
     @testset "the trajectory length from the projections alone" begin
         rule = KineticSamplers.AutocorrelationTrajectory(; rows = :projections, quantile = :mean)
         _, params, history, _ = warmed(rngs(), ℓ, Adaptation(4000; block = 10, trajectory_length = rule), MCLMC(), Θ)
