@@ -62,25 +62,35 @@ The segments of a warmup of `num_warmup` steps per chain that fits the inverse m
 fractions `refits` of it: a first [`KineticSamplers.Segment`](@ref) to half the first refit,
 segments that also adapt the inverse mass, whose fits fall at the refits (one segment, with
 `every`, for each run of equally spaced refits), and a last segment to `num_warmup`. Every
-segment adapts `fields`, and gets the `rules`; every length is rounded to whole blocks of `block`
-steps.
+segment adapts `fields`, and gets the `rules`. The lengths are whole blocks of `block` steps, and
+their sum is `num_warmup` to the nearest block, at least one: a warmup with fewer blocks than
+the refits need has fewer refits.
 """
 function refit_stage(num_warmup; refits = DEFAULT_REFITS, block = 1, fields = (:step_size,), rules...)
+    num_warmup >= 1 || throw(ArgumentError("a warmup has at least one step, got $num_warmup"))
     !isempty(refits) && 0 < first(refits) && last(refits) < 1 && all(>(0), diff(collect(refits))) ||
         throw(ArgumentError("refits must be one or more increasing fractions in (0, 1), got $refits"))
-    start = first(refits) / 2
-    schedule = Segment[Segment(whole_blocks(start * num_warmup, block), fields...; rules...)]
-    gaps = map(g -> whole_blocks(g * num_warmup, block), diff([start; collect(refits)]))
+    blocks = max(1, round(Int, num_warmup / block))
+    blocks_to(fraction) = min(round(Int, fraction * blocks), blocks - 1)
+    ends = [first(refits) / 2; collect(refits)]
+    gaps = diff(ends)
+    done = blocks_to(first(ends))
+    schedule = Segment[]
+    done > 0 && push!(schedule, Segment(done * block, fields...; rules...))
     i = firstindex(gaps)
     while i <= lastindex(gaps)
-        j = something(findnext(!=(gaps[i]), gaps, i), lastindex(gaps) + 1)
-        fits = j - i
-        every = fits > 1 ? gaps[i] : nothing
-        push!(schedule, Segment(fits * gaps[i], fields..., :inverse_mass; every, rules...))
+        j = something(findnext(!isapprox(gaps[i]), gaps, i), lastindex(gaps) + 1)
+        span = blocks_to(ends[j]) - done
+        fits = min(j - i, span)
+        if fits > 0
+            spacing = span ÷ fits
+            every = fits > 1 ? spacing * block : nothing
+            push!(schedule, Segment(fits * spacing * block, fields..., :inverse_mass; every, rules...))
+            done += fits * spacing
+        end
         i = j
     end
-    done = sum(segment -> segment.steps, schedule)
-    push!(schedule, Segment(whole_blocks(num_warmup - done, block), fields...; rules...))
+    push!(schedule, Segment((blocks - done) * block, fields...; rules...))
     return schedule
 end
 

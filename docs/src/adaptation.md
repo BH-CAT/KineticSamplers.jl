@@ -155,7 +155,8 @@ the inverse mass at 5, 10, 15, 20, 30, 40, 50, 60 and 70% of them. It is five se
 2.5% that adapts only the step size, one to 5% with the first fit, one to 20% with fits every
 5%, one to 70% with fits every 10%, and one to 100% that adapts only the step size at the last
 fit's inverse mass. Within a segment the fits share one recording, which grows from fit to fit;
-the [`LowRankMassAdaptation`](@ref) fit uses its newer half. The windows of
+the [`LowRankMassAdaptation`](@ref) fit uses its newer half. A warmup too short to give each
+refit a block has fewer refits, and none in a single block. The windows of
 [`trajectory_windows`](@ref) and the last MAMS segment run after the `N` steps of the refit
 stage.
 

@@ -13,7 +13,7 @@ nothing` removes the algorithm's default rule for `field`. The defaults come fro
 schedule's total steps, and so does the schedule of `Adaptation(num_warmup)`; with
 `Adaptation(num_warmup)`, `field = nothing` also removes `field` from the default schedule's
 segments. A rule given here replaces the default one whole, in the default schedule's segments
-too. A rule given here that no segment adapts throws; an unused default rule is dropped.
+too. A rule that no segment adapts is dropped, with a warning if it was given here.
 
 `block` must divide every segment's length and `every`. By default it is about
 `num_warmup / 300`, within the algorithm's block range; with a schedule, the largest divisor of
@@ -197,9 +197,8 @@ function init_adaptation(
     check_schedule_rules(schedule, rules, kernel)
     unused = unused_fields(schedule, rules)
     for name in unused
-        haskey(given, name) && throw(
-            ArgumentError("no segment adapts $name, which has a rule: list it in a segment's fields")
-        )
+        haskey(given, name) &&
+            @warn "no segment adapts $name, which has a rule, so the warmup leaves $name as it starts"
     end
     rules = without(rules, unused)
     made, tuners, runs = all_tuners(rules, schedule, KineticKernel(alg, kernel.params), state, target)

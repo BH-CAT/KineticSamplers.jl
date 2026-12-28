@@ -129,9 +129,11 @@ end
 
     @testset "unused rules" begin
         walnuts = (WALNUTS(), WalnutsParams(1.0, ones(d)))
-        @test_throws "no segment adapts inverse_mass, which has a rule: list it in a segment's fields" warmed_up(
-            walnuts..., ℓ, Adaptation([Segment(100)]; inverse_mass = VarianceMass()), Θ(2)
-        )
+        kernel, adapter, _ = @test_logs (
+            :warn, "no segment adapts inverse_mass, which has a rule, so the warmup leaves inverse_mass as it starts",
+        ) warmed_up(walnuts..., ℓ, Adaptation([Segment(100, :step_size)]; inverse_mass = VarianceMass()), Θ(2))
+        @test kernel.params.inverse_mass == ones(d)
+        @test keys(adapter.tuners) == (:step_size,)
         # The default low-rank rule is dropped before its tuner would need a low-rank start.
         kernel, adapter, _ = warmed_up(walnuts..., ℓ, Adaptation([Segment(100, :step_size)]), Θ(2))
         @test kernel.params.step_size != 1.0

@@ -32,14 +32,24 @@ shape(segment) = (segment.steps, segment.fields, segment.every)
             (300, (:step_size,), nothing),
         ]
         @test shape.(refit_stage(1000; block = 3)) == [
-            (24, (:step_size,), nothing), (24, (:step_size, :inverse_mass), nothing),
-            (153, (:step_size, :inverse_mass), 51), (495, (:step_size, :inverse_mass), 99),
-            (303, (:step_size,), nothing),
+            (24, (:step_size,), nothing), (27, (:step_size, :inverse_mass), nothing),
+            (144, (:step_size, :inverse_mass), 48), (495, (:step_size, :inverse_mass), 99),
+            (309, (:step_size,), nothing),
         ]
         @test shape.(refit_stage(1000; refits = (0.1, 0.2, 0.3))) == [
             (50, (:step_size,), nothing), (50, (:step_size, :inverse_mass), nothing),
             (200, (:step_size, :inverse_mass), 100), (700, (:step_size,), nothing),
         ]
+        @test shape.(refit_stage(500; block = 100)) == [
+            (100, (:step_size, :inverse_mass), nothing), (300, (:step_size, :inverse_mass), 100),
+            (100, (:step_size,), nothing),
+        ]
+        @test shape.(refit_stage(100; block = 100)) == [(100, (:step_size,), nothing)]
+        total(num_warmup, block) = sum(segment -> segment.steps, refit_stage(num_warmup; block))
+        for block in (1, 7, 100)
+            @test all(n -> total(n, block) == block * max(1, round(Int, n / block)), 1:3000)
+        end
+        @test_throws "a warmup has at least one step, got 0" refit_stage(0; block = 100)
         rule = StepSize(; trajectory_steps = 10)
         @test all(segment -> segment.rules == (; step_size = rule), refit_stage(1000; step_size = rule))
         micro = refit_stage(1000; fields = (:step_size, :min_micro_steps))
@@ -61,7 +71,7 @@ shape(segment) = (segment.steps, segment.fields, segment.every)
         @test walnuts.rules == (; step_size = StepSize(), inverse_mass = LowRankMassAdaptation())
         mclmc = default_adaptation(MCLMC(), 1000, 3)
         @test shape.(mclmc.schedule[(end - 1):end]) ==
-            [(303, (:step_size,), nothing), (150, (:trajectory_length,), 150)]
+            [(309, (:step_size,), nothing), (150, (:trajectory_length,), 150)]
         @test mclmc.rules.step_size.limit == CurvatureCap()
         @test mclmc.rules.trajectory_length == AutocorrelationTrajectory()
         mams = default_adaptation(MAMS(), 1000, 3)
@@ -157,7 +167,7 @@ shape(segment) = (segment.steps, segment.fields, segment.every)
         rule = LowRankMassAdaptation()
         low_rank = KineticSamplers.with_params(start, (; inverse_mass = KineticSamplers.LowRankInverseMass(ones(d); rank = d)))
         _, masses = tuner(rule, :inverse_mass, low_rank, state, ℓ; steps = longest)
-        # One chain records every step: the first fit, after 8 blocks, keeps the newer 4 blocks.
+        # One chain records every step: a fit after 8 blocks keeps the newer 4 blocks.
         @test KineticSamplers.held_draws(rule, d, 1, 24, block, longest) == (; draws = 12, needed = 12)
         @test_logs foreach(s -> KineticSamplers.recording(masses, low_rank, state; s.steps, block), fits)
         @test_logs (
