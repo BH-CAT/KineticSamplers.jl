@@ -136,7 +136,7 @@ against the rounding error, of order `ε / t`.
 function negative_hessian_product(ℓ, inverse_mass, x)
     has_hessian_vector_product(ℓ) &&
         return u -> -last(logdensity_and_hessian_vector_product(ℓ, x, u))
-    t = cbrt(eps(float(eltype(x)))) * (1 + norm(x ./ mass_scale(inverse_mass)))
+    t = cbrt(eps(float(eltype(x)))) * (1 + position_norm(x ./ mass_scale(inverse_mass)))
     # A copy: the log density may return the same array at every call.
     gradient(y) = copy(last(logdensity_and_gradient(ℓ, y)))
     return u -> (gradient(x .- t .* u) .- gradient(x .+ t .* u)) ./ (2 * t)

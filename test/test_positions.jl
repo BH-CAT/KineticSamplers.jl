@@ -148,6 +148,20 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         @inferred KineticSamplers.step!(Xoshiro(1), state, ℓ12, kernel)
     end
 
+    @testset "allocations do not grow with the length of the arrays: $name, d = $dim" for (name, alg, params) in samplers,
+            dim in (400, 40_000)
+
+        # Elementwise access to a partition allocates only when its arrays have different types.
+        x = NamedArrayPartition(; a = ones(dim ÷ 2), b = ones(2, dim ÷ 4))
+        gaussian = PartitionGaussian(x)
+        kernel = KineticKernel(alg, params(x))
+        rng = Xoshiro(1)
+        state = KineticSamplers.init(rng, gaussian, kernel, x)
+        KineticSamplers.step!(rng, state, gaussian, kernel)
+        step = @timed KineticSamplers.step!(rng, state, gaussian, kernel)
+        @test Base.gc_alloc_count(step.gcstats) < 1000 * step.value.num_grads
+    end
+
     # MAMS chains share their numbers of steps, unlike the separate chains they are compared with.
     langevin = ("Langevin MAMS", KineticSamplers.MAMS(; thin = 2, refresh = KineticSamplers.LangevinRefresh()), isokinetic)
     @testset "chains stack within each array: $name" for (name, alg, params) in [samplers[1:2]; [langevin]]

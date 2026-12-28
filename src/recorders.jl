@@ -232,7 +232,7 @@ function record!(recorder::RecordStats, buffer, i, state, info)
                 "KineticSamplers.info_prototype, $(map(value_eltype, buffer))"
         )
     )
-    foreach((b, x) -> record_step!(b, j, x, state), buffer, values)
+    map((b, x) -> record_step!(b, j, x, state), buffer, values)
     return nothing
 end
 
