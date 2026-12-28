@@ -262,12 +262,12 @@ reject a cap.
 [`LowRankMassAdaptation`](@ref), the default mass rule, fits a diagonal scale, then a low-rank
 correction from the geometric mean of the draw covariance and the inverse gradient covariance,
 keeping as many directions as the rank of the kernel's [`LowRankInverseMass`](@ref), at most
-`max_wide = 80` of them wider than the diagonal scale. With `stiff`, the fit also shrinks the
-inverse mass along stiff directions (see [`StiffDirections`](@ref)). Their Hessian-vector
-products are by default those of the target: of the log density on the host, which must then
-have them (see [`KineticSamplers.has_hessian_vector_product`](@ref)), and with Reactant those of
-the log density if it has them and otherwise forward-mode differentiation by Enzyme of its
-gradient, compiled. `StiffDirections(hvp)` uses `hvp` instead, which Reactant traces like the log
+`max_wide = 80` of them wider than the diagonal scale. With `hessian`, the fit also shrinks the
+inverse mass along stiff directions (see [`HessianConditioning`](@ref)). Their Hessian-vector
+products are by default those of the target: of the log density on the host, which must then have
+them (see [`KineticSamplers.has_hessian_vector_product`](@ref)), and with Reactant those of the
+log density if it has them and otherwise forward-mode differentiation by Enzyme of its gradient,
+compiled. `HessianConditioning(hvp)` uses `hvp` instead, which Reactant traces like the log
 density.
 
 The rule records the positions and gradients of evenly spaced steps, by default on the host and

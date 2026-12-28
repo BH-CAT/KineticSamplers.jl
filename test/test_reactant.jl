@@ -328,12 +328,12 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         rng = Xoshiro(5)
         U = Matrix(qr(randn(rng, d, 3)).Q)
         precision(v) = v .+ U * (9 .* (U' * v))
-        stiff = KineticSamplers.StiffDirections((x, v) -> precision(v); draws = 4, iterations = 4)
-        rule = KineticSamplers.LowRankMassAdaptation(; max_fit_draws = n, stiff)
+        hessian = KineticSamplers.HessianConditioning((x, v) -> precision(v); draws = 4, iterations = 4)
+        rule = KineticSamplers.LowRankMassAdaptation(; max_fit_draws = n, hessian)
         z = randn(rng, d, n)
         draws = z .+ U * ((1 / sqrt(10) - 1) .* (U' * z))
         grads = -precision(draws)
-        previous = LowRankInverseMass(ones(d); rank = 4 + stiff.directions)
+        previous = LowRankInverseMass(ones(d); rank = 4 + hessian.directions)
         expected, expected_summary = low_rank_fit(rule, draws, grads, previous)
         @test count(<(0.2), expected.vals) == 3
         estimate, summary = device_fit(rule, draws, grads, previous, KineticSamplers.Device())
@@ -849,19 +849,19 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         target = KineticSamplers.Target(EnzymeTarget(gaussian_logp(scales), d); backend = AutoReactant())
         explicit(θ, V) = V ./ scales .^ 2
         settings = (; draws = 2, directions = 2, block = 4, iterations = 5)
-        given = KineticSamplers.StiffDirections(explicit; settings...)
-        default = KineticSamplers.StiffDirections(; settings...)
+        given = KineticSamplers.HessianConditioning(explicit; settings...)
+        default = KineticSamplers.HessianConditioning(; settings...)
         θ, V = randn(Xoshiro(1), d), randn(Xoshiro(2), d, 4)
         products = KineticSamplers.hessian_products(target, default)
         @test Array(@jit products(Reactant.to_rarray(θ), Reactant.to_rarray(V))) ≈ explicit(θ, V) rtol = 1.0e-12
         inverse_mass = LowRankInverseMass(ones(d), zeros(d, 1), ones(1))
         draws, grads = randn(Xoshiro(3), d, 2), randn(Xoshiro(4), d, 4)
-        correct(stiff, target, place) = KineticSamplers.stiff_correction(
-            stiff, target, LowRankInverseMass(place(inverse_mass.stds), place(inverse_mass.vecs), inverse_mass.vals), place(draws), place(grads), place(zeros(d, 4))
+        correct(hessian, target, place) = KineticSamplers.hessian_correction(
+            hessian, target, LowRankInverseMass(place(inverse_mass.stds), place(inverse_mass.vecs), inverse_mass.vals), place(draws), place(grads), place(zeros(d, 4))
         )
         expected_vecs, expected_vals, expected = correct(given, KineticSamplers.Target(nothing), identity)
-        for stiff in (default, given)
-            vecs, vals, summary = correct(stiff, target, x -> KineticSamplers.to_backend(target.backend, x))
+        for hessian in (default, given)
+            vecs, vals, summary = correct(hessian, target, x -> KineticSamplers.to_backend(target.backend, x))
             vecs = Array(vecs)
             @test summary.curvatures ≈ expected.curvatures rtol = 1.0e-10
             @test vals ≈ expected_vals rtol = 1.0e-10
@@ -1203,9 +1203,9 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         d, K, n = 6, 2, 20
         ℓ = EnzymeTarget(gaussian_logp(collect(range(0.5, 2.0; length = d))), d)
         alg = KineticSamplers.MCLMC()
-        stiff = KineticSamplers.StiffDirections(; directions = 2, block = 4)
+        hessian = KineticSamplers.HessianConditioning(; directions = 2, block = 4)
         adaptation = KineticSamplers.Adaptation(
-            4000; block = n, inverse_mass = KineticSamplers.LowRankMassAdaptation(; stiff),
+            4000; block = n, inverse_mass = KineticSamplers.LowRankMassAdaptation(; hessian),
             trajectory_length = KineticSamplers.AutocorrelationTrajectory(; coordinates)
         )
         target = KineticSamplers.Target(ℓ; backend = AutoReactant())

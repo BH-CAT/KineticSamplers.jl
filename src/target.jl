@@ -159,7 +159,7 @@ function negative_hessian_products(target::Target{<:Any, Nothing})
         ArgumentError(
             "the log density has no Hessian-vector product: it defines no method of " *
                 "KineticSamplers.logdensity_and_hessian_vector_product and its capabilities " *
-                "are $(capabilities(ℓ)); pass `hvp` to StiffDirections"
+                "are $(capabilities(ℓ)); pass `hvp` to HessianConditioning"
         )
     )
     product(θ, v) = -last(logdensity_and_hessian_vector_product(ℓ, θ, v))

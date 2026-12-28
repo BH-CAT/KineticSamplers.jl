@@ -487,9 +487,9 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         end
     end
 
-    stiff_settings = (; draws = 2, directions = 2, block = 5, iterations = 4)
-    capped(stiff) = KineticSamplers.Adaptation(
-        400; block = 10, inverse_mass = KineticSamplers.LowRankMassAdaptation(; stiff),
+    hessian_settings = (; draws = 2, directions = 2, block = 5, iterations = 4)
+    capped(hessian) = KineticSamplers.Adaptation(
+        400; block = 10, inverse_mass = KineticSamplers.LowRankMassAdaptation(; hessian),
         step_size = KineticSamplers.StepSize(; limit = KineticSamplers.CurvatureCap()),
         trajectory_length = KineticSamplers.AutocorrelationTrajectory()
     )
@@ -503,17 +503,17 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
                 @test typeof(θ) == typeof(layout(ones(d)))
                 return KineticSamplers.negative_hessian_products(KineticSamplers.Target(ℓq))(θ, V)
             end
-            stiff = products == "the user's" ? KineticSamplers.StiffDirections(hvp; stiff_settings...) :
-                KineticSamplers.StiffDirections(; stiff_settings...)
+            hessian = products == "the user's" ? KineticSamplers.HessianConditioning(hvp; hessian_settings...) :
+                KineticSamplers.HessianConditioning(; hessian_settings...)
             kernel = KineticKernel(mclmc, isokinetic(LowRankInverseMass(layout(ones(d)); rank = 5)))
-            return warmed(map(s -> arranged(layout, s), scripts()), ℓq, kernel, capped(stiff), layout(Θ))
+            return warmed(map(s -> arranged(layout, s), scripts()), ℓq, kernel, capped(hessian), layout(Θ))
         end
         flat_state, flat_kernel, flat_adapter = warm(identity)
         state, kernel, adapter = warm(layout)
         cap, flat_cap = (last(KineticSamplers.warmup_history(a).fits.step_size) for a in (adapter, flat_adapter))
         @test cap.curvatures ≈ flat_cap.curvatures rtol = 1.0e-5
         @test cap.step_size_cap ≈ flat_cap.step_size_cap rtol = 1.0e-5
-        @test adapter.tuners.inverse_mass.fit.stiff.curvatures ≈ flat_adapter.tuners.inverse_mass.fit.stiff.curvatures rtol = 1.0e-5
+        @test adapter.tuners.inverse_mass.fit.hessian.curvatures ≈ flat_adapter.tuners.inverse_mass.fit.hessian.curvatures rtol = 1.0e-5
         @test dense(kernel.params.inverse_mass) ≈ dense(flat_kernel.params.inverse_mass) rtol = 1.0e-5
         @test kernel.params.step_size ≈ flat_kernel.params.step_size rtol = 1.0e-5
         @test state.logp ≈ flat_state.logp rtol = 1.0e-4
@@ -727,7 +727,7 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             rngs = [Reactant.ReactantRNG(Reactant.to_rarray(rand(Xoshiro(k), UInt64, 2))) for k in 1:K]
             kernel = KineticKernel(mclmc, isokinetic(LowRankInverseMass(partitioned(ones(d)); rank = 5)))
             state = KineticSamplers.init(rngs, target, kernel, rΘ)
-            adaptation = capped(KineticSamplers.StiffDirections(; stiff_settings...))
+            adaptation = capped(KineticSamplers.HessianConditioning(; hessian_settings...))
             adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state; check = false)
             programs = Set(keys(target.programs))
             @test issubset((:curvature, :fit), first.(programs))

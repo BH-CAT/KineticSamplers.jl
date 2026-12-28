@@ -288,27 +288,27 @@ function standardize!(Z, columns, moments, stds, m)
 end
 
 """
-    fit_low_rank(la, target, draws, grads, picks, previous, previous_stiff)
+    fit_low_rank(la, target, draws, grads, picks, previous, previous_summary)
 
 The [`LowRankInverseMass`](@ref) estimated by the rule `la` from the columns `picks` (see
 `chain_columns`) of the draws and gradients kept in `draws` and `grads` (see `KeptSteps`), and the
-summary of its stiff directions (see `with_stiff`); or `previous` and `previous_stiff` if the
+summary of its stiff directions (see `with_hessian`); or `previous` and `previous_summary` if the
 estimate is not finite, as when neither the draws nor the gradients of a coordinate vary.
 
 Everything of the size of a position stays on the backend of `target`, laid out like `previous`,
 and is read `FIT_COLUMNS` columns at a time by the functions given to `run_fit!`; the matrices of
 the size of the number of columns are decomposed on the host.
 """
-function fit_low_rank(la, target, draws, grads, picks, previous, previous_stiff)
+function fit_low_rank(la, target, draws, grads, picks, previous, previous_summary)
     like, kept = previous.stds, (; draws, grads)
-    rank = length(previous.vals) - stiff_slots(la.stiff)
+    rank = length(previous.vals) - hessian_slots(la.hessian)
     estimate = estimate_low_rank(la, target, kept, picks, like, rank)
-    isnothing(estimate) && return previous, previous_stiff
+    isnothing(estimate) && return previous, previous_summary
     (; stds) = estimate
-    vecs, vals, summary = with_stiff(la.stiff, target, estimate, kept, picks, previous_stiff, like)
+    vecs, vals, summary = with_hessian(la.hessian, target, estimate, kept, picks, previous_summary, like)
     if !all(isfinite, vals)
         foreach(release!, (stds, vecs))
-        return previous, previous_stiff
+        return previous, previous_summary
     end
     fitted = LowRankInverseMass(
         in_eltype(target, eltype(like), stds), in_eltype(target, eltype(previous.vecs), vecs),
@@ -448,18 +448,18 @@ function geometric_mean_directions(la, draws, grads, rank)
 end
 
 """
-    with_stiff(stiff, target, inverse_mass, kept, picks, previous_stiff, like)
+    with_hessian(hessian, target, inverse_mass, kept, picks, previous_summary, like)
 
 The directions, the eigenvalues and the summary of the estimate `inverse_mass` corrected by
-`stiff`, from the columns `picks` of the draws and gradients in `kept` (see `fit_low_rank`) and the
-summary `previous_stiff` of the previous fit. Directions that are not those of `inverse_mass` replace
+`hessian`, from the columns `picks` of the draws and gradients in `kept` (see `fit_low_rank`) and the
+summary `previous_summary` of the previous fit. Directions that are not those of `inverse_mass` replace
 them, and the memory of the latter is released. Eigenvalues that are not finite reject the fit.
 
-A type of `stiff` has methods of this function, of `stiff_slots`, the number of columns it adds to
-the inverse mass, and of `initial_stiff_summary`. All summaries have the same type and sizes, and
+A type of `hessian` has methods of this function, of `hessian_slots`, the number of columns it adds to
+the inverse mass, and of `initial_hessian_summary`. All summaries have the same type and sizes, and
 the arrays of the size of a position are used by functions given to `run_fit!`.
 """
-with_stiff(::Nothing, target, inverse_mass, kept, picks, previous_stiff, like) =
+with_hessian(::Nothing, target, inverse_mass, kept, picks, previous_summary, like) =
     inverse_mass.vecs, inverse_mass.vals, (;)
 
 """

@@ -191,7 +191,7 @@ function low_rank_fit(rule, draws, grads, previous; target = HOST)
     picks = KineticSamplers.chain_columns(draws, previous.stds, axes(only(draws.blocks), 2))
     return KineticSamplers.fit_low_rank(
         rule, target, draws, grads, picks, previous,
-        KineticSamplers.initial_stiff_summary(rule.stiff, KineticSamplers.as_target(target), previous)
+        KineticSamplers.initial_hessian_summary(rule.hessian, KineticSamplers.as_target(target), previous)
     )
 end
 
@@ -385,40 +385,40 @@ end
         @test_throws "fewer than one per chain for 30 chains" tuner(rule, :inverse_mass, kernel, state, DiagonalGaussian(ones(d)))
     end
 
-    @testset "StiffDirections" begin
+    @testset "HessianConditioning" begin
         hvp(x, v) = v
-        stiff = KineticSamplers.StiffDirections(hvp)
-        @test (stiff.draws, stiff.directions, stiff.block, stiff.iterations) == (2, 8, 16, 3)
-        @test_throws "block must be greater than directions = 8, got 8" KineticSamplers.StiffDirections(hvp; block = 8)
-        @test_throws "iterations must be at least 1" KineticSamplers.StiffDirections(hvp; iterations = 0)
-        @test isnothing(KineticSamplers.StiffDirections().hvp)
-        @test KineticSamplers.stiff_slots(stiff) == 8
+        hessian = KineticSamplers.HessianConditioning(hvp)
+        @test (hessian.draws, hessian.directions, hessian.block, hessian.iterations) == (2, 8, 16, 3)
+        @test_throws "block must be greater than directions = 8, got 8" KineticSamplers.HessianConditioning(hvp; block = 8)
+        @test_throws "iterations must be at least 1" KineticSamplers.HessianConditioning(hvp; iterations = 0)
+        @test isnothing(KineticSamplers.HessianConditioning().hvp)
+        @test KineticSamplers.hessian_slots(hessian) == 8
     end
 
-    @testset "stiff_correction finds the largest curvatures and continues its block" begin
+    @testset "hessian_correction finds the largest curvatures and continues its block" begin
         d = 50
         Q = Matrix(qr(randn(Xoshiro(7), d, d)).Q)
         λ = vcat([100.0, 30.0, 10.0], range(1.0, 2.0; length = d - 3))
         A = Q * Diagonal(λ) * Q'
         inv_mass = LowRankInverseMass(ones(d), zeros(d, 2), ones(2))
         grads = randn(Xoshiro(8), d, 6)
-        correct(stiff, draws, basis) =
-            KineticSamplers.stiff_correction(stiff, HOST, inv_mass, draws, grads, basis)[3]
-        stiff = KineticSamplers.StiffDirections(
+        correct(hessian, draws, basis) =
+            KineticSamplers.hessian_correction(hessian, HOST, inv_mass, draws, grads, basis)[3]
+        hessian = KineticSamplers.HessianConditioning(
             (x, V) -> A * V; draws = 1, directions = 3, block = 6, iterations = 20
         )
-        summary = correct(stiff, zeros(d, 1), zeros(d, 6))
+        summary = correct(hessian, zeros(d, 1), zeros(d, 6))
         @test summary.curvatures ≈ [100.0, 30.0, 10.0] rtol = 1.0e-8
         @test abs.(summary.basis[:, 1:3]' * Q[:, 1:3]) ≈ I(3) atol = 1.0e-6
         @test 1.5 < summary.bulk <= 2.0 + 1.0e-12
         @test summary.active == 3 && summary.cap == summary.bulk
         # One iteration from the previous block keeps its directions.
-        once = KineticSamplers.StiffDirections(
+        once = KineticSamplers.HessianConditioning(
             (x, V) -> A * V; draws = 1, directions = 3, block = 6, iterations = 1
         )
         @test correct(once, zeros(d, 1), summary.basis).curvatures ≈ [100.0, 30.0, 10.0] rtol = 1.0e-8
         # The curvature along each direction is the power mean over the draws.
-        scaled = KineticSamplers.StiffDirections(
+        scaled = KineticSamplers.HessianConditioning(
             (x, V) -> x[1] .* (A * V); draws = 2, directions = 3, block = 6, iterations = 20,
             power = 8
         )
@@ -430,9 +430,9 @@ end
     @testset "a Hessian that is not finite keeps the previous estimate" begin
         d, n = 40, 12
         draws, grads = randn(Xoshiro(1), d, n), randn(Xoshiro(2), d, n)
-        stiff = KineticSamplers.StiffDirections((x, V) -> NaN .* V; directions = 2, block = 4)
+        hessian = KineticSamplers.HessianConditioning((x, V) -> NaN .* V; directions = 2, block = 4)
         previous = LowRankInverseMass(fill(2.0, d); rank = 5)
-        estimate, summary = low_rank_fit(LowRankMassAdaptation(; max_fit_draws = n, stiff), draws, grads, previous)
+        estimate, summary = low_rank_fit(LowRankMassAdaptation(; max_fit_draws = n, hessian), draws, grads, previous)
         @test estimate === previous && all(isnan, summary.curvatures)
     end
 
@@ -442,9 +442,9 @@ end
         d, n = 40, 12
         rng = Xoshiro(3)
         recorded = (; draws = randn(rng, d, n, 1), grads = randn(rng, d, n, 1))
-        stiff = isnothing(hvp) ? nothing : KineticSamplers.StiffDirections(hvp; directions = 2, block = 4)
+        hessian = isnothing(hvp) ? nothing : KineticSamplers.HessianConditioning(hvp; directions = 2, block = 4)
         for max_fit_draws in (n, 4 * d)
-            rule = LowRankMassAdaptation(; max_fit_draws, min_draws = 4, stiff)
+            rule = LowRankMassAdaptation(; max_fit_draws, min_draws = 4, hessian)
             previous = KineticSamplers.init_inverse_mass(rule, nothing, LowRankInverseMass(ones(d); rank = 5))
             @test @inferred(KineticSamplers.fit_inverse_mass!!(rule, nothing, recorded, previous)) isa typeof(previous)
         end
@@ -486,22 +486,22 @@ end
             end
             λ
         end
-        estimate(stiff) = low_rank_fit(
-            LowRankMassAdaptation(; max_fit_draws = n, stiff), draws, grads,
-            LowRankInverseMass(ones(d); rank = 10 + KineticSamplers.stiff_slots(stiff))
+        estimate(hessian) = low_rank_fit(
+            LowRankMassAdaptation(; max_fit_draws = n, hessian), draws, grads,
+            LowRankInverseMass(ones(d); rank = 10 + KineticSamplers.hessian_slots(hessian))
         )
         # A first fit starts from the gradients alone, whose stiff part is small against
         # 5000 dimensions of bulk, so it takes more than the default iterations.
-        stiff = KineticSamplers.StiffDirections((x, v) -> precision(v); iterations = 10)
+        hessian = KineticSamplers.HessianConditioning((x, v) -> precision(v); iterations = 10)
         without, no_summary = estimate(nothing)
         @test λmax(without) > 9
         @test no_summary == (;)
-        with_stiff, summary = estimate(stiff)
-        @test λmax(with_stiff) < 1.2
-        @test count(<(0.2), with_stiff.vals) == 5
-        @test length(summary.curvatures) == stiff.directions
+        with_hessian, summary = estimate(hessian)
+        @test λmax(with_hessian) < 1.2
+        @test count(<(0.2), with_hessian.vals) == 5
+        @test length(summary.curvatures) == hessian.directions
         @test summary.active == count(>(summary.cap), summary.curvatures)
-        @test summary.cap == stiff.level * summary.bulk
+        @test summary.cap == hessian.level * summary.bulk
         @test 0.9 < summary.bulk < 1.1
         @test count(ψ -> 9 < ψ < 11, summary.curvatures) == 5
     end
@@ -530,19 +530,19 @@ end
     @testset "stiff directions raise the adapted step size" begin
         # 5 directions of curvature 10 in 3000 dimensions, which fits of 20 draws miss.
         target = StiffGaussian(Matrix(qr(randn(Xoshiro(11), 3000, 5)).Q), 10.0)
-        stiff = KineticSamplers.StiffDirections((x, v) -> precision(target, v))
+        hessian = KineticSamplers.HessianConditioning((x, v) -> precision(target, v))
         schedule = [
             KineticSamplers.Segment(50, :step_size),
             KineticSamplers.Segment(100, :step_size, :inverse_mass; every = 10, restart = false),
             KineticSamplers.Segment(100, :step_size),
         ]
-        adapted = map((nothing, stiff)) do stiff
+        adapted = map((nothing, hessian)) do hessian
             rngs = [Xoshiro(12)]
-            inverse_mass = LowRankInverseMass(ones(3000); rank = 20 + KineticSamplers.stiff_slots(stiff))
+            inverse_mass = LowRankInverseMass(ones(3000); rank = 20 + KineticSamplers.hessian_slots(hessian))
             kernel = KineticKernel(WALNUTS(), WalnutsParams(0.1, inverse_mass))
             state = KineticSamplers.init(rngs, target, kernel, randn(Xoshiro(13), 3000, 1))
             adaptation = KineticSamplers.Adaptation(
-                schedule; block = 1, inverse_mass = LowRankMassAdaptation(; max_fit_draws = 20, stiff)
+                schedule; block = 1, inverse_mass = LowRankMassAdaptation(; max_fit_draws = 20, hessian)
             )
             adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state)
             KineticSamplers.warmup!(rngs, adapter, state, target).params
@@ -561,7 +561,7 @@ end
         @test_throws "the log density has no Hessian-vector product" (
             KineticSamplers.logdensity_and_hessian_vector_product(Quartic(A), x, V[:, 1])
         )
-        @test_throws "pass `hvp` to StiffDirections" KineticSamplers.negative_hessian_products(
+        @test_throws "pass `hvp` to HessianConditioning" KineticSamplers.negative_hessian_products(
             KineticSamplers.Target(Quartic(A))
         )
         # The fallback through the dense Hessian of a log density of order 2.
@@ -592,24 +592,24 @@ end
         settings = (; directions = 2, block = 6)
         θ, V = randn(Xoshiro(20), dim), randn(Xoshiro(21), dim, 3)
         target = KineticSamplers.Target(gaussian)
-        default = KineticSamplers.hessian_products(target, KineticSamplers.StiffDirections(; settings...))
+        default = KineticSamplers.hessian_products(target, KineticSamplers.HessianConditioning(; settings...))
         @test default(θ, V) == explicit(θ, V)
-        given = KineticSamplers.StiffDirections(explicit; settings...)
+        given = KineticSamplers.HessianConditioning(explicit; settings...)
         @test KineticSamplers.hessian_products(target, given) === explicit
-        function stiff_warmup(stiff, ℓ)
+        function conditioned_warmup(hessian, ℓ)
             rngs = [Xoshiro(100 + k) for k in 1:K]
             kernel = KineticKernel(MCLMC(), IsokineticParams(0.5, sqrt(dim), LowRankInverseMass(ones(dim); rank = 12)))
             state = KineticSamplers.init(rngs, ℓ, kernel, start)
             adaptation = KineticSamplers.Adaptation(
-                3000; block = 10, trajectory_length = nothing, inverse_mass = LowRankMassAdaptation(; stiff)
+                3000; block = 10, trajectory_length = nothing, inverse_mass = LowRankMassAdaptation(; hessian)
             )
             adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, adaptation, state)
             return state, KineticSamplers.warmup!(rngs, adapter, state, ℓ).params, KineticSamplers.warmup_history(adapter)
         end
         calls[] = 0
-        chains, params, history = stiff_warmup(KineticSamplers.StiffDirections(; settings...), gaussian)
+        chains, params, history = conditioned_warmup(KineticSamplers.HessianConditioning(; settings...), gaussian)
         @test calls[] == 0
-        expected_chains, expected_params, expected = stiff_warmup(given, gaussian)
+        expected_chains, expected_params, expected = conditioned_warmup(given, gaussian)
         @test calls[] > 0
         @test isequal(history, expected)
         # The Hessian-vector products of the stiff directions and the curvature cap take no
@@ -618,8 +618,8 @@ end
         @test last(history.steps) == 3000
         @test KineticSamplers.leaves(params) == KineticSamplers.leaves(expected_params)
         @test chains.θ == expected_chains.θ
-        @test_throws "pass `hvp` to StiffDirections" stiff_warmup(
-            KineticSamplers.StiffDirections(; settings...), CorrelatedGaussian(zeros(dim), I(dim))
+        @test_throws "pass `hvp` to HessianConditioning" conditioned_warmup(
+            KineticSamplers.HessianConditioning(; settings...), CorrelatedGaussian(zeros(dim), I(dim))
         )
     end
 end

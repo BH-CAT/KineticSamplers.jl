@@ -92,7 +92,7 @@ scale_position(inverse_mass::LowRankInverseMass) = inverse_mass.stds
 # which the next fit starts from.
 struct LowRankFit{L, S}
     inverse_mass::L
-    stiff::S
+    hessian::S
 end
 
 fitted_mass(fit::LowRankFit) = fit.inverse_mass
@@ -146,7 +146,7 @@ DiagonalMassAdaptation(; init_count = 4) =
     DiagonalMassAdaptation{float(typeof(init_count))}(init_count)
 
 """
-    LowRankMassAdaptation(; gamma = 1e-5, eigval_cutoff = 2.0, max_wide = 80, stiff = nothing,
+    LowRankMassAdaptation(; gamma = 1e-5, eigval_cutoff = 2.0, max_wide = 80, hessian = nothing,
                              storage = KineticSamplers.Host(), store_eltype = nothing,
                              record_every = nothing, discard = 0.5, min_draws = 12,
                              max_fit_draws = 192)
@@ -158,8 +158,8 @@ that scale, the geometric mean of the draw covariance and the inverse gradient c
 regularized toward the identity with weight `gamma`. Its eigenvalues between `1 / eigval_cutoff`
 and `eigval_cutoff` are set to 1; of the directions with the largest `|log λ|` it keeps as many as
 the rank holds, at most `max_wide` of them with `λ > 1` (`nothing`: no limit), and at most `d`, or
-`2 max_fit_draws` for `d > 2 max_fit_draws`. `stiff = StiffDirections(...)` also shrinks the
-inverse mass along stiff directions, which take `stiff.directions` of the columns.
+`2 max_fit_draws` for `d > 2 max_fit_draws`. `hessian = HessianConditioning(...)` also shrinks the
+inverse mass along stiff directions, which take `hessian.directions` of the columns.
 
 It records the positions, minus the chains' mean when a recording starts, and the gradients in
 element type `store_eltype` (by default that of the positions). The fits compute in at least
@@ -180,13 +180,13 @@ and keeps a block once per `s · block / m` steps, so it holds at most about
 of every block, and `k` must divide the block.
 
 With a Reactant target the fits run compiled programs on the devices, except for a dimension
-`d <= 2 max_fit_draws` without `stiff`, for which they run on the host.
+`d <= 2 max_fit_draws` without `hessian`, for which they run on the host.
 """
 struct LowRankMassAdaptation{T, S, D, H}
     gamma::T
     eigval_cutoff::T
     max_wide::Int
-    stiff::S
+    hessian::S
     storage::H
     record_every::Union{Int, Nothing}
     discard::T
@@ -195,7 +195,7 @@ struct LowRankMassAdaptation{T, S, D, H}
 end
 
 function LowRankMassAdaptation(;
-        gamma = 1.0e-5, eigval_cutoff = 2.0, max_wide = 80, stiff = nothing, storage = Host(),
+        gamma = 1.0e-5, eigval_cutoff = 2.0, max_wide = 80, hessian = nothing, storage = Host(),
         store_eltype = nothing, record_every = nothing, discard = 0.5, min_draws = 12,
         max_fit_draws = 192
     )
@@ -218,8 +218,8 @@ function LowRankMassAdaptation(;
     )
     D = column_eltype_parameter(store_eltype, :store_eltype)
     T = float(promote_type(typeof(gamma), typeof(eigval_cutoff), typeof(discard)))
-    return LowRankMassAdaptation{T, typeof(stiff), D, typeof(storage)}(
-        gamma, eigval_cutoff, unbounded(max_wide), stiff, storage, record_every,
+    return LowRankMassAdaptation{T, typeof(hessian), D, typeof(storage)}(
+        gamma, eigval_cutoff, unbounded(max_wide), hessian, storage, record_every,
         discard, min_draws, max_fit_draws
     )
 end
@@ -588,17 +588,17 @@ function init_inverse_mass(rule::LowRankMassAdaptation, target, inverse_mass)
         )
     )
     d, rank = mass_dimension(inverse_mass), length(inverse_mass.vals)
-    stiff = stiff_slots(rule.stiff)
+    slots = hessian_slots(rule.hessian)
     most = full_space(rule, d) ? d : 2 * estimate_columns(rule)
-    1 <= rank - stiff <= most || throw(
+    1 <= rank - slots <= most || throw(
         ArgumentError(
             "the inverse mass has rank $rank, but LowRankMassAdaptation needs between " *
-                "$(stiff + 1) and $(stiff + most): $stiff stiff directions and at most $most " *
+                "$(slots + 1) and $(slots + most): $slots stiff directions and at most $most " *
                 "fit from the draws"
         )
     )
     fitted = map_arrays(copy, inverse_mass)
-    return LowRankFit(fitted, initial_stiff_summary(rule.stiff, as_target(target), fitted))
+    return LowRankFit(fitted, initial_hessian_summary(rule.hessian, as_target(target), fitted))
 end
 
 function fit_inverse_mass!!(rule::LowRankMassAdaptation, target, recorded, previous)
@@ -613,17 +613,18 @@ function fit_inverse_mass!!(rule::LowRankMassAdaptation, target, recorded, previ
     place = fit_target(rule, as_target(target), length(like))
     if isnothing(place.backend)
         draws, grads = host_steps(draws), host_steps(grads)
-        previous = LowRankFit(on_host(previous.inverse_mass), previous.stiff)
+        previous = LowRankFit(on_host(previous.inverse_mass), previous.hessian)
     else
-        previous = LowRankFit(arrays_on(place.backend, previous.inverse_mass, like), previous.stiff)
+        previous = LowRankFit(arrays_on(place.backend, previous.inverse_mass, like), previous.hessian)
     end
-    return LowRankFit(fit_low_rank(rule, place, draws, grads, picks, previous.inverse_mass, previous.stiff)...)
+    fitted = fit_low_rank(rule, place, draws, grads, picks, previous.inverse_mass, previous.hessian)
+    return LowRankFit(fitted...)
 end
 
 # The target whose backend the fits of `rule` in dimension `d` run on. A small fit without stiff
 # directions, which need the Hessian on the backend, runs on the host and compiles nothing.
 fit_target(rule, target, d) =
-    full_space(rule, d) && isnothing(rule.stiff) ? Target(nothing) : target
+    full_space(rule, d) && isnothing(rule.hessian) ? Target(nothing) : target
 
 function compile_fit(tuner::InverseMassTuner{<:LowRankMassAdaptation}, recording, target)
     (; rule, fit) = tuner
@@ -635,7 +636,7 @@ function compile_fit(tuner::InverseMassTuner{<:LowRankMassAdaptation}, recording
     end
     draws, grads = map((r, blocks) -> KeptSteps(blocks, r.center), recording.recorders, kept)
     picks = [(; block = 1, step = 1, chain = 1)]
-    fit_low_rank(rule, Compiling(place), draws, grads, picks, fit.inverse_mass, fit.stiff)
+    fit_low_rank(rule, Compiling(place), draws, grads, picks, fit.inverse_mass, fit.hessian)
     foreach((r, blocks) -> release_kept!(storage(r), blocks), recording.recorders, kept)
     return nothing
 end
