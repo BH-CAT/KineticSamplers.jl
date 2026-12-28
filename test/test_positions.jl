@@ -278,7 +278,7 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
     vecs = Matrix(qr(randn(Xoshiro(5), d, 2)).Q)
     low_rank(layout, stds = collect(range(0.8, 1.3; length = d))) =
         LowRankInverseMass(layout(stds), layout(vecs), [4.0, 0.3])
-    joined_rows(m) = KineticSamplers.joined_mass(KineticSamplers.to_host(m))
+    joined_rows(m) = (h = KineticSamplers.to_host(m); LowRankInverseMass(collect(h.stds), KineticSamplers.joined_rows(h.vecs), h.vals))
     dense(m) = (j = joined_rows(m); D = Diagonal(j.stds); D * (I + j.vecs * Diagonal(j.vals .- 1) * j.vecs') * D)
 
     @testset "a low-rank inverse mass steps as on the flat vector: $name, $what" for (name, alg, params) in samplers,
@@ -305,15 +305,12 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         @test start.vecs isa NamedArrayPartition && size(start.vecs.b) == (2, 4, 3) && eltype(start.vecs) == Float32
         @test collect(start.stds) == fill(2.0, d) && start.vals == ones(3)
 
-        joined, split = KineticSamplers.joined_mass, KineticSamplers.split_mass
         for (_, layout) in layouts
             m = low_rank(layout)
-            @test joined(m).vecs == vecs && joined(m).stds == low_rank(identity).stds
-            back = split(joined(m), m.stds)
-            @test typeof(back) == typeof(m) && back.vecs == m.vecs && back.stds == m.stds
+            @test KineticSamplers.joined_rows(m.vecs) == vecs
+            back = KineticSamplers.split_rows(vecs, m.stds)
+            @test typeof(back) == typeof(m.vecs) && KineticSamplers.leaves(back) == KineticSamplers.leaves(m.vecs)
         end
-        m = low_rank(identity)
-        @test joined(m) === m && Base.mightalias(split(m, m.stds).vecs, m.vecs)
 
         # As many entries in all as a position of `ℓ`, in arrays of other sizes.
         other = LowRankInverseMass(NamedArrayPartition(; a = ones(5), b = ones(2, 3)); rank = 2)
@@ -325,15 +322,18 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         )
     end
 
-    @testset "recorded steps are selected across blocks and arrays" begin
+    @testset "columns are read across blocks and arrays" begin
         draws = randn(Xoshiro(6), d, 12, K)
         selected = [2, 3, 7, 12]
+        host = KineticSamplers.Target(nothing)
         for (_, layout) in [("vector", identity); layouts], chains in (1:K, 1)
             recorded(steps) = layout(draws[:, steps, chains])
-            for x in (KineticSamplers.KeptSteps(map(recorded, [1:4, 5:8, 9:12])), recorded(1:12))
-                blocks = KineticSamplers.step_rows(x, layout(ones(d)))
-                @test KineticSamplers.held_steps(blocks) == 12 && KineticSamplers.held_chains(blocks) == length(chains)
-                @test KineticSamplers.select_steps(blocks, selected) == draws[:, selected, first(chains):last(chains)]
+            like = layout(ones(d))
+            for x in (KineticSamplers.KeptSteps(map(recorded, [1:4, 5:8, 9:12])), KineticSamplers.kept_steps(recorded(1:12)))
+                picks = KineticSamplers.chain_columns(x, like, selected)
+                buffer = KineticSamplers.column_buffer(x, like, length(picks))
+                columns = KineticSamplers.with_columns(c -> KineticSamplers.joined_rows(c.x), host, (; x = buffer), (; x), picks, like)
+                @test columns == reshape(permutedims(draws[:, selected, first(chains):last(chains)], (1, 3, 2)), d, :)
             end
         end
     end
@@ -410,7 +410,7 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             ℓq = QuarticGaussianProducts(quartic(layout))
             function hvp(θ, V)
                 @test typeof(θ) == typeof(layout(ones(d)))
-                return KineticSamplers.negative_hessian_products(KineticSamplers.Target(ℓq), θ)(θ, V)
+                return KineticSamplers.negative_hessian_products(KineticSamplers.Target(ℓq))(θ, V)
             end
             stiff = products == "the user's" ? KineticSamplers.StiffDirections(hvp; stiff_settings...) :
                 KineticSamplers.StiffDirections(; stiff_settings...)
@@ -468,7 +468,7 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         refit = KineticSamplers.LowRankMassAdaptation(; record_every = 10, discard = 0)
         record = KineticSamplers.recorders(refit, alg, kernel.params, state.θ)
         out = KineticSamplers.run!(rng, ℓl, kernel, state, 2000; record, block = 10)
-        fit = KineticSamplers.fit_inverse_mass!!(refit, ℓl, out, KineticSamplers.init_inverse_mass(refit, start.params.inverse_mass))
+        fit = KineticSamplers.fit_inverse_mass!!(refit, ℓl, out, KineticSamplers.init_inverse_mass(refit, ℓl, start.params.inverse_mass))
         @test diag(dense(KineticSamplers.fitted_mass(fit))) ≈ truth rtol = 0.5
         # Fewer draws than coordinates, which are not chains.
         few = KineticSamplers.LowRankMassAdaptation(; min_draws = 4, max_fit_draws = d - 1)

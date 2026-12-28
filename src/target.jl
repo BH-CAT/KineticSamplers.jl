@@ -142,19 +142,18 @@ function logdensity_and_hessian_vector_product(ℓ, x, v)
 end
 
 """
-    KineticSamplers.negative_hessian_products(target::KineticSamplers.Target, like)
+    KineticSamplers.negative_hessian_products(target::KineticSamplers.Target)
 
 The function `(θ, V) ->` the Hessian of the negative log density of `target` at the position `θ`
 times each direction of `V`, a position whose arrays have a trailing dimension of the directions
-(for a vector `θ`, the columns of a matrix), with `θ`, `V` and the result on the host. On the
-host it takes [`KineticSamplers.logdensity_and_hessian_vector_product`](@ref) one direction at a
-time. With Reactant it runs one compiled program per type, shape and layout of `θ` and `V`, kept
-in the target, with both laid out on the devices as the position `like`, on the products of the
-log density if it has them (see [`KineticSamplers.has_hessian_vector_product`](@ref)), and
-otherwise on forward-mode differentiation with Enzyme of its gradient, in the mode of
+(for a vector `θ`, the columns of a matrix). On the host it takes
+[`KineticSamplers.logdensity_and_hessian_vector_product`](@ref) one direction at a time. With
+Reactant it is called inside a compiled program and batches the directions, with the products of
+the log density if it has them (see [`KineticSamplers.has_hessian_vector_product`](@ref)), and
+otherwise forward-mode differentiation with Enzyme of its gradient, in the mode of
 `KineticSamplers.forward_mode`.
 """
-function negative_hessian_products(target::Target{<:Any, Nothing}, like)
+function negative_hessian_products(target::Target{<:Any, Nothing})
     ℓ = target.ℓ
     has_hessian_vector_product(ℓ) || throw(
         ArgumentError(

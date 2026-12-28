@@ -521,12 +521,33 @@ function KineticSamplers.repeat_chains!(a::ConcreteArray, x)
 end
 
 function KineticSamplers.run_fit!(fit!, target::ReactantTarget, args...)
-    program = compiled!(target, (:fit, fit!, map(signature, args)...)) do
-        @compile fit!(args...)
-    end
-    program(args...)
+    args = map(device, args)
+    fit_program(fit!, target, args)(args...)
     return nothing
 end
+
+function KineticSamplers.run_fit!(fit!, compiling::KineticSamplers.Compiling{<:ReactantTarget}, args...)
+    fit_program(fit!, compiling.target, map(device, args))
+    return nothing
+end
+
+# Compiled for arguments that share no arrays, the program also serves arguments that share arrays
+# it only reads.
+fit_program(fit!, target, args) = compiled!(target, (:fit, fit!, map(signature, args)...)) do
+    args = unshared(args)
+    @compile fit!(args...)
+end
+
+function unshared(x)
+    arrays, firsts = KineticSamplers.leaves(x), shared_arrays(x)
+    return KineticSamplers.rebuild_from(x, ntuple(i -> firsts[i] == i ? arrays[i] : copy(arrays[i]), length(arrays)))
+end
+
+KineticSamplers.slice(a::TracedRArray, indices...) = a[indices...]
+
+KineticSamplers.device_array(::ConcreteArray) = true
+KineticSamplers.release_array!(a::Reactant.ConcretePJRTArray) = foreach(x -> finalize(x.buffer), a.data)
+KineticSamplers.release_array!(a::Reactant.ConcreteIFRTArray) = finalize(a.data.buffer)
 
 function KineticSamplers.curvature_coefficients(
         target::ReactantTarget, inverse_mass, positions, slot, rng, iterations
@@ -572,30 +593,12 @@ function whitened_hessian(ℓ, mode, inverse_mass, X)
     return V -> KineticSamplers.whitened_products(products, inverse_mass, V)
 end
 
-function KineticSamplers.negative_hessian_products(target::ReactantTarget, like)
-    return function (θ, V)
-        args = products_args(target, θ, V, like)
-        return KineticSamplers.to_host(hessian_products_program(target, args)(args...))
-    end
-end
-
-KineticSamplers.compile_hessian_products(target::ReactantTarget, θ, V, like) =
-    hessian_products_program(target, products_args(target, θ, V, like))
-
-products_args(target, θ, V, like) =
-    map(x -> KineticSamplers.position_on(target.backend, x, like), (θ, V))
-
-function hessian_products_program(target, args)
-    key = (:hvp, map(signature, args)...)
-    return compiled!(target, key) do
-        ℓ = target.ℓ
-        mode = KineticSamplers.forward_mode(target.backend)
-        negative_products(θ, V) = batch_chains(
-            (shared, v) -> -hessian_product(ℓ, mode, shared.θ, v),
-            KineticSamplers.chain_count(V), (; θ), V
-        )
-        @compile negative_products(args...)
-    end
+function KineticSamplers.negative_hessian_products(target::ReactantTarget)
+    ℓ = target.ℓ
+    mode = KineticSamplers.forward_mode(target.backend)
+    return (θ, V) -> batch_chains(
+        (shared, v) -> -hessian_product(ℓ, mode, shared.θ, v), KineticSamplers.chain_count(V), (; θ), V
+    )
 end
 
 function KineticSamplers.forward_mode(backend::AutoReactant)

@@ -31,9 +31,19 @@ end
 
 Host(; discard = 0) = Host(discard)
 
+"""
+    DeviceBlocks(discard)
+
+The storage of a recorder like [`KineticSamplers.Host`](@ref)`(; discard)` in a
+[`KineticSamplers.Recording`](@ref), whose blocks are kept on the chains' backend.
+"""
+struct DeviceBlocks
+    discard::Float64
+end
+
 # How many of the oldest of `blocks` blocks a recorder's result leaves out, by its storage.
 discarded_blocks(storage, blocks) = 0
-discarded_blocks(storage::Host, blocks) = floor(Int, storage.discard * blocks)
+discarded_blocks(storage::Union{Host, DeviceBlocks}, blocks) = floor(Int, storage.discard * blocks)
 
 """
     KineticSamplers.storage(recorder)
@@ -445,7 +455,7 @@ function run!(
     target = as_target(ℓ)
     (; backend) = target
     rngs = chain_generators(backend, rngs)
-    record = settings_on(backend, record, state)
+    record = map(for_run, settings_on(backend, record, state))
     kernel = KineticKernel(
         kernel.alg, to_backend(backend, arrays_on(backend, kernel.params, one_position(state)))
     )
@@ -477,6 +487,9 @@ end
 run_result(buffer, ::Nothing) = buffer
 run_result(buffer, host) = host
 
+# `recorder` as `run!` runs it outside a recording.
+for_run(recorder) = recorder
+
 recorder_result(recorder, result) = result
 # The projections of these recorders mean something only with the inverse mass they used.
 recorder_result(recorder::Union{WindowCoordinates, MonitoredMoments}, result) =
@@ -507,7 +520,7 @@ host_buffer(storage, recorder, buffer, state, info, n, block) = nothing
 host_buffer(::Host, recorder, buffer, state, info, n, block) =
     init_buffer(map_settings(to_host, recorder), to_host(state), to_host(info), n)
 host_buffer(::Batched, recorder, buffer, state, info, n, block) =
-    host_blocks(Batched(), buffer, block)
+    kept_blocks(Batched(), buffer, block)
 
 steps_dimensions(buffer, ::Union{Nothing, BatchMeans}, blocks) = nothing
 steps_dimensions(buffer, host, blocks) =
