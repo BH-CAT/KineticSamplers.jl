@@ -100,7 +100,7 @@ projected_columns(inverse_mass::AbstractVector) = Int[]
 
 For each row of the `rows × n × K` array `x`, the integrated autocorrelation time of its `K`
 chains together by Stan's multi-chain estimate without rank normalization or splitting (the
-formula is in docs/src/adaptation.md), or `NaN` if the row does not vary.
+formula is in docs/src/warmup_internals.md), or `NaN` if the row does not vary.
 """
 function multichain_times(x)
     n, K = size(x, 2), size(x, 3)

@@ -1,14 +1,8 @@
 using Markdown: Markdown
 
-# The Julia code blocks of the documentation page `page`, or of its section `section`.
-function julia_blocks(page, section = nothing)
+# The Julia code blocks of the documentation page `page`.
+function julia_blocks(page)
     content = Markdown.parse_file(joinpath(pkgdir(KineticSamplers), "docs", "src", page)).content
-    if !isnothing(section)
-        isheader(x) = x isa Markdown.Header
-        start = findfirst(x -> isheader(x) && x.text == [section], content)
-        stop = something(findnext(isheader, content, start + 1), lastindex(content) + 1)
-        content = content[start:(stop - 1)]
-    end
     blocks = [x.code for x in content if x isa Markdown.Code && x.language == "julia"]
     isempty(blocks) && error("no Julia code in $page")
     return blocks
@@ -38,7 +32,7 @@ function retuned_kernel(alg, target, Σ, K; n, block = 50)
     for (name, value) in pairs((; target, rngs, kernel, state, n, block))
         Core.eval(Retuning, :($name = $value))
     end
-    run_blocks(Retuning, julia_blocks("adaptation.md", "Retuning after a run"))
+    run_blocks(Retuning, julia_blocks("retuning.md"))
     return @invokelatest Retuning.kernel
 end
 

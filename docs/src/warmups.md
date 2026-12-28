@@ -166,7 +166,25 @@ rule's spacing keeps about `⌈2 max_fit_draws / K⌉` steps per chain in each s
 ## Warmups in the style of other samplers
 
 An [`Adaptation`](@ref) runs a schedule of segments, so the warmups of other samplers are
-schedules with rules. `whole` rounds a length to whole blocks:
+schedules with rules.
+
+An `Adaptation` of a schedule runs it with the algorithm's default rules, replaced in the same
+way. A segment can also run its own rule for a field in place of the adaptation's, for that
+segment only, and hands the field back to the adaptation's tuner at its end:
+
+```julia
+using KineticSamplers: Adaptation, AutocorrelationTrajectory, CurvatureCap, Segment, StepSize,
+    refit_stage, trajectory_windows
+
+schedule = [
+    refit_stage(20_000; block = 50);
+    trajectory_windows(3000; iterations = 3);
+    Segment(1000, :step_size; step_size = StepSize(; limit = CurvatureCap(), target = 1.0e-4))
+]
+Adaptation(schedule; trajectory_length = AutocorrelationTrajectory(; step = 0.5))
+```
+
+Below, `whole` rounds a length to whole blocks:
 
 ```julia
 using KineticSamplers: Adaptation, Segment, DualAveraging,
