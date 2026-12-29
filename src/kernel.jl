@@ -315,7 +315,7 @@ written with `set_stack_level!`. Each level's array is contiguous: the levels ar
 dimension here, and the leading one for a Reactant-traced array (see
 `KineticSamplersReactantExt`).
 """
-level_stack(x, T, levels) = map_arrays(a -> levels_like(a, T, levels), x)
+level_stack(x, ::Type{T}, levels) where {T} = map_arrays(a -> levels_like(a, T, levels), x)
 stack_level(stack, k) = map_arrays(s -> level(s, k), stack)
 set_stack_level!(stack, k, x) = foreach((s, a) -> set_level!(s, k, a), leaves(stack), leaves(x))
 

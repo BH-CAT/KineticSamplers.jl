@@ -79,7 +79,7 @@ the energy changes of the integrator steps only.
 struct LangevinRefresh <: MAMSRefresh end
 
 """
-    MAMS(; integrator=McLachlan(), thin=1, shared_steps=true, refresh=FullRefresh())
+    MAMS(; integrator=McLachlan(), thin=1, refresh=FullRefresh())
 
 The Metropolis-adjusted microcanonical sampler (Robnik, Cohn-Gordon and Seljak 2025). Each
 transition draws a velocity uniformly on the unit sphere, takes `n` steps of isokinetic
@@ -102,22 +102,18 @@ With `thin = K`, each [`KineticSamplers.step!`](@ref) is a block of `K` transiti
 [`KineticSamplers.run!`](@ref) records every `K`-th state. `num_steps` and `num_grads` are then summed over the transitions,
 `energy_error` and `accept_prob` averaged, and `accepted` is whether any proposal was accepted.
 
-With `shared_steps`, `K` chains stepped together share each transition's number of steps: the first
-chain's generator draws them at the start of each step, before its own draws, and every chain
-uses them. The number is drawn independently of the states from
-the same distribution as without sharing, so each chain on its own is a MAMS chain;
-the chains are independent given the shared numbers. Every chain then takes the same number of
-integrator steps, so chains stepped together in one batched program finish their transitions
-together, where with separate numbers each pass runs until the longest transition of any chain
-ends. A single chain draws its own numbers either way. With `LangevinRefresh()` every
-transition has the same number of steps and `shared_steps` has no effect.
+`K` chains stepped together share each transition's number of steps: the first chain's generator
+draws them at the start of each step, before its own draws, and every chain uses them. The
+number is drawn independently of the states, so each chain on its own is a MAMS chain; the
+chains are independent given the shared numbers. Chains stepped together in one batched program
+then finish their transitions together. Chains run separately, each from its own state, draw
+their own numbers. With `LangevinRefresh()` every transition has the same number of steps.
 """
 struct MAMS{I <: IsokineticIntegrator, F <: MAMSRefresh} <: AbstractIsokinetic
     integrator::I
     thin::Int
-    shared_steps::Bool
     refresh::F
-    function MAMS{I, F}(integrator, thin, shared_steps, refresh) where {I, F}
+    function MAMS{I, F}(integrator, thin, refresh) where {I, F}
         thin >= 1 || throw(ArgumentError("thin must be at least 1, got $thin"))
         integrator isa BAOAB && throw(
             ArgumentError(
@@ -125,15 +121,15 @@ struct MAMS{I <: IsokineticIntegrator, F <: MAMSRefresh} <: AbstractIsokinetic
                     "use Leapfrog() or McLachlan()"
             )
         )
-        return new{I, F}(integrator, thin, shared_steps, refresh)
+        return new{I, F}(integrator, thin, refresh)
     end
 end
 
 function MAMS(;
-        integrator::IsokineticIntegrator = McLachlan(), thin = 1, shared_steps = true,
+        integrator::IsokineticIntegrator = McLachlan(), thin = 1,
         refresh::MAMSRefresh = FullRefresh()
     )
-    return MAMS{typeof(integrator), typeof(refresh)}(integrator, thin, shared_steps, refresh)
+    return MAMS{typeof(integrator), typeof(refresh)}(integrator, thin, refresh)
 end
 
 # The ratio of the partial refresh's length to the trajectory length for Langevin MAMS.

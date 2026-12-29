@@ -451,10 +451,6 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
             ),
             ("MAMS, low rank", KineticSamplers.MAMS(), :low_rank),
             ("MAMS, thin = 2", KineticSamplers.MAMS(; thin = 2), :diagonal),
-            (
-                "MAMS, separate steps", KineticSamplers.MAMS(; thin = 2, shared_steps = false),
-                :diagonal,
-            ),
             ("MAMS, Langevin, low rank", KineticSamplers.MAMS(; refresh = KineticSamplers.LangevinRefresh()), :low_rank),
             ("WALNUTS", WALNUTS(; max_depth = 5), :walnuts),
         ]
@@ -469,7 +465,7 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         chains = KineticSamplers.init_state(Xoshiro.(1:K), ℓ, alg, randn(Xoshiro(1), d, K))
         bounds = KineticSamplers.draws_per_step(alg)
         langevin = alg isa KineticSamplers.MAMS && alg.refresh isa KineticSamplers.LangevinRefresh
-        shared = alg isa KineticSamplers.MAMS && alg.shared_steps && !langevin
+        shared = alg isa KineticSamplers.MAMS && !langevin
         # Langevin MAMS also draws a noise vector after each step but the last.
         noise = langevin ? n * 8 : 0
         source(k) = ScriptedDraws(

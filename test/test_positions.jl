@@ -53,7 +53,7 @@ partitioned(s::ScriptedDraws) = arranged(partitioned, s)
     samplers = [
         ("WALNUTS", WALNUTS(), m -> WalnutsParams(0.4, m)),
         ("MCLMC", KineticSamplers.MCLMC(), isokinetic),
-        ("MAMS", KineticSamplers.MAMS(; thin = 2, shared_steps = false), isokinetic),
+        ("MAMS", KineticSamplers.MAMS(; thin = 2), isokinetic),
     ]
     layouts = [
         ("NamedArrayPartition", partitioned), ("ArrayPartition", plain_partition),
@@ -99,7 +99,9 @@ partitioned(s::ScriptedDraws) = arranged(partitioned, s)
         @inferred KineticSamplers.step!(Xoshiro(1), state, ℓ12, kernel)
     end
 
-    @testset "chains stack within each array: $name" for (name, alg, params) in samplers
+    # MAMS chains share their numbers of steps, unlike the separate chains they are compared with.
+    langevin = ("Langevin MAMS", KineticSamplers.MAMS(; thin = 2, refresh = KineticSamplers.LangevinRefresh()), isokinetic)
+    @testset "chains stack within each array: $name" for (name, alg, params) in [samplers[1:2]; [langevin]]
         kernel = KineticKernel(alg, params(partitioned(ones(d))))
         rngs = [Xoshiro(k) for k in 1:K]
         mismatched = NamedArrayPartition(; a = randn(3, K), b = randn(2, 4, K + 2))

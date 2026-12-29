@@ -84,7 +84,7 @@ end
         )
         @test_throws "max_step_halvings must be nonnegative" MCLMC(; max_step_halvings = -1)
         @test_throws "thin must be at least 1" MAMS(; thin = 0)
-        @test_throws MethodError MAMS(:mclachlan, 1, true, :full)
+        @test_throws MethodError MAMS(:mclachlan, 1, :full)
         @test_throws "step_size must be finite and positive" IsokineticParams(0.0, 1.0, ones(2))
         @test_throws "trajectory_length must be positive" IsokineticParams(0.1, 0.0, ones(2))
         @test IsokineticParams(0.1, Inf, ones(2)).trajectory_length == Inf

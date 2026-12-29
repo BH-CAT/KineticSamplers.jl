@@ -129,7 +129,7 @@ langevin_noise(rngs, alg::KineticSamplers.MAMS, T, Θ) =
 shared_steps(sources, alg, T) = (;)
 
 function shared_steps(sources, alg::KineticSamplers.MAMS, T)
-    alg.shared_steps && KineticSamplers.random_step_count(alg.refresh) || return (;)
+    KineticSamplers.random_step_count(alg.refresh) || return (;)
     uniforms = shared_uniforms(first(sources), T, alg.thin)
     return (; steps = stack_traced([uniforms for _ in sources]))
 end

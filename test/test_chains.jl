@@ -32,11 +32,13 @@ end
     Θ = randn(Xoshiro(1), d, K)
     samplers = [
         ("WALNUTS", WALNUTS(), WalnutsParams(0.5, ones(d))),
-        ("MAMS", MAMS(; thin = 2, shared_steps = false), IsokineticParams(0.4, 1.5, ones(d))),
+        ("MAMS", MAMS(; thin = 2), IsokineticParams(0.4, 1.5, ones(d))),
+        ("Langevin MAMS", MAMS(; thin = 2, refresh = LangevinRefresh()), IsokineticParams(0.4, 1.5, ones(d))),
         ("MCLMC", MCLMC(), IsokineticParams(0.4, 1.5, ones(d))),
     ]
 
-    @testset "chains run as separate chains: $name" for (name, alg, params) in samplers
+    # MAMS chains share their numbers of steps, which separate chains do not.
+    @testset "chains run as separate chains: $name" for (name, alg, params) in filter(s -> first(s) != "MAMS", samplers)
         chains = KineticSamplers.init_state([Xoshiro(k) for k in 1:K], ℓ, alg, Θ)
         @test size(chains.θ) == (d, K) && size(chains.logp) == (K,)
         for k in 1:K
@@ -91,9 +93,7 @@ end
         end
     end
 
-    @testset "a step on the host infers its types: $name" for (name, alg, params) in [
-            samplers; [("MAMS with shared steps", MAMS(; shared_steps = true), IsokineticParams(0.4, 1.5, ones(d)))]
-        ]
+    @testset "a step on the host infers its types: $name" for (name, alg, params) in samplers
         kernel = KineticKernel(alg, params)
         chains = KineticSamplers.init([Xoshiro(k) for k in 1:K], ℓ, kernel, Θ)
         chain = KineticSamplers.init(Xoshiro(1), ℓ, kernel, Θ[:, 1])
@@ -203,9 +203,10 @@ end
         θ = chains.θ
         info = KineticSamplers.step!([Xoshiro(10 + k) for k in 1:K], chains, ℓ, kernel)
         @test chains.θ === θ
+        sources = KineticSamplers.step_sources([Xoshiro(10 + k) for k in 1:K], alg, Float64)
         for k in 1:K
             single = KineticSamplers.init(Xoshiro(k), ℓ, kernel, Θ[:, k])
-            single_info = KineticSamplers.step!(Xoshiro(10 + k), single, ℓ, kernel)
+            single_info = KineticSamplers.step!(sources[k], single, ℓ, kernel)
             @test chains.θ[:, k] == single.θ && chains.logp[k] == single.logp[]
             @test map(x -> x[k], info) == single_info
         end

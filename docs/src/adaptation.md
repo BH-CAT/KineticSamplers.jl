@@ -638,14 +638,14 @@ segment of `0.1N` steps that adapts the step size again at that trajectory lengt
 
 ## MAMS chains
 
-[`MAMS`](@ref) with `shared_steps = true` (the default) gives all chains the same number of
-integrator steps in each transition, drawn from the first chain's generator. Each chain on its
-own is the same Markov chain as with its own numbers of steps, since the number is drawn
-independently of the states, and the chains are independent given the shared numbers. Chains
-in one batched program then finish each transition together; with separate numbers, every pass
-of the batched loop runs until the longest transition of any chain ends:
-with numbers uniform on ``(0, 2\bar n]``, about 62% of
-the gradients of 4 chains and 50% of many chains do useful work.
+[`MAMS`](@ref) chains stepped together take the same number of integrator steps in each
+transition, drawn from the first chain's generator. Each chain on its own is the same Markov
+chain as with its own numbers of steps, since the number is drawn independently of the states,
+and the chains are independent given the shared numbers. Chains in one batched program then
+finish each transition together. With separate numbers, every pass of the batched loop would run
+until the longest transition of any chain ended: with numbers uniform on ``(0, 2\bar n]``, about
+62% of the gradients of 4 chains and 50% of many chains would do useful work. Chains run
+separately, each from its own state, draw their own numbers.
 
 With [`LangevinRefresh`](@ref), MAMS refreshes the velocity partially after every integrator
 step instead of drawing the number of steps, and every transition has `round(L / h)` steps, so

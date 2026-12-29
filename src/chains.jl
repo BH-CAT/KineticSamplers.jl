@@ -125,14 +125,14 @@ end
 """
     step_sources(rngs, alg, T)
 
-The sources of the chains' draws for one step: `rngs`, or for [`MAMS`](@ref) with
-`shared_steps` each wrapped as a `SharedSteps` with `alg.thin` uniform draws of type
-`T` from the first generator.
+The sources of the chains' draws for one step: `rngs`, or for [`MAMS`](@ref) with random
+numbers of steps each wrapped as a `SharedSteps` with `alg.thin` uniform draws of type `T` from
+the first generator.
 """
 step_sources(rngs, alg, T) = rngs
 
 function step_sources(rngs, alg::MAMS, ::Type{T}) where {T}
-    alg.shared_steps && random_step_count(alg.refresh) || return rngs
+    random_step_count(alg.refresh) || return rngs
     uniforms = shared_uniforms(rngs[firstindex(rngs)], T, alg.thin)
     return map(rng -> SharedSteps(rng, uniforms), rngs)
 end

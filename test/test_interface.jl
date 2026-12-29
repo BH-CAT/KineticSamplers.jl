@@ -142,7 +142,7 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
     diagonal_warmup(n; kwargs...) = Adaptation(n; block = 10, inverse_mass = KineticSamplers.VarianceMass(), kwargs...)
     samplers = [
         ("WALNUTS", WALNUTS(), :acceptance),
-        ("MAMS", MAMS(; thin = 2, shared_steps = false), :acceptance),
+        ("MAMS", MAMS(; thin = 2), :acceptance),
         ("MCLMC", MCLMC(), :energy_variance),
     ]
     total_steps(adapter) = sum(run -> run.segment.steps, adapter.segments)
@@ -186,7 +186,7 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
     end
 
     windowed = [
-        ("MAMS", MAMS(; thin = 2, shared_steps = false), diagonal_warmup(3000)),
+        ("MAMS", MAMS(; thin = 2), diagonal_warmup(3000)),
         ("MCLMC", MCLMC(), diagonal_warmup(3000)),
         (
             "MCLMC, all coordinates", MCLMC(),
