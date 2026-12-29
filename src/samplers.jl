@@ -112,4 +112,3 @@ with_params(kernel::KineticKernel, changes) =
 replace_fields(x::NamedTuple, changes) = merge(x, changes)
 replace_fields(x::T, changes) where {T} =
     constructor(T)(map(name -> get(changes, name, getfield(x, name)), fieldnames(T))...)
-

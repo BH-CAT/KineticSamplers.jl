@@ -188,4 +188,3 @@ function warn_stale(schedule, active)
     end
     return nothing
 end
-

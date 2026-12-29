@@ -307,7 +307,6 @@ function largest_log_eigenvalues(vals, vecs, max_rank, max_wide = max_rank)
 end
 
 
-
 """
     fit_selection(n, m)
 

@@ -216,10 +216,12 @@ end
 function record!(recorder::RecordStats, buffer, i, state, info)
     j = thinned_step(i, recorder.thin)
     values = stats(state, info)
-    map(value_eltype, values) == map(value_eltype, buffer) || throw(ArgumentError(
-        "the info of a step, $(map(value_eltype, values)), does not match its columns from " *
-            "KineticSamplers.info_prototype, $(map(value_eltype, buffer))"
-    ))
+    map(value_eltype, values) == map(value_eltype, buffer) || throw(
+        ArgumentError(
+            "the info of a step, $(map(value_eltype, values)), does not match its columns from " *
+                "KineticSamplers.info_prototype, $(map(value_eltype, buffer))"
+        )
+    )
     foreach((b, x) -> record_step!(b, j, x, state), buffer, values)
     return nothing
 end
@@ -257,9 +259,9 @@ zeros_like(x) = map_arrays(a -> fill!(similar(a), 0), x)
 
 add_moments!(buffer, Y) =
     foreach(leaves(buffer.sums), leaves(buffer.square_sums), leaves(Y)) do sums, square_sums, y
-        sums .+= y
-        square_sums .+= y .^ 2
-    end
+    sums .+= y
+    square_sums .+= y .^ 2
+end
 
 centered(Y, ::Nothing) = Y
 centered(Y, center) = map_arrays((y, c) -> y .- c, Y, center)

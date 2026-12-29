@@ -98,8 +98,10 @@ end
         ℓ = CorrelatedGaussian(zeros(d), Matrix(Σ))
         start = KineticSamplers.KineticKernel(KineticSamplers.MCLMC(), start_params(KineticSamplers.MCLMC(), d))
         low_rank = KineticSamplers.with_params(start, (; inverse_mass = LowRankInverseMass(ones(d); rank = d)))
-        chains() = (rngs = Xoshiro.(1:K);
-            (rngs, KineticSamplers.init(rngs, ℓ, low_rank, randn(Xoshiro(0), d, K))))
+        chains() = (
+            rngs = Xoshiro.(1:K);
+            (rngs, KineticSamplers.init(rngs, ℓ, low_rank, randn(Xoshiro(0), d, K)))
+        )
         rngs, state = chains()
         kernel = WarmupLoops.mclmc_warmup!(rngs, ℓ, low_rank, state; block = 50)
         pooled_rngs, pooled_state = chains()

@@ -302,10 +302,10 @@ end
 
 observe!(means, sums, discount, weight, Y) =
     foreach(leaves(means), leaves(sums), leaves(Y)) do mean, sum_sq_dev, y
-        delta = y .- mean
-        mean .+= delta ./ chain_row(weight, y)
-        sum_sq_dev .= chain_row(discount, y) .* sum_sq_dev .+ delta .* (y .- mean)
-    end
+    delta = y .- mean
+    mean .+= delta ./ chain_row(weight, y)
+    sum_sq_dev .= chain_row(discount, y) .* sum_sq_dev .+ delta .* (y .- mean)
+end
 
 storage(recorder::DiscountedDraws) = recorder.storage
 

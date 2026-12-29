@@ -119,8 +119,10 @@ shape(segment) = (segment.steps, segment.fields, segment.every)
         state = KineticSamplers.init(rngs, ℓ, start, randn(Xoshiro(0), d, K))
         tuners_of(kernel) = map(
             (rule, field) -> last(tuner(rule, field, kernel, state, ℓ; steps = 100)),
-            (; step_size = StepSize(), inverse_mass = LowRankMassAdaptation(),
-                trajectory_length = AutocorrelationTrajectory()),
+            (;
+                step_size = StepSize(), inverse_mass = LowRankMassAdaptation(),
+                trajectory_length = AutocorrelationTrajectory(),
+            ),
             (; step_size = :step_size, inverse_mass = :inverse_mass, trajectory_length = :trajectory_length)
         )
         tuners = tuners_of(start)

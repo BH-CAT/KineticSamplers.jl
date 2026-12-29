@@ -35,6 +35,7 @@ function KineticSamplers.step_single!(rng, state, ℓ, kernel::KineticKernel{Dir
         shrinks += 1
         t < 0 ? (lo = t) : (hi = t)
     end
+    return
 end
 
 KineticSamplers.info_prototype(::DirectionSlice, θ) = (; shrinks = 0)
@@ -190,8 +191,10 @@ end
 
     @testset "fits in a segment run in the listed order" begin
         params = IsokineticParams(sqrt(d) / 4, 1.0, ones(d))
-        rules = (; inverse_mass = VarianceMass(), trajectory_length = VarianceTrajectory(),
-            step_size = StepSize(EnergyNewton()))
+        rules = (;
+            inverse_mass = VarianceMass(), trajectory_length = VarianceTrajectory(),
+            step_size = StepSize(EnergyNewton()),
+        )
         fitted(fit) = first(
             warmed_up(MCLMC(), params, ℓ, Adaptation([Segment(500, :step_size), Segment(2000, :step_size, fit...), Segment(500, :step_size)]; block = 50, rules...), Θ(4))
         ).params.trajectory_length
