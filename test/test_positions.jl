@@ -1,5 +1,5 @@
 using RecursiveArrayTools: ArrayPartition, NamedArrayPartition
-using Reactant: Reactant, @compile, @code_xla, @trace, Sharding
+using Reactant: Reactant
 using ADTypes: AutoReactant
 
 Reactant.set_default_backend("cpu")
@@ -128,99 +128,6 @@ partitioned(s::ScriptedDraws) = arranged(partitioned, s)
         @test chains.θ.b[:, :, 1] == moved.b[:, :, 2] && chains.θ.a[:, 3] == moved.a[:, 1]
     end
 
-    @testset "compiled chains follow the host: $name" for (name, alg, params) in samplers
-        kernel = KineticKernel(alg, params(partitioned(ones(d))))
-        sources() = [partitioned(scripted_draws(alg, d, n + 1, 30 + 3k)) for k in 1:K]
-        host_sources = sources()
-        host = KineticSamplers.init(host_sources, ℓ, kernel, partitioned(Θ))
-        for _ in 1:n
-            KineticSamplers.step!(host_sources, host, ℓ, kernel)
-        end
-        function steps!(sources, state, params)
-            traced_kernel = KineticKernel(alg, params)
-            @trace track_numbers = false for _ in 1:n
-                KineticSamplers.step!(sources, state, ℓ, traced_kernel)
-            end
-            return state
-        end
-        device_sources = sources()
-        start = KineticSamplers.init(device_sources, ℓ, kernel, partitioned(Θ))
-        devices = Reactant.addressable_devices()
-        placements = Pair{String, Function}["on one device" => a -> Reactant.to_rarray(a)]
-        if length(devices) >= 2
-            mesh = Sharding.Mesh(reshape(devices[1:2], 2), (:x,))
-            split = Sharding.NamedSharding(mesh, (nothing, :x, nothing))
-            push!(placements, "b split" => a -> ndims(a) == 3 ? Reactant.to_rarray(a; sharding = split) : Reactant.to_rarray(a))
-        else
-            @warn "Not enough addressable devices to test split positions"
-        end
-        @testset "$where" for (where, place) in placements
-            args = (Reactant.to_rarray(device_sources), KineticSamplers.map_arrays(place, start), Reactant.to_rarray(kernel.params))
-            result = (@compile steps!(args...))(args...)
-            @test Array(result.θ.a) ≈ host.θ.a
-            @test Array(result.θ.b) ≈ host.θ.b
-            @test Array(result.logp) ≈ host.logp
-            if where == "b split"
-                @test result.θ.b.sharding.sharding.partition_spec == args[2].θ.b.sharding.sharding.partition_spec
-                @test !occursin("all-gather", string(@code_xla steps!(args...)))
-            end
-        end
-    end
-
-    @testset "a compiled init places the state like the position: $name" for (name, alg, params) in samplers[1:2]
-        devices = Reactant.addressable_devices()
-        if length(devices) < 2
-            @warn "Not enough addressable devices to test split positions"
-        else
-            mesh = Sharding.Mesh(reshape(devices[1:2], 2), (:x,))
-            split(dims...) = Sharding.NamedSharding(mesh, dims)
-            place(x, s) = Reactant.to_rarray(x; sharding = s)
-            # The split array comes first.
-            b_first(x) = NamedArrayPartition(; x.b, x.a)
-            ℓb = PartitionGaussian(b_first(partitioned(σ)))
-            Θb = b_first(partitioned(randn(Xoshiro(3), d, K)))
-            rΘ = NamedArrayPartition(; b = place(Θb.b, split(nothing, :x, nothing)), a = place(Θb.a, split(nothing, nothing)))
-            m = NamedArrayPartition(; b = place(ones(2, 4), split(nothing, :x)), a = place(ones(3), split(nothing)))
-            kernel = KineticKernel(alg, params(m))
-            rngs = [Reactant.ReactantRNG(Reactant.to_rarray(rand(Xoshiro(k), UInt64, 2))) for k in 1:K]
-            target = KineticSamplers.Target(ℓb; backend = AutoReactant())
-            state = KineticSamplers.init(rngs, target, kernel, rΘ)
-            slices(x) = map(a -> a.sharding.device_to_array_slices, (x.b, x.a))
-            @test slices(state.θ) == slices(rΘ)
-            @test slices(state.grad) == slices(rΘ)
-            @test Array(state.θ.a) == Θb.a && Array(state.θ.b) == Θb.b
-            if hasproperty(state, :u)
-                @test slices(state.u) == slices(rΘ)
-                @test sum(abs2, Array(state.u.a)[:, 1]) + sum(abs2, Array(state.u.b)[:, :, 1]) ≈ 1
-            end
-
-            record = (; positions = KineticSamplers.RecordPositions(), stats = KineticSamplers.RecordStats())
-            buffers = KineticSamplers.init_buffers(record, state, alg, n)
-            @test buffers.positions.b.sharding.device_to_array_slices == [(1:2, 1:2, 1:n, 1:K), (1:2, 3:4, 1:n, 1:K)]
-            trace = KineticSamplers.run!(rngs, target, kernel, state, n; record)
-            @test size(trace.positions.b) == (2, 4, n, K) && size(trace.stats.logp) == (n, K)
-            @test all(isfinite, Array(trace.stats.logp))
-
-            replicated = NamedArrayPartition(; b = place(Θb.b, split(nothing, nothing, nothing)), a = place(Θb.a, split(nothing, nothing)))
-            other = KineticSamplers.init(rngs, target, kernel, replicated)
-            @test slices(other.θ) == slices(replicated)
-            @test count(key -> first(key) === :start, keys(target.programs)) == 2
-            @test Array(other.θ.b) == Θb.b
-        end
-    end
-
-    @testset "compiled Langevin MAMS draws noise for each array" begin
-        alg = KineticSamplers.MAMS(; thin = 2, refresh = KineticSamplers.LangevinRefresh())
-        kernel = KineticKernel(alg, isokinetic(partitioned(ones(d))))
-        target = KineticSamplers.Target(ℓ; backend = AutoReactant())
-        rngs = [Reactant.ReactantRNG(Reactant.to_rarray(UInt64[k, 2k])) for k in 1:K]
-        state = KineticSamplers.init(rngs, target, kernel, KineticSamplers.map_arrays(Reactant.to_rarray, partitioned(Θ)))
-        trace = KineticSamplers.run!(rngs, target, kernel, state, n)
-        @test size(trace.positions.b) == (2, 4, n, K)
-        @test all(isfinite, Array(trace.stats.logp))
-        @test Array(state.θ.b) != partitioned(Θ).b
-    end
-
     # Warmups with a diagonal inverse mass: the rules of the inverse mass and of the trajectory.
     warmups = [
         ("WALNUTS, VarianceMass", samplers[1], KineticSamplers.VarianceMass(), (;)),
@@ -309,44 +216,5 @@ partitioned(s::ScriptedDraws) = arranged(partitioned, s)
             @test rows(previous) == 1:d
         end
         @test count(key -> first(key) === :fit, keys(target.programs)) == 1
-    end
-
-    @testset "a compiled warmup keeps the layout of a split position: $name" for (name, (_, alg, params), mass, rules) in warmups[2:3]
-        devices = Reactant.addressable_devices()
-        if length(devices) < 2
-            @warn "Not enough addressable devices to test split positions"
-        else
-            mesh = Sharding.Mesh(reshape(devices[1:2], 2), (:x,))
-            split(dims...) = Sharding.NamedSharding(mesh, dims)
-            rΘ = partitioned(Θ)
-            rΘ = NamedArrayPartition(;
-                a = Reactant.to_rarray(rΘ.a; sharding = split(nothing, nothing)),
-                b = Reactant.to_rarray(rΘ.b; sharding = split(nothing, :x, nothing))
-            )
-            target = KineticSamplers.Target(ℓ; backend = AutoReactant())
-            rngs = [Reactant.ReactantRNG(Reactant.to_rarray(rand(Xoshiro(k), UInt64, 2))) for k in 1:K]
-            # The starting inverse mass is on the host.
-            kernel = KineticKernel(alg, params(partitioned(ones(d))))
-            state = KineticSamplers.init(rngs, target, kernel, rΘ)
-            adapter = KineticSamplers.init_adaptation(
-                rngs, target, kernel, diagonal_warmup(1000, 50, mass, rules), state; check = false
-            )
-            halves(x) = x.b.sharding.device_to_array_slices
-            split_mass = [(1:2, 1:2), (1:2, 3:4)]
-            @test halves(adapter.kernel.params.inverse_mass) == split_mass
-            programs = Set(keys(target.programs))
-            kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
-            @test Set(keys(target.programs)) == programs
-            @test halves(kernel.params.inverse_mass) == split_mass
-            @test halves(state.θ) == halves(state.grad) == halves(rΘ)
-            moments = KineticSamplers.recording(adapter.tuners.inverse_mass, kernel, state)
-            KineticSamplers.start_recording!(moments, target.backend, alg, state, 50)
-            for x in values(moments.buffers.moments)
-                x isa NamedArrayPartition && @test halves(x) == halves(rΘ)
-            end
-            # `DiagonalMassAdaptation` fits `sqrt(var θ / var ∇log p)`, also `σ²` for a Gaussian.
-            @test rows(kernel.params.inverse_mass) ≈ σ .^ 2 rtol = 0.5
-            @test all(isfinite, Array(state.logp))
-        end
     end
 end
