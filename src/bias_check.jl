@@ -79,15 +79,15 @@ function BiasCheck(;
 end
 
 """
-    KineticSamplers.tune_step_size(rngs, target, sampler::KineticSampler, state, check::BiasCheck;
+    KineticSamplers.tune_step_size(rngs, target, kernel::KineticKernel, state, check::BiasCheck;
                                    max_rounds=6, max_total_steps=nothing,
                                    report=Returns(nothing))
-        -> (state′, rounds)
+        -> (kernel′, rounds)
 
-Reduces the step size of `state`'s parameters until the bias of the [`MCLMC`](@ref)
-`sampler.alg` is within the tolerances of `check`, and returns `state` with those parameters
-(one substep; trajectory length and inverse mass unchanged), set as by
-[`KineticSamplers.setparameters!!`](@ref).
+Reduces the step size of `kernel` until the bias of its [`MCLMC`](@ref) algorithm, run on the
+`K` chains of `state`, is within the tolerances of `check`, and returns the kernel with that
+step size (one substep; trajectory length and inverse mass unchanged), on the backend of
+`target`.
 
 Each round runs [`KineticSamplers.measure_bias`](@ref) at the current step size `h`:
 
@@ -102,23 +102,21 @@ the last round led to, whose bias is unmeasured. The first round always runs. A 
 about three sampling steps.
 
 `report` is called with each round as it ends; `rounds` holds them, each with its `step_size`
-and `steps`. The chains of `state′` continue from the last round in the memory of those of
-`state`, which must not be used afterward.
+and `steps`. The chains of `state` continue from the last round, written in place.
 """
 function tune_step_size(
-        rngs, ℓ, sampler::KineticSampler{<:MCLMC}, state::KineticState, check::BiasCheck;
+        rngs, ℓ, kernel::KineticKernel{<:MCLMC}, state, check::BiasCheck;
         max_rounds = 6, max_total_steps = nothing, report = Returns(nothing)
     )
     target = as_target(ℓ)
-    check_state_alg(sampler, state)
-    alg = sampler.alg
-    chains = state.chains
+    alg = kernel.alg
+    chains = state
     max_rounds >= 1 || throw(ArgumentError("max_rounds must be at least 1, got $max_rounds"))
     isnothing(max_total_steps) || max_total_steps > 0 || throw(
         ArgumentError("max_total_steps must be positive or nothing, got $max_total_steps")
     )
-    params = with_substeps(to_host(parameters(state)), 1)
-    tuned(chains, params) = setparameters!!(target, with_chains(state, chains), params)
+    params = with_substeps(to_host(kernel.params), 1)
+    tuned(chains, params) = KineticKernel(alg, to_backend(target.backend, params))
     rounds = NamedTuple[]
     steps = check.steps
     spent = 0
@@ -144,7 +142,7 @@ function tune_step_size(
             return tuned(chains, params), rounds
         end
         steps = next.steps
-        params = IsokineticParameters(
+        params = IsokineticParams(
             params.step_size / next.divisor, params.trajectory_length, params.inverse_mass
         )
     end
@@ -167,11 +165,11 @@ function next_round(estimate, steps, check::BiasCheck)
 end
 
 """
-    KineticSamplers.measure_bias(rngs, target, sampler::KineticSampler, state, check::BiasCheck;
-                                 substeps=1, steps=check.steps) -> (state′, estimate)
+    KineticSamplers.measure_bias(rngs, target, kernel::KineticKernel, state, check::BiasCheck;
+                                 substeps=1, steps=check.steps) -> estimate
 
-Estimates the bias of the [`MCLMC`](@ref) `sampler.alg`, with `substeps` substeps of the
-parameters of `state`, in the means and variances of the monitored coordinates (see
+Estimates the bias of the [`MCLMC`](@ref) `kernel`, with `substeps` substeps of its parameters, run
+on the `K` chains of `state`, in the means and variances of the monitored coordinates (see
 [`KineticSamplers.RecordMoments`](@ref)).
 
 It runs the chains `steps` steps twice from the same positions and generators, with `substeps`
@@ -200,22 +198,19 @@ estimate is resolved and within its tolerance, and otherwise does neither.
   the mean and variance estimates nearest their tolerances;
 - `unresolved_means`, `unresolved_variances`: the counts of unresolved estimates.
 
-The chains of `state′` continue from the run with `2substeps`, in the memory of those of
-`state`, which must not be used afterward; its parameters, phase and counters are those of
-`state`. `rngs` advance.
+The chains of `state` continue from the run with `2substeps`, written in place. `rngs`
+advance.
 """
 function measure_bias(
-        rngs, ℓ, sampler::KineticSampler{<:MCLMC}, state::KineticState, check::BiasCheck;
+        rngs, ℓ, kernel::KineticKernel{<:MCLMC}, state, check::BiasCheck;
         substeps = 1, steps = check.steps
     )
-    check_state_alg(sampler, state)
-    params = to_host(parameters(state))
-    chains, estimate = coupled_bias(rngs, ℓ, sampler.alg, params, state.chains, check; substeps, steps)
-    return with_chains(state, chains), estimate
+    _, estimate = coupled_bias(rngs, ℓ, kernel.alg, to_host(kernel.params), state, check; substeps, steps)
+    return estimate
 end
 
 function coupled_bias(
-        rngs, target, alg::MCLMC, params, chains::Chains, check::BiasCheck; substeps = 1,
+        rngs, target, alg::MCLMC, params, chains, check::BiasCheck; substeps = 1,
         steps = check.steps
     )
     steps >= 2check.batch && steps % check.batch == 0 || throw(
@@ -226,12 +221,12 @@ function coupled_bias(
     target = as_target(target)
     rngs = backend_rngs(target.backend, rngs)
     chains, moments = coupled_moments(rngs, target, alg, params, chains, substeps, check, steps)
-    d = size(chains.state.θ, 1)
+    d = size(chains.θ, 1)
     return chains, (; substeps, bias_estimates(moments..., check, d)...)
 end
 
-with_substeps(params::IsokineticParameters, n) =
-    IsokineticParameters(params.step_size, params.trajectory_length, params.inverse_mass, n)
+with_substeps(params::IsokineticParams, n) =
+    IsokineticParams(params.step_size, params.trajectory_length, params.inverse_mass, n)
 
 # The monitored moments of each chain and block (`J × K × blocks`) of `steps` steps of
 # `chains` with `n` substeps and of the same steps with `2n` substeps, from copies of the same
@@ -239,22 +234,21 @@ with_substeps(params::IsokineticParameters, n) =
 function coupled_moments(rngs, target, alg, params, chains, n, check, steps)
     coarse_rngs = map(copy, rngs)
     coarse = copy(chains)
-    coarse_params, fine_params = with_substeps(params, n), with_substeps(params, 2n)
-    recorder = RecordMoments()
-    coarse_trace = fine_trace = nothing
+    (; backend) = target
+    coarse_kernel, fine_kernel =
+        map(m -> KineticKernel(alg, to_backend(backend, with_substeps(params, m))), (n, 2n))
+    record = settings_on(backend, (; moments = MonitoredMoments(nothing, params.inverse_mass, Host())), chains)
+    coarse_trace = init_buffers(record, coarse, alg, check.batch)
+    fine_trace = init_buffers(record, chains, alg, check.batch)
     blocks = steps ÷ check.batch
     sums = map(_ -> Array{Float64, 3}[], 1:4)
     for _ in 1:blocks
-        coarse, coarse_trace = run_block(
-            coarse_rngs, target, alg, coarse_params, coarse, coarse_trace, check.batch, recorder
-        )
-        chains, fine_trace = run_block(
-            rngs, target, alg, fine_params, chains, fine_trace, check.batch, recorder
-        )
+        run_block!(coarse_rngs, coarse, target, coarse_kernel, record, coarse_trace, 0, check.batch)
+        run_block!(rngs, chains, target, fine_kernel, record, fine_trace, 0, check.batch)
         for (s, x) in zip(
                 sums, (
-                    coarse_trace.moment_sums, coarse_trace.square_sums,
-                    fine_trace.moment_sums, fine_trace.square_sums,
+                    coarse_trace.moments.sums, coarse_trace.moments.square_sums,
+                    fine_trace.moments.sums, fine_trace.moments.square_sums,
                 )
             )
             push!(s, reshape(Array{Float64}(x) ./ check.batch, size(x)..., 1))

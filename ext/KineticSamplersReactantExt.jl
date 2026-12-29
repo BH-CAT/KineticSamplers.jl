@@ -2,9 +2,9 @@ module KineticSamplersReactantExt
 
 using ADTypes: AutoReactant
 using LogDensityProblems: logdensity_and_gradient
-using Random: AbstractRNG
-using Reactant: Reactant, Enzyme, ReactantRNG, TracedRArray, TracedRNumber, @allowscalar,
-    @compile, @trace
+using Random: AbstractRNG, Xoshiro
+using Reactant: Reactant, Enzyme, ReactantRNG, Sharding, TracedRArray, TracedRNumber,
+    @allowscalar, @compile, @trace
 using KineticSamplers: KineticSamplers, batch_chains
 
 # Reactant's bit generator has no 1-bit type, so take the direction from the top bit of a UInt32.
@@ -13,11 +13,13 @@ KineticSamplers.draw_direction(rng::ReactantRNG) = rand(rng, UInt32) >= 0x800000
 KineticSamplers.draw_uniform(rng::ReactantRNG, ::Type{TracedRNumber{T}}) where {T} =
     rand(rng, T)
 
-# Matrices created inside a compiled function are row-major, so levels are stored as rows to
-# keep each one contiguous; see https://github.com/EnzymeAD/Reactant.jl/issues/3600.
-KineticSamplers.level_stack(x::TracedRArray, T, levels) = similar(x, T, (levels, axes(x, 1)))
-KineticSamplers.stack_level(stack::TracedRArray, k) = stack[k, :]
-KineticSamplers.set_stack_level!(stack::TracedRArray, k, x) = (stack[k, :] = x; nothing)
+# Arrays created inside a compiled function are row-major, so the levels are the leading
+# dimension to keep each one contiguous; see https://github.com/EnzymeAD/Reactant.jl/issues/3600.
+KineticSamplers.levels_like(a::TracedRArray, T, levels) =
+    KineticSamplers.similar_axes(axs -> (levels, axs...), a, T)
+KineticSamplers.level(s::TracedRArray, k) = s[k, ntuple(_ -> Colon(), ndims(s) - 1)...]
+KineticSamplers.set_level!(s::TracedRArray, k, a) =
+    (s[k, ntuple(_ -> Colon(), ndims(s) - 1)...] = a; nothing)
 
 chain_first(x) = ndims(x) <= 1 ? x : permutedims(x, (ndims(x), 1:(ndims(x) - 1)...))
 chain_last(x) = ndims(x) <= 1 ? x : permutedims(x, (2:ndims(x)..., 1))
@@ -26,6 +28,8 @@ per_chain(x) = ndims(x) == 0 ? @allowscalar(x[]) : x
 to_traced(x::Union{TracedRArray, TracedRNumber}) = x
 to_traced(x::Number) = Reactant.promote_to(TracedRNumber{typeof(x)}, x)
 to_traced(x::AbstractArray) = Reactant.promote_to(TracedRArray{eltype(x), ndims(x)}, x)
+
+KineticSamplers.value_eltype(x::Union{TracedRArray, TracedRNumber}) = Reactant.unwrapped_eltype(x)
 
 # `x` repeated for `K` chains along a new leading dimension.
 repeat_chains(x, K) =
@@ -46,9 +50,8 @@ function KineticSamplers.batch_chains(f, K, shared, stacked...)
     # several leaves is one output, as `Ops.batch` returns it only once.
     result = Ref{Any}()
     outputs = Reactant.Ops.batch(inputs, [K]) do args...
-        values = Iterators.Stateful(map(per_chain, args))
-        own_shared = KineticSamplers.rebuild(shared_template, values)
-        value = f(own_shared, KineticSamplers.rebuild(template, values)...)
+        own_shared, rest = KineticSamplers.rebuild(shared_template, map(per_chain, args))
+        value = f(own_shared, first(KineticSamplers.rebuild(template, rest))...)
         value_leaves = KineticSamplers.leaves(value)
         firsts = map(x -> findfirst(y -> y === x, value_leaves), value_leaves)
         kept = unique(firsts)
@@ -62,56 +65,63 @@ function KineticSamplers.batch_chains(f, K, shared, stacked...)
         i -> any(j -> positions[j] == positions[i], 1:(i - 1)) ? copy(batched[i]) : batched[i],
         length(batched)
     )
-    return KineticSamplers.rebuild(value_skeleton, Iterators.Stateful(distinct))
+    return first(KineticSamplers.rebuild(value_skeleton, distinct))
 end
 
 # Each chain's random values for one step are drawn outside the batched program, from the
 # chain's own generator: random draws inside `Ops.batch` all come from the first element's seed.
-function KineticSamplers.step_chains(
-        rngs::AbstractVector{<:ReactantRNG{<:TracedRArray}}, ℓ, alg, params, state, carry
+function KineticSamplers.step_chains!(
+        rngs::AbstractVector{<:ReactantRNG{<:TracedRArray}}, state, ℓ, kernel
     )
-    d = size(state.θ, 1)
+    T = Reactant.unwrapped_eltype(state.logp)
+    steps = shared_steps(rngs, kernel.alg, T)
+    sources = [drawn_ahead(rng, kernel.alg, T, state.θ) for rng in rngs]
+    noise = langevin_noise(rngs, kernel.alg, T, state.θ)
+    info, _ = step_drawn!(sources, steps, state, ℓ, kernel; noise)
+    return info
+end
+
+function KineticSamplers.step_chains!(
+        sources::AbstractVector{<:KineticSamplers.ScriptedDraws{<:Any, <:TracedRArray}}, state, ℓ,
+        kernel
+    )
+    steps = shared_steps(sources, kernel.alg, Reactant.unwrapped_eltype(state.logp))
+    info, used = step_drawn!(sources, steps, state, ℓ, kernel)
+    foreach((source, k) -> copyto!(source.used, used[:, k]), sources, axes(used, 2))
+    return info
+end
+
+# The most random values one step of `alg` takes (see `KineticSamplers.draws_per_step`) for one
+# of the chains at `Θ`, drawn from `rng`.
+function drawn_ahead(rng, alg, T, Θ)
     num_normals, num_directions, num_uniforms = KineticSamplers.draws_per_step(alg)
-    T = Reactant.unwrapped_eltype(state.θ)
-    steps = shared_steps(rngs, alg, T)
-    normals = [randn(rng, T, d, num_normals) for rng in rngs]
-    directions = [rand(rng, UInt32, max(num_directions, 1)) .>= 0x80000000 for rng in rngs]
-    uniforms = [rand(rng, T, max(num_uniforms, 1)) for rng in rngs]
-    used = fill!(similar(state.θ, Int, (3, length(rngs))), 0)
+    normals = KineticSamplers.map_arrays(a -> randn(rng, T, Base.front(size(a))..., num_normals), Θ)
+    directions = rand(rng, UInt32, max(num_directions, 1)) .>= 0x80000000
+    uniforms = rand(rng, T, max(num_uniforms, 1))
+    used = fill!(similar(uniforms, Int, 3), 0)
+    return KineticSamplers.ScriptedDraws(normals, directions, uniforms, used)
+end
+
+# One step of the chains of `state`, chain `k` drawing from `sources[k]`, written into
+# `state`; returns the info and the draws each chain used.
+function step_drawn!(sources, steps, state, ℓ, kernel; noise = nothing)
+    stacked(name) = stack_traced([getfield(source, name) for source in sources])
     draws = (;
-        normals = stack_traced(normals), directions = stack_traced(directions),
-        uniforms = stack_traced(uniforms), used, steps...,
+        normals = stacked(:normals), directions = stacked(:directions),
+        uniforms = stacked(:uniforms), used = stacked(:used), steps...,
     )
-    noise = langevin_noise(rngs, alg, T, d)
-    next_state, info, next_carry, _ = step_scripted(draws, ℓ, alg, params, state, carry; noise)
-    return next_state, info, next_carry
+    next, info, used = step_scripted(draws, ℓ, kernel.alg, kernel.params, state; noise)
+    KineticSamplers.assign_leaves!(state, next)
+    return info, used
 end
 
 # For Langevin MAMS, a function giving each chain's noise for one pass of the batched loop,
 # drawn from the chains' generators; `nothing` otherwise.
-langevin_noise(rngs, alg, T, d) = nothing
-langevin_noise(rngs, alg::KineticSamplers.MAMS, T, d) =
-    KineticSamplers.draws_step_noise(alg.refresh) ?
-    () -> stack_traced([randn(rng, T, d) for rng in rngs]) : nothing
-
-function KineticSamplers.step_chains(
-        sources::AbstractVector{<:KineticSamplers.ScriptedDraws{<:TracedRArray}}, ℓ, alg,
-        params, state,
-        carry
-    )
-    steps = shared_steps(sources, alg, Reactant.unwrapped_eltype(state.θ))
-    draws = NamedTuple{DRAW_FIELDS}(
-        map(name -> stack_traced([getfield(source, name) for source in sources]), DRAW_FIELDS)
-    )
-    draws = merge(draws, steps)
-    state, info, carry, used = step_scripted(draws, ℓ, alg, params, state, carry)
-    for (k, source) in enumerate(sources)
-        copyto!(source.used, used[:, k])
-    end
-    return state, info, carry
-end
-
-const DRAW_FIELDS = (:normals, :directions, :uniforms, :used)
+langevin_noise(rngs, alg, T, Θ) = nothing
+langevin_noise(rngs, alg::KineticSamplers.MAMS, T, Θ) =
+    KineticSamplers.draws_step_noise(alg.refresh) ? () -> stack_traced(
+        [KineticSamplers.map_arrays(a -> randn(rng, T, Base.front(size(a))...), Θ) for rng in rngs]
+    ) : nothing
 
 # The shared numbers of steps of a step's transitions (see `KineticSamplers.step_sources`), as a
 # field `steps` holding them for each chain, drawn from the first chain's source; empty without
@@ -119,7 +129,7 @@ const DRAW_FIELDS = (:normals, :directions, :uniforms, :used)
 shared_steps(sources, alg, T) = (;)
 
 function shared_steps(sources, alg::KineticSamplers.MAMS, T)
-    alg.shared_steps && KineticSamplers.random_step_count(alg.refresh) || return (;)
+    KineticSamplers.random_step_count(alg.refresh) || return (;)
     uniforms = shared_uniforms(first(sources), T, alg.thin)
     return (; steps = stack_traced([uniforms for _ in sources]))
 end
@@ -168,39 +178,39 @@ KineticSamplers.masked_uniform(s::NoiseSource, ::Type{T}, take) where {T} =
     KineticSamplers.masked_uniform(s.source, T, take)
 
 # One step of each chain, chain `k` reading its draws from the last dimension of the fields
-# of `draws`, which are those of a `ScriptedDraws`. Returns the state, info and carry, and the
+# of `draws`, which are those of a `ScriptedDraws`. Returns the new state and info, and the
 # draws each chain used.
-step_scripted(draws, ℓ, alg, params, state, carry; noise = nothing) =
-    step_scripted(KineticSamplers.stepping_style(alg), draws, ℓ, alg, params, state, carry; noise)
+step_scripted(draws, ℓ, alg, params, state; noise = nothing) =
+    step_scripted(KineticSamplers.stepping_style(alg), draws, ℓ, alg, params, state; noise)
 
-step_scripted(::KineticSamplers.OnePieceStep, draws, ℓ, alg, params, state, carry; noise) =
-    step_each_chain(draws, ℓ, alg, params, state, carry)
-
-function step_each_chain(draws, ℓ, alg, params, state, carry)
+function step_scripted(::KineticSamplers.WholeStep, draws, ℓ, alg, params, state; noise)
     # The names here differ from the enclosing function's locals, which the closure would
     # otherwise capture: `Ops.batch` would find the traced values assigned to them.
-    step_chain(shared, fields, start, start_carry) = let source = chain_source(fields)
-        next, chain_info, next_carry = KineticSamplers.carried_step(
-            source, ℓ, alg, shared, start, start_carry
+    step_chain(shared, fields, start) = let source = chain_source(fields)
+        chain = in_place_form(start)
+        chain_info = KineticSamplers.step_single!(
+            source, chain, ℓ, KineticSamplers.KineticKernel(alg, shared)
         )
-        (next, map(to_traced, chain_info), next_carry, draws_used(source))
+        (KineticSamplers.scalar_leaves(chain), map(to_traced, chain_info), draws_used(source))
     end
-    return batch_chains(step_chain, size(state.θ, 2), params, draws, state, carry)
+    return batch_chains(step_chain, KineticSamplers.chain_count(state.θ), params, draws, state)
 end
 
-# A sampler with `LoopedStep` stepping (see `KineticSamplers.carried_step`): its start, each
+# A chain's state as `step_single!` writes it: its numbers as 0-dimensional arrays.
+in_place_form(chain) = KineticSamplers.rebuild_from(
+    chain, map(x -> x isa Number ? KineticSamplers.zero_dim(x, chain.θ) : x, KineticSamplers.leaves(chain))
+)
+
+# A sampler with `SplitStep` stepping (see `KineticSamplers.step_single!`): its start, each
 # advance and its finish are batched over the chains, and the advances are one loop over all
 # chains that runs until none is advancing, in which a chain that has stopped keeps its step in
 # progress.
-function step_scripted(::KineticSamplers.LoopedStep, draws, ℓ, alg, params, state, carry; noise)
-    K = size(state.θ, 2)
-    start_chain(shared, fields, from, from_carry) = let source = chain_source(fields)
-        (
-            KineticSamplers.start_step(source, ℓ, alg, shared, from, from_carry),
-            draws_used(source),
-        )
+function step_scripted(::KineticSamplers.SplitStep, draws, ℓ, alg, params, state; noise)
+    K = KineticSamplers.chain_count(state.θ)
+    start_chain(shared, fields, from) = let source = chain_source(fields)
+        (KineticSamplers.start_step(source, ℓ, alg, shared, from), draws_used(source))
     end
-    m, used = batch_chains(start_chain, K, params, draws, state, carry)
+    m, used = batch_chains(start_chain, K, params, draws, state)
     if KineticSamplers.may_advance(alg)
         advancing_chain(shared, step) = KineticSamplers.advancing(alg, step)
         advance_chain(shared, fields, step) = let source = chain_source(fields)
@@ -214,15 +224,12 @@ function step_scripted(::KineticSamplers.LoopedStep, draws, ℓ, alg, params, st
             running = batch_chains(advancing_chain, K, params, m)
         end
     end
-    finish_chain(shared, fields, from, from_carry, step) =
-    let source = chain_source(fields)
-        next, chain_info, next_carry = KineticSamplers.finish_step(
-            source, alg, shared, from, from_carry, step
-        )
-        (next, map(to_traced, chain_info), next_carry, draws_used(source))
+    finish_chain(shared, fields, from, step) = let source = chain_source(fields)
+        next, chain_info = KineticSamplers.finish_step(source, alg, shared, from, step)
+        (next, map(to_traced, chain_info), draws_used(source))
     end
     draws = merge(draws, (; used))
-    return batch_chains(finish_chain, K, params, draws, state, carry, m)
+    return batch_chains(finish_chain, K, params, draws, state, m)
 end
 
 # A draw from `rng` after which its state has advanced only where `take` holds.
@@ -243,12 +250,10 @@ KineticSamplers.masked_uniform(rng::ReactantRNG, ::Type{T}, take) where {T} =
 select_chains(mask, a, b) = KineticSamplers.rebuild_from(
     b,
     map(
-        (x, y) -> ifelse.(chain_mask(mask, y), x, y), KineticSamplers.leaves(a),
+        (x, y) -> ifelse.(KineticSamplers.chain_row(mask, y), x, y), KineticSamplers.leaves(a),
         KineticSamplers.leaves(b)
     )
 )
-
-chain_mask(mask, y) = reshape(mask, ntuple(_ -> 1, ndims(y) - 1)..., length(mask))
 
 # Arrays and numbers moved to the device leaf by leaf, keeping those already there: `to_rarray`
 # copies arrays that are.
@@ -259,14 +264,24 @@ device_leaf(x) = on_device(x) ? x : Reactant.to_rarray(x; track_numbers = Number
 
 on_device(x) = x isa Union{Reactant.ConcreteRArray, Reactant.ConcreteRNumber}
 
-# What a compiled program depends on in its arguments: their types and array shapes.
+# What a compiled program depends on in its arguments: their types and the shapes and layouts
+# on the devices of their arrays.
 signature(rngs::AbstractVector{<:ReactantRNG}) =
     (typeof(rngs), map(rng -> size(rng.seed), rngs))
-signature(x) = (typeof(x), map(size, KineticSamplers.leaves(x)))
+signature(x) = (typeof(x), map(a -> (size(a), slices(a)), KineticSamplers.leaves(x)))
+
+slices(a) = a.sharding.device_to_array_slices
 
 # The program for `key`, compiled by `compile()` the first time it is needed and then kept in
 # the target.
 compiled!(compile, target, key) = get!(compile, target.programs, key)
+
+# Which of the arrays of `x` are the same array, as the index of the first equal one. A program
+# compiled with one array in two arguments reads and writes both as one, so its key includes this.
+function shared_arrays(x)
+    arrays = KineticSamplers.leaves(x)
+    return map(a -> findfirst(b -> b === a, arrays), arrays)
+end
 
 KineticSamplers.backend_rngs(::AutoReactant, rngs) = map(device_rng, rngs)
 
@@ -280,6 +295,25 @@ function device_rng(rng::ReactantRNG)
 end
 
 device_rng(rng::AbstractRNG) = ReactantRNG(Reactant.to_rarray(rand(rng, UInt64, 2)))
+
+# Device generators of the types `backend_rngs` gives for `rngs`, without advancing `rngs`.
+compile_rngs(backend, rngs) =
+    KineticSamplers.backend_rngs(backend, map(rng -> rng isa ReactantRNG ? rng : copy(rng), rngs))
+
+KineticSamplers.check_traceable(rngs, ::Reactant.ConcreteRArray) = throw(
+    ArgumentError("step! on device arrays runs only inside Reactant.@compile; outside it, call run!")
+)
+
+KineticSamplers.check_traceable(rngs, ::TracedRArray) = throw(
+    ArgumentError(
+        "inside Reactant.@compile, step! needs a ReactantRNG per chain: the draws of a host " *
+            "generator would be fixed when the program compiles"
+    )
+)
+const TraceableSource = Union{ReactantRNG, KineticSamplers.ScriptedDraws}
+KineticSamplers.check_traceable(
+    ::Union{TraceableSource, AbstractVector{<:TraceableSource}}, ::TracedRArray
+) = nothing
 
 KineticSamplers.saved_generator(rng::ReactantRNG) =
     KineticSamplers.SavedDeviceRNG(Array(rng.seed), rng.algorithm)
@@ -296,114 +330,210 @@ KineticSamplers.restored_generator(saved::KineticSamplers.SavedDeviceRNG) =
 
 KineticSamplers.host_leaf(x::Reactant.ConcreteRNumber) = Reactant.to_number(x)
 
-function KineticSamplers.start_chains(backend::AutoReactant, rngs, target, alg, Θ)
-    rngs = KineticSamplers.backend_rngs(backend, rngs)
+const ReactantTarget = KineticSamplers.Target{<:Any, <:AutoReactant}
+
+function KineticSamplers.init_state(rngs, target::ReactantTarget, alg, Θ)
+    rngs = KineticSamplers.chain_generators(target.backend, rngs)
     args = (rngs, device(Θ))
     key = (:start, alg, map(signature, args)...)
     program = compiled!(target, key) do
         ℓ = target.ℓ
-        chains_at(rngs, Θ) = KineticSamplers.init_chains(rngs, ℓ, alg, Θ)
-        @compile chains_at(args...)
+        state_at(rngs, Θ) = KineticSamplers.start_state(rngs, ℓ, alg, Θ)
+        @compile state_at(args...)
     end
-    return program(args...)
+    return placed_like(target, program(args...), args[2])
 end
 
-# The program writes the new positions into the memory of `chains` with `copyto!`, so it donates
-# them and reuses their memory.
-function KineticSamplers.reposition_backend_chains!(::AutoReactant, target, chains, Θ)
-    args = (device(chains), device(Θ))
+# `state` with each field whose arrays have the sizes of the arrays of the position `Θ` (the
+# position, the gradient, a velocity) in arrays laid out on the devices as those of `Θ`.
+# Arrays that a program makes, such as drawn velocities, take the shardings that sharding
+# propagation chooses, and the step programs keep them. The copy writes into arrays allocated
+# like those of `Θ`, which a program's mutated arguments keep.
+function placed_like(target, state, Θ)
+    likes = KineticSamplers.leaves(Θ)
+    fields = map(KineticSamplers.fields(state)) do x
+        xs = KineticSamplers.leaves(x)
+        map(size, xs) == map(size, likes) || return x
+        KineticSamplers.rebuild_from(
+            x, map((a, l) -> slices(a) == slices(l) ? a : similar(l, eltype(a)), xs, likes)
+        )
+    end
+    placed = KineticSamplers.constructor(typeof(state))(fields...)
+    pairs = zip(KineticSamplers.leaves(placed), KineticSamplers.leaves(state))
+    moves = filter(((d, s),) -> d !== s, collect(pairs))
+    isempty(moves) && return state
+    dests, srcs = Tuple(map(first, moves)), Tuple(map(last, moves))
+    program = compiled!(target, (:place, map(signature, (dests, srcs))...)) do
+        # The barrier makes each copied value a new one: a value passed through from an input
+        # would be given the input's buffers, laid out as the input is.
+        function place!(dests, srcs)
+            foreach((d, s) -> copyto!(d, only(Reactant.Ops.optimization_barrier(s))), dests, srcs)
+            return nothing
+        end
+        @compile place!(dests, srcs)
+    end
+    program(dests, srcs)
+    return placed
+end
+
+const ConcreteArray = Union{Reactant.ConcretePJRTArray, Reactant.ConcreteIFRTArray}
+
+KineticSamplers.similar_axes(f, a::ConcreteArray, T) =
+    similar_sharded(f, a, T, Sharding.unwrap_shardinfo(a.sharding))
+
+similar_sharded(f, a, T, sharding) = similar(a, T, f(axes(a)))
+
+# The dimensions taken from `a` keep their sharding, and added dimensions are replicated.
+function similar_sharded(f, a, T, s::Sharding.NamedSharding)
+    from = f(ntuple(identity, ndims(a)))
+    kept(field, added) = map(d -> d isa Int ? field[d] : added, from)
+    sharding = Sharding.NamedSharding(
+        s.mesh, kept(s.partition_spec, nothing);
+        subaxes = collect(kept(s.subaxes, Union{Nothing, Dims{2}}[nothing])),
+        is_closed = kept(s.is_closed, true), priority = kept(s.priority, -1)
+    )
+    dims = map(length, f(axes(a)))
+    return KineticSamplers.constructor(typeof(a)){T}(undef, dims; client = Reactant.XLA.client(a), sharding)
+end
+
+KineticSamplers.step_density(::ReactantTarget) = throw(
+    ArgumentError(
+        "with a Reactant target, call step! inside Reactant.@compile with the log density target.ℓ"
+    )
+)
+
+# The programs below write into the memory of their `chains` and `trace` arguments with
+# `copyto!`, so they donate them and reuse their memory.
+function KineticSamplers.reposition!(target::ReactantTarget, state, Θ)
+    args = (state, device(Θ))
     key = (:reposition, map(signature, args)...)
     program = compiled!(target, key) do
         ℓ = target.ℓ
-        function reposition!(chains, Θ)
-            KineticSamplers.reposition_chains!(ℓ, chains, Θ)
+        function moved!(state, Θ)
+            KineticSamplers.reposition!(ℓ, state, Θ)
             return nothing
         end
-        @compile reposition!(args...)
+        @compile moved!(args...)
     end
     program(args...)
-    return first(args)
+    return state
 end
 
-# The program writes the restarted chains into the memory of `chains` with `copyto!`, so it
-# donates them and reuses their memory.
-function KineticSamplers.restart_backend_chains!(backend::AutoReactant, rngs, target, alg, chains, Θ)
-    rngs = KineticSamplers.backend_rngs(backend, rngs)
-    args = (rngs, device(chains), device(Θ))
+function KineticSamplers.restart_chains!(
+        rngs, target::ReactantTarget, alg, state, sources
+    )
+    args = (KineticSamplers.backend_rngs(target.backend, rngs), state, device(sources))
+    restart_program(target, alg, args)(args...)
+    return state
+end
+
+KineticSamplers.compile_restart(rngs, target::ReactantTarget, alg, chains, sources) =
+    restart_program(target, alg, (compile_rngs(target.backend, rngs), chains, device(sources)))
+
+function restart_program(target, alg, args)
     key = (:restart, alg, map(signature, args)...)
-    program = compiled!(target, key) do
+    return compiled!(target, key) do
         ℓ = target.ℓ
-        function restart!(rngs, chains, Θ)
-            KineticSamplers.restart_chains!(rngs, ℓ, alg, chains, Θ)
+        function restart!(rngs, state, sources)
+            KineticSamplers.restart_chains!(rngs, ℓ, alg, state, sources)
             return nothing
         end
         @compile restart!(args...)
     end
-    program(args...)
-    return args[2]
 end
 
-function KineticSamplers.run_chains(backend::AutoReactant, rngs, target, alg, params, chains, n)
-    rngs = KineticSamplers.backend_rngs(backend, rngs)
-    args = (rngs, device(params), device(chains))
-    key = (:run, alg, n, map(signature, args)...)
-    program = compiled!(target, key) do
-        ℓ = target.ℓ
-        block(rngs, params, chains) = KineticSamplers.run(rngs, ℓ, alg, params, chains, n)
-        @compile block(args...)
-    end
-    return program(args...)
-end
-
-# The block writes its results into the memory of `chains` and `trace` with `copyto!`, so the
-# compiled program donates them and reuses their memory for its outputs.
-function KineticSamplers.run_block_chains(
-        backend::AutoReactant, rngs, target, alg, params, chains, trace, n, recorder
+function KineticSamplers.run_block!(
+        rngs, state, target::ReactantTarget, kernel, record, buffers, offset, block
     )
-    rngs = KineticSamplers.backend_rngs(backend, rngs)
-    params, chains, recorder = device(params), device(chains), device(recorder)
-    if isnothing(trace)
-        trace = KineticSamplers.block_trace(backend, recorder, alg, chains, n, params)
-    end
-    args = (rngs, params, chains, trace, recorder)
-    key = (:block, alg, n, map(signature, args)...)
-    program = compiled!(target, key) do
+    all(on_device, KineticSamplers.leaves((state, buffers))) || throw(
+        ArgumentError(
+            "with a Reactant target, the chains and the recorders' buffers must be on the " *
+                "device: make the chains with KineticSamplers.init"
+        )
+    )
+    args = block_args(rngs, state, kernel, record, buffers, offset)
+    block_program(target, kernel.alg, block, record, args)(args...)
+    return nothing
+end
+
+KineticSamplers.compile_block(rngs, state, target::ReactantTarget, kernel, record, buffers, block) =
+    block_program(
+    target, kernel.alg, block, record,
+    block_args(compile_rngs(target.backend, rngs), state, kernel, record, buffers, 0)
+)
+
+block_args(rngs, state, kernel, record, buffers, offset) = (
+    rngs, state, device(kernel.params), device(KineticSamplers.settings_arrays(record)),
+    buffers, Reactant.ConcreteRNumber(offset),
+)
+
+function block_program(target, alg, block, record, args)
+    settings = KineticSamplers.settings_skeleton(record)
+    _, _, params, arrays = args
+    key = (:block, alg, block, settings, shared_arrays((params, arrays)), map(signature, args)...)
+    return compiled!(target, key) do
         ℓ = target.ℓ
-        function block!(rngs, params, chains, trace, recorder)
-            next, next_trace =
-                KineticSamplers.run_recorded(rngs, ℓ, alg, params, chains, n, recorder)
-            foreach(copyto!, KineticSamplers.leaves(chains), KineticSamplers.leaves(next))
-            foreach(copyto!, KineticSamplers.leaves(trace), KineticSamplers.leaves(next_trace))
+        function run_block!(rngs, state, params, arrays, buffers, offset)
+            KineticSamplers.block_steps!(
+                rngs, state, ℓ, KineticSamplers.KineticKernel(alg, params),
+                KineticSamplers.with_settings(settings, arrays), buffers, offset, block
+            )
             return nothing
         end
-        @compile block!(args...)
+        @compile run_block!(args...)
     end
-    program(args...)
-    return chains, trace
-end
-
-function KineticSamplers.block_trace(::AutoReactant, recorder, alg, chains, n, params)
-    params, recorder = device(params), device(recorder)
-    Θ = Array{Reactant.unwrapped_eltype(chains.state.θ)}(undef, size(chains.state.θ))
-    return device(KineticSamplers.chains_trace(recorder, alg, Θ, n, params))
 end
 
 KineticSamplers.to_backend(::AutoReactant, x) = device(x)
 
+function KineticSamplers.position_on(::AutoReactant, x, like)
+    xs, likes = KineticSamplers.leaves(x), KineticSamplers.leaves(like)
+    all(on_device, xs) && return x
+    map(size, xs) == map(size, likes) && all(on_device, likes) || return device(x)
+    return KineticSamplers.rebuild_from(x, map(laid_out, xs, likes))
+end
+
+laid_out(x, like) = on_device(x) ? x :
+    Reactant.to_rarray(convert(Array, x); sharding = Sharding.unwrap_shardinfo(like.sharding))
+
+function KineticSamplers.repeat_chains!(a::ConcreteArray, x)
+    # The barrier is the one of `placed_like`.
+    repeated!(a, x) = (a .= only(Reactant.Ops.optimization_barrier(x)); nothing)
+    Reactant.@jit repeated!(a, device(x))
+    return a
+end
+
+function KineticSamplers.run_fit!(fit!, target::ReactantTarget, args...)
+    program = compiled!(target, (:fit, fit!, map(signature, args)...)) do
+        @compile fit!(args...)
+    end
+    program(args...)
+    return nothing
+end
+
 function KineticSamplers.curvature_coefficients(
-        ::AutoReactant, target, inverse_mass, X, start, iterations
+        target::ReactantTarget, inverse_mass, X, rng, iterations
     )
-    args = (device(X), device(start), device(inverse_mass))
+    args = (device(X), rng, device(inverse_mass))
+    return map(host_array, curvature_program(target, iterations, args)(args...))
+end
+
+KineticSamplers.compile_curvature(target::ReactantTarget, inverse_mass, X, iterations) =
+    curvature_program(target, iterations, (device(X), device_rng(Xoshiro(1)), device(inverse_mass)))
+
+function curvature_program(target, iterations, args)
     key = (:curvature, iterations, map(signature, args)...)
-    program = compiled!(target, key) do
+    return compiled!(target, key) do
         ℓ = target.ℓ
         mode = KineticSamplers.forward_mode(target.backend)
-        coefficients(X, start, inverse_mass) = KineticSamplers.lanczos_coefficients(
-            whitened_hessian(ℓ, mode, inverse_mass, X), start, iterations
-        )
+        function coefficients(X, rng, inverse_mass)
+            start = randn(rng, float(Reactant.unwrapped_eltype(X)), size(X)...)
+            return KineticSamplers.lanczos_coefficients(
+                whitened_hessian(ℓ, mode, inverse_mass, X), start, iterations
+            )
+        end
         @compile coefficients(args...)
     end
-    return map(host_array, program(args...))
 end
 
 # `Array` of a reshaped device array compiles a new program on every call, so the reshape is
@@ -413,25 +543,30 @@ host_array(x) = Array(x)
 
 # The function `V ->` the matrix whose column `p` is `Lᵀ H(x_p) L V[:, p]` (see
 # `KineticSamplers.whitened_hessian_products`), with the products of all columns batched.
-whitened_hessian(ℓ, mode, inverse_mass, X) = function (V)
-    U = KineticSamplers.unwhitened(inverse_mass, V)
-    HU = batch_chains((_, x, u) -> hessian_product(ℓ, mode, x, u), size(X, 2), (;), X, U)
-    return KineticSamplers.whitened(inverse_mass, -HU)
+function whitened_hessian(ℓ, mode, inverse_mass, X)
+    products(U) = -batch_chains((_, x, u) -> hessian_product(ℓ, mode, x, u), size(X, 2), (;), X, U)
+    return V -> KineticSamplers.whitened_products(products, inverse_mass, V)
 end
 
-function KineticSamplers.negative_hessian_products(::AutoReactant, target)
-    ℓ = target.ℓ
+function KineticSamplers.negative_hessian_products(target::ReactantTarget)
     return function (θ, V)
         args = (device(θ), device(V))
-        key = (:hvp, map(signature, args)...)
-        program = compiled!(target, key) do
-            mode = KineticSamplers.forward_mode(target.backend)
-            negative_products(θ, V) = -batch_chains(
-                (shared, v) -> hessian_product(ℓ, mode, shared.θ, v), size(V, 2), (; θ), V
-            )
-            @compile negative_products(args...)
-        end
-        return Array(program(args...))
+        return Array(hessian_products_program(target, args)(args...))
+    end
+end
+
+KineticSamplers.compile_hessian_products(target::ReactantTarget, θ, V) =
+    hessian_products_program(target, (device(θ), device(V)))
+
+function hessian_products_program(target, args)
+    key = (:hvp, map(signature, args)...)
+    return compiled!(target, key) do
+        ℓ = target.ℓ
+        mode = KineticSamplers.forward_mode(target.backend)
+        negative_products(θ, V) = -batch_chains(
+            (shared, v) -> hessian_product(ℓ, mode, shared.θ, v), size(V, 2), (; θ), V
+        )
+        @compile negative_products(args...)
     end
 end
 
@@ -456,7 +591,13 @@ function hessian_product(ℓ, mode, x, u)
     return only(Enzyme.autodiff(mode, gradient_at, Enzyme.Duplicated(x, u)))
 end
 
-# The arrays `xs` stacked along a new trailing dimension.
-stack_traced(xs) = cat((reshape(x, size(x)..., 1) for x in xs)...; dims = ndims(first(xs)) + 1)
+# The values `xs`, stacked array by array along a new trailing dimension.
+function stack_traced(xs)
+    chains = map(KineticSamplers.leaves, xs)
+    stacked = ntuple(length(first(chains))) do i
+        cat((reshape(c[i], size(c[i])..., 1) for c in chains)...; dims = ndims(first(chains)[i]) + 1)
+    end
+    return KineticSamplers.rebuild_from(first(xs), stacked)
+end
 
 end

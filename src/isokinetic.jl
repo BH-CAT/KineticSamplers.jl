@@ -4,8 +4,8 @@
 The supertype of the integrators of the isokinetic dynamics, [`Leapfrog`](@ref),
 [`McLachlan`](@ref) and [`BAOAB`](@ref). An integrator `integrator` defines
 `isokinetic_step(integrator, ℓ, inv_mass, state, step, g)` (see `isokinetic_step`) and
-`integrator_gradients(integrator)`, its gradients per step; for [`MCLMC`](@ref) with a curvature
-cap (see [`PooledAdaptation`](@ref)), also `harmonic_mode_phase(integrator)` (see
+`integrator_gradients(integrator)`, its gradients per step; for [`MCLMC`](@ref) with a
+[`KineticSamplers.CurvatureCap`](@ref), also `harmonic_mode_phase(integrator)` (see
 `default_mode_phase`).
 """
 abstract type IsokineticIntegrator end
@@ -62,7 +62,7 @@ abstract type MAMSRefresh end
 
 The [`MAMS`](@ref) refresh that draws a new velocity at the start of each transition only and
 a number of steps `n` independently of the state, so that its mean is
-`trajectory_length / step_size` (see [`IsokineticParameters`](@ref)).
+`trajectory_length / step_size` (see [`IsokineticParams`](@ref)).
 """
 struct FullRefresh <: MAMSRefresh end
 
@@ -79,7 +79,7 @@ the energy changes of the integrator steps only.
 struct LangevinRefresh <: MAMSRefresh end
 
 """
-    MAMS(; integrator=McLachlan(), thin=1, shared_steps=true, refresh=FullRefresh())
+    MAMS(; integrator=McLachlan(), thin=1, refresh=FullRefresh())
 
 The Metropolis-adjusted microcanonical sampler (Robnik, Cohn-Gordon and Seljak 2025). Each
 transition draws a velocity uniformly on the unit sphere, takes `n` steps of isokinetic
@@ -93,32 +93,27 @@ velocity between steps: [`FullRefresh`](@ref) draws `n` at random and leaves the
 
 `integrator` is a [`KineticSamplers.IsokineticIntegrator`](@ref): [`McLachlan`](@ref) (two
 gradients per step) or [`Leapfrog`](@ref) (one gradient per step). Sample with
-[`KineticSamplers.init`](@ref), [`KineticSamplers.kernel_step`](@ref) and [`KineticSamplers.run`](@ref).
+[`KineticSamplers.init`](@ref), [`KineticSamplers.step!`](@ref) and [`KineticSamplers.run!`](@ref).
 
 Each step's `info` has fields `num_steps`, `num_grads`, `energy_error` (`ΔE` of the
 proposal), `accept_prob` and `accepted`. A proposal with a non-finite `ΔE` is rejected.
 
-With `thin = K`, each [`KineticSamplers.kernel_step`](@ref) is a block of `K` transitions, so
-[`KineticSamplers.run`](@ref) keeps every `K`-th state and an [`IsokineticAdaptation`](@ref)
-updates once per block. `num_steps` and `num_grads` are then summed over the transitions,
+With `thin = K`, each [`KineticSamplers.step!`](@ref) is a block of `K` transitions, so
+[`KineticSamplers.run!`](@ref) records every `K`-th state. `num_steps` and `num_grads` are then summed over the transitions,
 `energy_error` and `accept_prob` averaged, and `accepted` is whether any proposal was accepted.
 
-With `shared_steps`, [`Chains`](@ref) share each transition's number of steps: the first
-chain's generator draws them at the start of each step, before its own draws, and every chain
-uses them. The number is drawn independently of the states from
-the same distribution as without sharing, so each chain on its own is a MAMS chain;
-the chains are independent given the shared numbers. Every chain then takes the same number of
-integrator steps, so chains stepped together in one batched program finish their transitions
-together, where with separate numbers each pass runs until the longest transition of any chain
-ends. A single chain draws its own numbers either way. With `LangevinRefresh()` every
-transition has the same number of steps and `shared_steps` has no effect.
+`K` chains stepped together share each transition's number of steps: the first chain's generator
+draws them at the start of each step, before its own draws, and every chain uses them. The
+number is drawn independently of the states, so each chain on its own is a MAMS chain; the
+chains are independent given the shared numbers. Chains stepped together in one batched program
+then finish their transitions together. Chains run separately, each from its own state, draw
+their own numbers. With `LangevinRefresh()` every transition has the same number of steps.
 """
 struct MAMS{I <: IsokineticIntegrator, F <: MAMSRefresh} <: AbstractIsokinetic
     integrator::I
     thin::Int
-    shared_steps::Bool
     refresh::F
-    function MAMS{I, F}(integrator, thin, shared_steps, refresh) where {I, F}
+    function MAMS{I, F}(integrator, thin, refresh) where {I, F}
         thin >= 1 || throw(ArgumentError("thin must be at least 1, got $thin"))
         integrator isa BAOAB && throw(
             ArgumentError(
@@ -126,15 +121,15 @@ struct MAMS{I <: IsokineticIntegrator, F <: MAMSRefresh} <: AbstractIsokinetic
                     "use Leapfrog() or McLachlan()"
             )
         )
-        return new{I, F}(integrator, thin, shared_steps, refresh)
+        return new{I, F}(integrator, thin, refresh)
     end
 end
 
 function MAMS(;
-        integrator::IsokineticIntegrator = McLachlan(), thin = 1, shared_steps = true,
+        integrator::IsokineticIntegrator = McLachlan(), thin = 1,
         refresh::MAMSRefresh = FullRefresh()
     )
-    return MAMS{typeof(integrator), typeof(refresh)}(integrator, thin, shared_steps, refresh)
+    return MAMS{typeof(integrator), typeof(refresh)}(integrator, thin, refresh)
 end
 
 # The ratio of the partial refresh's length to the trajectory length for Langevin MAMS.
@@ -152,7 +147,7 @@ instead. Its draws are biased by the integration error, which a small enough
 `step_size` controls.
 
 A step is `n` integrator steps of `step_size / n`, with `n` the `substeps` of the
-[`IsokineticParameters`](@ref). A step whose energy error exceeds `max_error * √d` in
+[`IsokineticParams`](@ref). A step whose energy error exceeds `max_error * √d` in
 magnitude, or is not finite, is redone from the same start as `2^k n` integrator steps of
 `step_size / (2^k n)`, for the smallest `k` up to `max_step_halvings` that brings the energy
 error within `max_error * √d`. Every step advances the dynamics by the same time `step_size`,
@@ -160,7 +155,7 @@ so the velocity refreshes are unchanged. A step whose
 final energy error exceeds `divergence_threshold * √d` in magnitude, or is not finite,
 diverges: it keeps its starting position and draws a new velocity direction. The energy error
 of a step grows as `√d` at a fixed error per dimension, which is what the step-size adaptation
-targets; the default threshold is about 8 standard deviations at `desired_energy_var = 1e-3`.
+targets; the default threshold is about 8 standard deviations at `target_energy_var = 1e-3`.
 [Step halving in MCLMC](@ref) analyzes how halving changes the bias of the draws.
 
 Each step's `info` has fields `num_grads`, `energy_error` (the change in energy across the step
@@ -211,6 +206,45 @@ MCLMC(;
 
 metropolis_adjusted(::MCLMC) = false
 
+default_adaptation(::MCLMC, num_warmup, block) = (;
+    schedule = [
+        refit_stage(num_warmup; block);
+        trajectory_windows(whole_blocks(0.15 * num_warmup, block))
+    ],
+    rules = (;
+        step_size = StepSize(; limit = CurvatureCap()), inverse_mass = LowRankMassAdaptation(),
+        trajectory_length = AutocorrelationTrajectory(),
+    ),
+)
+
+default_adaptation(::MAMS, num_warmup, block) = (;
+    schedule = [
+        refit_stage(num_warmup; block, step_size = StepSize(; trajectory_steps = 10));
+        trajectory_windows(whole_blocks(0.15 * num_warmup, block));
+        Segment(whole_blocks(0.1 * num_warmup, block), :step_size)
+    ],
+    rules = (;
+        step_size = StepSize(), inverse_mass = LowRankMassAdaptation(),
+        trajectory_length = AutocorrelationTrajectory(),
+    ),
+)
+
+# A velocity is a unit vector in whitened coordinates, so it stays one under a new inverse mass.
+# A fresh one would fail its first step far from the typical set, where the gradient aligns the
+# chains' own velocities.
+refresh_chains!(rngs, state, target, old::KineticKernel{<:AbstractIsokinetic}, new) = state
+
+function warmup_check(alg::MCLMC, stats, adapter)
+    tuner = get(final_tuners(adapter), :step_size, nothing)
+    target_energy_var = tuner isa StepSizeTuner ? tuner.target : step_size_target(alg)
+    problem = energy_problem(energy_statistics(stats, adapter.dimension); target_energy_var)
+    isnothing(problem) ||
+        @warn "sampling at the warmup's step size may give biased draws: in its last segment, $problem"
+    return warn_unmoved(stats, block -> .!block.diverged)
+end
+
+warmup_check(::MAMS, stats, adapter) = warn_unmoved(stats, block -> block.accepted)
+
 gradients_per_step(alg::AbstractIsokinetic) = integrator_gradients(alg.integrator)
 
 """
@@ -222,7 +256,9 @@ it redoes a step with half the step size, which [`EnergyNewton`](@ref) counts fo
 max_energy_error(alg::MCLMC) = alg.max_error
 
 """
-    IsokineticParameters(step_size, trajectory_length, inverse_mass, substeps=1)
+    IsokineticParams(step_size, trajectory_length, inverse_mass, substeps=1)
+    IsokineticParams(params::IsokineticParams; step_size, trajectory_length, inverse_mass,
+                     substeps)
 
 The tuned parameters of [`MAMS`](@ref) and [`MCLMC`](@ref): the integrator step size, the
 trajectory length (the mean distance of a MAMS trajectory, and the velocity decorrelation
@@ -230,13 +266,14 @@ distance of MCLMC), the inverse mass (a vector holding its diagonal, or a
 [`LowRankInverseMass`](@ref)), and for MCLMC the number of integrator steps of
 `step_size / substeps` in each step of time `step_size`; MAMS takes `substeps = 1`. Distances
 are in the coordinates whitened by the inverse mass, in which the velocity has unit length.
+The second form copies `params` with the fields given replaced.
 """
-struct IsokineticParameters{T, L, V, N}
+struct IsokineticParams{T, L, V, N}
     step_size::T
     trajectory_length::L
     inverse_mass::V
     substeps::N
-    function IsokineticParameters{T, L, V, N}(
+    function IsokineticParams{T, L, V, N}(
             step_size, trajectory_length, inverse_mass, substeps
         ) where {T, L, V, N}
         step_size isa Real && !(isfinite(step_size) && step_size > 0) &&
@@ -249,10 +286,16 @@ struct IsokineticParameters{T, L, V, N}
     end
 end
 
-IsokineticParameters(step_size, trajectory_length, inverse_mass, substeps = 1) =
-    IsokineticParameters{
+IsokineticParams(step_size, trajectory_length, inverse_mass, substeps = 1) =
+    IsokineticParams{
     typeof(step_size), typeof(trajectory_length), typeof(inverse_mass), typeof(substeps),
 }(step_size, trajectory_length, inverse_mass, substeps)
+
+IsokineticParams(
+    params::IsokineticParams; step_size = params.step_size,
+    trajectory_length = params.trajectory_length, inverse_mass = params.inverse_mass,
+    substeps = params.substeps,
+) = IsokineticParams(step_size, trajectory_length, inverse_mass, substeps)
 
 """
     IsokineticState(θ, u, logp, grad)
@@ -261,7 +304,7 @@ A position `θ` with its unit velocity `u` (in the whitened coordinates), its lo
 and the gradient `grad` of the log density. [`MCLMC`](@ref) carries the velocity from step to
 step; [`MAMS`](@ref) draws a new one each transition.
 """
-struct IsokineticState{V, T}
+struct IsokineticState{V, T} <: AbstractKineticState
     θ::V
     u::V
     logp::T
@@ -382,13 +425,14 @@ end
 
 function isokinetic_step(::McLachlan, ℓ, inv_mass, state, step, g)
     (; θ, u) = state
-    u, k1 = isokinetic_velocity(u, g, MCLACHLAN_B * step)
+    b = oftype(step, MCLACHLAN_B)
+    u, k1 = isokinetic_velocity(u, g, b * step)
     θ, _, grad = isokinetic_position(ℓ, inv_mass, θ, u, step / 2)
     g = whitened(inv_mass, grad)
-    u, k2 = isokinetic_velocity(u, g, (1 - 2 * MCLACHLAN_B) * step)
+    u, k2 = isokinetic_velocity(u, g, (1 - 2b) * step)
     θ, logp, grad = isokinetic_position(ℓ, inv_mass, θ, u, step / 2)
     g = whitened(inv_mass, grad)
-    u, k3 = isokinetic_velocity(u, g, MCLACHLAN_B * step)
+    u, k3 = isokinetic_velocity(u, g, b * step)
     return IsokineticState(θ, u, logp, grad), k1 + k2 + k3, g
 end
 
@@ -416,7 +460,7 @@ may_advance(::MAMS) = true
 
 # The first transition from `state` started, and the sums of the transitions' info. `g_state`
 # is the whitened gradient of `state` and `g` that of `proposal`.
-function start_step(rng, ℓ, alg::MAMS, params, state, carry)
+function start_step(rng, ℓ, alg::MAMS, params, state)
     params.substeps isa Integer && params.substeps != 1 &&
         throw(ArgumentError("MAMS takes substeps = 1, got $(params.substeps)"))
     proposal, n = start_transition(rng, alg, params, state, true, 1)
@@ -460,12 +504,12 @@ function advance_step(rng, ℓ, alg::MAMS, params, m)
     )
 end
 
-function finish_step(rng, alg::MAMS, params, state, carry, m)
+function finish_step(rng, alg::MAMS, params, state, m)
     info = (;
         m.num_steps, m.num_grads, energy_error = m.energy_total / alg.thin,
         accept_prob = m.accept_total / alg.thin, m.accepted,
     )
-    return m.state, info, carry
+    return m.state, info
 end
 
 # The start of the `j`-th proposal of a step from `state`, a copy with a new velocity, and its
@@ -479,12 +523,12 @@ function start_transition(rng, alg::MAMS, params, state, take, j)
     return IsokineticState(copy(state.θ), u0, copy(state.logp), copy(state.grad)), n
 end
 
-function transition_steps(::FullRefresh, rng, params, T, take, j)
+function transition_steps(::FullRefresh, rng, params, ::Type{T}, take, j) where {T}
     scale = num_steps_scale(params.trajectory_length / params.step_size)
     return max(unsafe_trunc(Int, ceil(step_count_uniform(rng, T, take, j) * scale)), 1)
 end
 
-transition_steps(::LangevinRefresh, rng, params, T, take, j) =
+transition_steps(::LangevinRefresh, rng, params, ::Type{T}, take, j) where {T} =
     max(unsafe_trunc(Int, round(params.trajectory_length / params.step_size)), 1)
 
 random_step_count(::FullRefresh) = true
@@ -537,15 +581,15 @@ end
 
 may_advance(::MCLMC) = true
 
-# The velocity refresh and the first integrator step of time `h / n` from `state`, whose
-# whitened gradient is `g`, with `n` the substeps. `taken` is the step as taken so far: its end
-# state, energy error, end whitened gradient, number of halvings and number of integrator
-# steps, set once the first try of `n` integrator steps is done. The other fields are the try
+# The velocity refresh and the first integrator step of time `h / n` from `state`, with `n`
+# the substeps. `taken` is the step as taken so far: its end state, energy error, number of
+# halvings and number of integrator steps, set once the first try of `n` integrator steps is done. The other fields are the try
 # in progress, of `num_micro_steps` integrator steps of which `i` are done, its number of
 # halvings, and the number of integrator steps of all tries.
-function start_step(rng, ℓ, alg::MCLMC, params, state, g)
+function start_step(rng, ℓ, alg::MCLMC, params, state)
     h, L, inv_mass = params.step_size, params.trajectory_length, params.inverse_mass
     check_axes(state, inv_mass)
+    g = whitened(inv_mass, state.grad)
     n = traced(params.substeps)
     noise = draw_momentum(rng, state.u)
     u = start_velocity(alg.integrator, state.u, noise, h, L)
@@ -553,7 +597,7 @@ function start_step(rng, ℓ, alg::MCLMC, params, state, g)
     moved, kinetic_change, g_moved =
         mclmc_substep(alg.integrator, ℓ, inv_mass, start, h, 1, n, g, noise, L)
     energy_error = kinetic_change - (moved.logp - start.logp)
-    taken = (; moved, energy_error, g_moved, step_halvings = traced(0), num_steps = traced(1))
+    taken = (; moved, energy_error, step_halvings = traced(0), num_steps = traced(1))
     return (;
         start, g, taken, moved, g_moved, kinetic_change, i = traced(1), num_micro_steps = n,
         halvings = traced(0), num_steps = traced(1), noise,
@@ -612,7 +656,7 @@ function advance_step(rng, ℓ, alg::MCLMC, params, m)
     kinetic_change = ifelse(restart, k, m.kinetic_change + k)
     num_steps = m.num_steps + 1
     redone = (;
-        moved, energy_error = kinetic_change - (moved.logp - start.logp), g_moved,
+        moved, energy_error = kinetic_change - (moved.logp - start.logp),
         step_halvings = halvings, num_steps,
     )
     taken = select_leaves(i == num_micro_steps, redone, taken)
@@ -623,10 +667,10 @@ function advance_step(rng, ℓ, alg::MCLMC, params, m)
 end
 
 # The second velocity refresh after the step taken from `state` (none for BAOAB), or a new
-# velocity if the step diverged. Returns the new state, the step's info and the new whitened gradient.
-function finish_step(rng, alg::MCLMC, params, state, g, m)
+# velocity if the step diverged. Returns the new state and the step's info.
+function finish_step(rng, alg::MCLMC, params, state, m)
     h, L = params.step_size, params.trajectory_length
-    (; moved, energy_error, g_moved, step_halvings, num_steps) = m.taken
+    (; moved, energy_error, step_halvings, num_steps) = m.taken
     noise = draw_momentum(rng, moved.u)
     diverged = !(abs(energy_error) <= alg.divergence_threshold * sqrt(length(state.θ)))
     # A diverged step must not keep its velocity: a slowly refreshed one would repeat it.
@@ -638,18 +682,13 @@ function finish_step(rng, alg::MCLMC, params, state, g, m)
     )
     num_grads = gradients_per_step(alg) * num_steps
     info = (; num_grads, energy_error, step_halvings, diverged)
-    return new_state, info, select(diverged, g, g_moved)
+    return new_state, info
 end
 
-initial_carry(::MCLMC, params, state) = whitened(params.inverse_mass, state.grad)
-
-info_vectors(::MAMS, θ, indices) = (;
-    num_steps = similar(θ, Int, indices), num_grads = similar(θ, Int, indices),
-    energy_error = similar(θ, indices), accept_prob = similar(θ, indices),
-    accepted = similar(θ, Bool, indices),
+info_prototype(::MAMS, θ) = (;
+    num_steps = 0, num_grads = 0, energy_error = zero(eltype(θ)),
+    accept_prob = zero(eltype(θ)), accepted = false,
 )
 
-info_vectors(::MCLMC, θ, indices) = (;
-    num_grads = similar(θ, Int, indices), energy_error = similar(θ, indices),
-    step_halvings = similar(θ, Int, indices), diverged = similar(θ, Bool, indices),
-)
+info_prototype(::MCLMC, θ) =
+    (; num_grads = 0, energy_error = zero(eltype(θ)), step_halvings = 0, diverged = false)

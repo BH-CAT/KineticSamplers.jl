@@ -1,6 +1,6 @@
 using KineticSamplers
-using KineticSamplers: ScriptedDraws, StepSizeAdapter, WALNUTS, WalnutsParameters, WalnutsState,
-    WalnutsAdaptation, LowRankInverseMass, GeneralizedUTurn, EndpointUTurn, DeterministicSelection,
+using KineticSamplers: ScriptedDraws, StepSizeAdapter, WALNUTS, WalnutsParams, WalnutsState,
+    LowRankInverseMass, GeneralizedUTurn, EndpointUTurn, DeterministicSelection,
     RandomizedSelection, EuclideanDynamics, IsokineticDynamics
 using LinearAlgebra: Diagonal, I, Symmetric, diag, dot, eigen, eigvals, normalize, qr, svd
 using MCMCDiagnosticTools: mcse
@@ -11,39 +11,66 @@ using Serialization: deserialize, serialize
 
 include("targets.jl")
 
-scheduled_low_rank(num_warmup; kwargs...) = KineticSamplers.scheduled_mass(
-    KineticSamplers.LowRankMassAdaptation(; kwargs...), num_warmup
-)
-scheduled_history(num_warmup; kwargs...) = KineticSamplers.scheduled_mass(
-    KineticSamplers.HistoryMassAdaptation(; kwargs...), num_warmup
-)
 include("reference_walnuts.jl")
 
-"""
-    pooled_warmup(rngs, ℓ, adapt, alg, Θ; each_block = nothing, kwargs...)
+# The kernel parameters the warmups of the tests of `alg` in `d` dimensions start from: unit
+# inverse mass and, for MAMS and MCLMC, trajectory length `√d`.
+start_params(alg::WALNUTS, d) = WalnutsParams(1.0, ones(d))
+start_params(alg::KineticSamplers.MAMS, d) = KineticSamplers.IsokineticParams(sqrt(d) / 5, sqrt(d), ones(d))
+start_params(alg, d) = KineticSamplers.IsokineticParams(sqrt(d) / 4, sqrt(d), ones(d))
 
-Runs the warmup of `adapt` with `alg` from `Θ` by `step_warmup` and returns
-`(chains, params, history)`, `params` on the host. Calls `each_block((; phase, block, steps))`
-after each block.
 """
-function pooled_warmup(rngs, ℓ, adapt, alg, Θ; each_block = nothing, kwargs...)
-    sampler = KineticSamplers.KineticSampler(alg; adaptation = adapt, kwargs...)
-    state = KineticSamplers.initialize(rngs, ℓ, sampler, Θ)
-    while !KineticSamplers.warmup_done(sampler, state)
-        _, state = KineticSamplers.step_warmup(rngs, ℓ, sampler, state)
-        isnothing(each_block) || each_block((; state.phase, state.block, state.steps))
+    pooled_warmup(rngs, ℓ, adapt, alg, Θ; each_block = nothing, check = true)
+
+Runs the warmup of `adapt` for `alg` from `Θ` and the parameters of `start_params` by
+`step_warmup!` and returns `(state, params, history)`, `params` on the host. Calls
+`each_block(KineticSamplers.getstats(adapter))` after each block.
+"""
+function pooled_warmup(rngs, ℓ, adapt, alg, Θ; each_block = nothing, check = true)
+    kernel = KineticSamplers.KineticKernel(alg, start_params(alg, size(Θ, 1)))
+    state = KineticSamplers.init(rngs, ℓ, kernel, Θ)
+    adapter = KineticSamplers.init_adaptation(rngs, ℓ, kernel, adapt, state; check)
+    while !KineticSamplers.warmup_done(adapter)
+        kernel = KineticSamplers.step_warmup!(rngs, adapter, state, ℓ)
+        isnothing(each_block) || each_block(KineticSamplers.getstats(adapter))
     end
-    return state.chains, KineticSamplers.to_host(KineticSamplers.parameters(state)),
-        KineticSamplers.warmup_history(state)
+    return state, KineticSamplers.to_host(kernel.params), KineticSamplers.warmup_history(adapter)
 end
 
-# Whether two states have equal chains, parameters, positions and histories.
-same_state(a, b) =
-    map(Array, KineticSamplers.leaves(a.chains)) == map(Array, KineticSamplers.leaves(b.chains)) &&
-    KineticSamplers.leaves(KineticSamplers.to_host(a.params)) ==
-    KineticSamplers.leaves(KineticSamplers.to_host(b.params)) &&
-    (a.phase, a.block, a.steps) == (b.phase, b.block, b.steps) &&
-    (isnothing(a.warmup) || isequal(KineticSamplers.warmup_history(a), KineticSamplers.warmup_history(b)))
+"""
+    run_chains(rngs, ℓ, alg, params, chains, n; record = (; positions, stats), block = n)
+
+`KineticSamplers.run!` of a copy of `chains`, returning `(chains′, trace)` with the fields of
+the recorded results merged into one named tuple.
+"""
+function run_chains(
+        rngs, ℓ, alg, params, chains, n;
+        record = (; positions = KineticSamplers.RecordPositions(), stats = KineticSamplers.RecordStats()),
+        block = n
+    )
+    chains = copy(chains)
+    recorded = KineticSamplers.run!(rngs, ℓ, KineticSamplers.KineticKernel(alg, params), chains, n; record, block)
+    return chains, merged(recorded)
+end
+
+# One chain as `KineticSamplers.init` of a kernel returns it, from a state whose log density
+# may be a number.
+one_chain(state) = KineticSamplers.rebuild_from(
+    state, map(l -> l isa Number ? fill(l) : copy(l), KineticSamplers.leaves(state))
+)
+
+# The fields of the results of `KineticSamplers.run!`, merged into one named tuple.
+merged(recorded) = merge(
+    map((name, x) -> x isa NamedTuple ? x : NamedTuple{(name,)}((x,)), keys(recorded), values(recorded))...
+)
+
+# Whether two chain states and two adapters hold equal values.
+same_state(a, b) = map(Array, KineticSamplers.leaves(a)) == map(Array, KineticSamplers.leaves(b))
+same_adapter(a, b) =
+    KineticSamplers.leaves(KineticSamplers.to_host(a.kernel.params)) ==
+    KineticSamplers.leaves(KineticSamplers.to_host(b.kernel.params)) &&
+    KineticSamplers.getstats(a) === KineticSamplers.getstats(b) &&
+    isequal(KineticSamplers.warmup_history(a), KineticSamplers.warmup_history(b))
 
 @testset "KineticSamplers.jl" begin
     include("test_draws.jl")
@@ -52,11 +79,16 @@ same_state(a, b) =
     include("test_kernel.jl")
     include("test_isokinetic.jl")
     include("test_chains.jl")
+    include("test_recorders.jl")
     include("test_interface.jl")
     include("test_involution.jl")
-    include("test_adaptation.jl")
-    include("test_pooled_adaptation.jl")
+    include("test_warmup_loops.jl")
+    include("test_tuners.jl")
+    include("test_mass_rules.jl")
+    include("test_schedule.jl")
+    include("test_warmup.jl")
     include("test_bias_check.jl")
     include("compare_walnutpie.jl")
+    include("test_positions.jl")
     include("test_reactant.jl")
 end

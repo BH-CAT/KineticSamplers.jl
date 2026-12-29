@@ -33,80 +33,63 @@ LangevinRefresh
 ## Stepping
 
 ```@docs
-KineticSampler
-KineticState
-initialize
-step
-step_warmup
-warmup_done
+step!
 getparams
-getstats
 setparams!!
-setparameters!!
+init_adaptation
+step_warmup!
+warmup!
+warmup_done
+getstats
 warmup_history
+recorded
 to_host
 to_backend
 saved_generator
 restore_generator!
 restored_generator
 SavedDeviceRNG
-RecordPositions
-NoPositions
 ```
 
 ## Running
 
 ```@docs
+KineticKernel
 init
-init_chains
-run
-kernel_step
-parameters
-chain
+run!
+AbstractKineticState
+AbstractKineticAdapter
 WalnutsState
 IsokineticState
-Chains
-warmup
-replay_failure
 ```
 
-## Adaptation
-
-```@docs
-WalnutsAdaptation
-IsokineticAdaptation
-TrajectoryRule
-FixedTrajectory
-AutocorrelationTrajectory
-PooledAdaptation
-```
-
-### Inverse mass
-
-```@docs
-DiagonalMassAdaptation
-LowRankMassAdaptation
-HistoryMassAdaptation
-HostMassAdaptation
-HostMassStore
-refit!
-StiffDirections
-```
-
-### Step size
-
-```@docs
-DualAveraging
-walnutpie_step_size_rule
-EnergyNewton
-```
+The warmup by [`Adaptation`](@ref), its schedule and rules are on the page [Warmup API](@ref).
 
 ## Parameters
 
 ```@docs
-WalnutsParameters
-IsokineticParameters
+WalnutsParams
+IsokineticParams
 LowRankInverseMass
+```
+
+## Recording
+
+```@docs
+RecordPositions
+RecordGradients
+RecordStats
+RecordMoments
+Recording
+storage
+Device
+Host
+init_buffer
+init_buffers
+record!
+start_buffer!
+steps_buffer
+record_step!
 ```
 
 ## Diagnostics
@@ -117,7 +100,6 @@ energy_statistics
 BiasCheck
 measure_bias
 tune_step_size
-RecordMoments
 ```
 
 ### The phase of the curvature cap
@@ -133,7 +115,6 @@ harmonic_step_map
 ```@docs
 Target
 backend_rngs
-batch_chains
 has_hessian_vector_product
 logdensity_and_hessian_vector_product
 ```

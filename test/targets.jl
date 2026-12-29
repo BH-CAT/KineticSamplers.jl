@@ -13,7 +13,7 @@ end
 
 function (target::DiagonalGaussian)(θ)
     z = θ ./ target.scales
-    return -0.5 * sum(abs2, z), -(z ./ target.scales)
+    return -sum(abs2, z) / 2, -(z ./ target.scales)
 end
 
 LogDensityProblems.dimension(target::DiagonalGaussian) = length(target.scales)
@@ -188,8 +188,7 @@ end
 
 A target for the pooled warmup that runs `target`, records in `starts` the positions of every
 start and restart of the chains, and keeps chain 2 where it was in the first `frozen`
-blocks: on the host by restoring its state, and on a device by restarting all chains with chain
-2 at its position before the block.
+blocks, by restoring its position, log density and gradient.
 """
 struct FreezingTarget{T}
     target::T
@@ -205,41 +204,42 @@ LogDensityProblems.dimension(f::FreezingTarget) = LogDensityProblems.dimension(f
 LogDensityProblems.logdensity_and_gradient(f::FreezingTarget, θ) =
     LogDensityProblems.logdensity_and_gradient(f.target.ℓ, θ)
 
-function KineticSamplers.init_chains(
-        rngs, target::KineticSamplers.Target{<:FreezingTarget}, alg, Θ
+function KineticSamplers.init_state(
+        rngs, target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg, Θ
     )
     f = target.ℓ
     push!(f.starts, Array(Θ))
-    return KineticSamplers.init_chains(rngs, f.target, alg, Θ)
+    return KineticSamplers.init_state(rngs, f.target, alg, Θ)
 end
 
 function KineticSamplers.restart_chains!(
-        rngs, target::KineticSamplers.Target{<:FreezingTarget}, alg, chains::KineticSamplers.Chains, Θ
+        rngs, target::KineticSamplers.Target{<:FreezingTarget, Nothing}, alg, state, sources
     )
     f = target.ℓ
-    push!(f.starts, Array(Θ))
-    return KineticSamplers.restart_chains!(rngs, f.target, alg, chains, Θ)
+    push!(f.starts, Array(state.θ)[:, sources])
+    return KineticSamplers.restart_chains!(rngs, f.target, alg, state, sources)
 end
 
-function KineticSamplers.run_block(
-        rngs, target::KineticSamplers.Target{<:FreezingTarget}, alg, params, chains, trace, n,
-        recorder
+function KineticSamplers.run_block!(
+        rngs, state, target::KineticSamplers.Target{<:FreezingTarget, Nothing}, kernel, record,
+        buffers, offset, n
     )
     f = target.ℓ
     f.blocks[] += 1
-    before = copy(chains.state)
-    chains, trace =
-        KineticSamplers.run_block(rngs, f.target, alg, params, chains, trace, n, recorder)
-    f.blocks[] <= f.frozen || return chains, trace
-    if chains.state.θ isa Array
-        chains.state.θ[:, 2] = before.θ[:, 2]
-        chains.state.grad[:, 2] = before.grad[:, 2]
-        chains.state.logp[2] = before.logp[2]
-        return chains, trace
+    before = copy(state)
+    KineticSamplers.run_block!(rngs, state, f.target, kernel, record, buffers, offset, n)
+    f.blocks[] <= f.frozen || return nothing
+    freeze_second_chain!(state, before)
+    return nothing
+end
+
+function freeze_second_chain!(state, before)
+    for name in (:θ, :logp, :grad)
+        after, kept = Array(getfield(state, name)), Array(getfield(before, name))
+        selectdim(after, ndims(after), 2) .= selectdim(kept, ndims(kept), 2)
+        copyto!(getfield(state, name), after)
     end
-    after = Array(chains.state.θ)
-    after[:, 2] = Array(before.θ)[:, 2]
-    return KineticSamplers.init_chains(rngs, f.target, alg, after), trace
+    return nothing
 end
 
 """
@@ -331,12 +331,15 @@ function dense_inverse_mass(inv_mass)
 end
 
 """
-    comrade_store(num_warmup, recorded; discard, min_draws, capacity)
+    thinned_store(num_warmup, recorded; discard, min_draws, capacity)
 
-The record numbers that Comrade's `FisherAdaptation` store holds, and its stride, after each of
-`num_warmup` iterations, where `recorded[i]` is whether iteration `i` is a record.
+The record numbers a history store holds, and its stride, after each of `num_warmup`
+iterations, where `recorded[i]` is whether iteration `i` is a record. Of `N` records so far,
+it drops those numbered below the larger of `discard * N` and `min(0.2, 3 / N) * N`, keeping at
+least `min_draws`, and keeps every other record, doubling the stride, while more than
+`capacity` remain.
 """
-function comrade_store(num_warmup, recorded; discard, min_draws, capacity)
+function thinned_store(num_warmup, recorded; discard, min_draws, capacity)
     records, nrecords, stride = Int[], 0, 1
     return map(1:num_warmup) do done
         if recorded[done]

@@ -35,7 +35,7 @@ abstract type StepSelection end
 
 walnutpie's step selection, the paper's WALNUTS-D: a macro step takes the smallest count of
 micro steps within `max_error` and ends the orbit unless the same count would be chosen
-backward from the end. [`KineticSamplers.replay_failure`](@ref) needs it.
+backward from the end.
 """
 struct DeterministicSelection <: StepSelection end
 
@@ -45,8 +45,7 @@ struct DeterministicSelection <: StepSelection end
 The paper's WALNUTS-R2P: a macro step takes the smallest count of micro steps within
 `max_error` with probability 2/3 or twice it with probability 1/3, and weights each point by
 the ratio of the backward to the forward probabilities of the counts on its path; the orbit
-ends only where that ratio is 0. An adaptation opening, which relaxes each macro step, selects
-deterministically.
+ends only where that ratio is 0.
 """
 struct RandomizedSelection <: StepSelection end
 
@@ -81,8 +80,7 @@ struct IsokineticDynamics <: WalnutsDynamics end
 
 """
     WALNUTS(; max_error=0.5, max_step_halvings=5, max_depth=10, uturn=GeneralizedUTurn(),
-            min_depth=0, step_selection=DeterministicSelection(), record_failures=false,
-            dynamics=EuclideanDynamics())
+            min_depth=0, step_selection=DeterministicSelection(), dynamics=EuclideanDynamics())
 
 The WALNUTS sampler (within-orbit adaptive leapfrog no-U-turn sampler) with these settings,
 which are fixed in a compiled sampling loop:
@@ -98,16 +96,12 @@ which are fixed in a compiled sampling loop:
 - `step_selection`: how a macro step picks its micro steps, a
   [`KineticSamplers.StepSelection`](@ref): [`DeterministicSelection`](@ref) or
   [`RandomizedSelection`](@ref);
-- `record_failures`: when true, each transition's `info` also holds `failure_θ`, `failure_ρ`
-  and `failure_step`, the position, momentum and signed macro step size at the start of the
-  macro step that failed, or NaN if none failed. [`KineticSamplers.replay_failure`](@ref)
-  repeats that macro step;
 - `dynamics`: a [`KineticSamplers.WalnutsDynamics`](@ref), [`EuclideanDynamics`](@ref) or
   [`IsokineticDynamics`](@ref).
 
-The step size, inverse mass and micro steps per macro step are [`WalnutsParameters`](@ref),
-which [`WalnutsAdaptation`](@ref) tunes. Sample with [`KineticSamplers.init`](@ref),
-[`KineticSamplers.kernel_step`](@ref) and [`KineticSamplers.run`](@ref). Each step is one transition,
+The step size, inverse mass and micro steps per macro step are [`WalnutsParams`](@ref),
+which [`KineticSamplers.Adaptation`](@ref) tunes. Sample with [`KineticSamplers.init`](@ref),
+[`KineticSamplers.step!`](@ref) and [`KineticSamplers.run!`](@ref). Each step is one transition,
 whose `info` has fields `depth` (doublings kept), `trajectory_size` (`2^depth`),
 `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance statistic over macro steps),
 `leaf_failed` (whether a macro step failed) and `selected_index` (the position of the selected
@@ -156,6 +150,16 @@ function WALNUTS(;
         max_error, max_step_halvings, max_depth, uturn, min_depth, step_selection, dynamics
     )
 end
+
+default_adaptation(::WALNUTS, num_warmup, block) = (;
+    schedule = refit_stage(num_warmup; block),
+    rules = (; step_size = StepSize(), inverse_mass = LowRankMassAdaptation()),
+)
+
+# The state of WALNUTS does not depend on the kernel.
+refresh_chains!(rngs, state, target, old::KineticKernel{<:WALNUTS}, new) = state
+
+warmup_check(::WALNUTS, stats, adapter) = warn_unmoved(stats, block -> block.selected_index .!= 0)
 
 """
     start_momentum(dynamics, inv_mass, z)
@@ -219,17 +223,19 @@ end
 record_failures(::WALNUTS{T, R}) where {T, R} = R
 
 """
-    WalnutsParameters(step_size, inverse_mass; min_micro_steps=1)
+    WalnutsParams(step_size, inverse_mass; min_micro_steps=1)
+    WalnutsParams(params::WalnutsParams; step_size, inverse_mass, min_micro_steps)
 
 The tuned parameters of a WALNUTS transition: the macro step size, the inverse mass (a vector
 holding its diagonal, or a [`LowRankInverseMass`](@ref)), and the number of micro steps in the
-first attempt of each macro step.
+first attempt of each macro step. The second form copies `params` with the fields given
+replaced.
 """
-struct WalnutsParameters{T, V, I}
+struct WalnutsParams{T, V, I}
     step_size::T
     inverse_mass::V
     min_micro_steps::I
-    function WalnutsParameters{T, V, I}(step_size, inverse_mass, min_micro_steps) where {T, V, I}
+    function WalnutsParams{T, V, I}(step_size, inverse_mass, min_micro_steps) where {T, V, I}
         step_size isa Real && !(isfinite(step_size) && step_size > 0) &&
             throw(ArgumentError("step_size must be finite and positive, got $step_size"))
         min_micro_steps isa Integer && min_micro_steps < 1 &&
@@ -238,18 +244,23 @@ struct WalnutsParameters{T, V, I}
     end
 end
 
-WalnutsParameters(step_size, inverse_mass, min_micro_steps) = WalnutsParameters{
+WalnutsParams(step_size, inverse_mass, min_micro_steps) = WalnutsParams{
     typeof(step_size), typeof(inverse_mass), typeof(min_micro_steps),
 }(step_size, inverse_mass, min_micro_steps)
-WalnutsParameters(step_size, inverse_mass; min_micro_steps = 1) =
-    WalnutsParameters(step_size, inverse_mass, min_micro_steps)
+WalnutsParams(step_size, inverse_mass; min_micro_steps = 1) =
+    WalnutsParams(step_size, inverse_mass, min_micro_steps)
+
+WalnutsParams(
+    params::WalnutsParams; step_size = params.step_size, inverse_mass = params.inverse_mass,
+    min_micro_steps = params.min_micro_steps,
+) = WalnutsParams(step_size, inverse_mass, min_micro_steps)
 
 """
     WalnutsState(θ, logp, grad)
 
 A position `θ` with its log density `logp` and the gradient `grad` of the log density.
 """
-struct WalnutsState{V, T}
+struct WalnutsState{V, T} <: AbstractKineticState
     θ::V
     logp::T
     grad::V
@@ -283,16 +294,6 @@ function log_density_state(ℓ, θ)
     return WalnutsState(θ, logp, grad)
 end
 
-"""
-    NoAdaptation()
-
-Step-size adapter that ignores the acceptance statistics it receives.
-"""
-struct NoAdaptation end
-
-update(adapter::NoAdaptation, α) = adapter
-Base.copy(adapter::NoAdaptation) = adapter
-
 # Traced loops use `track_numbers = false`, so every number a loop updates starts from this.
 traced(x) = within_compile() ? promote_to_traced(x) : x
 
@@ -308,13 +309,19 @@ select(condition, a, b) = ifelse.(condition, a, b)
 """
     level_stack(x, T, levels)
 
-A matrix of element type `T` holding one vector like `x` per level in `levels`, read with
-`stack_level` and written with `set_stack_level!`. Each level's vector is contiguous: a column
-here, and a row for a Reactant-traced `x` (see `KineticSamplersReactantExt`).
+For each array of the position `x` (see `arrays`), an array of element type `T` holding one
+array like it per level in `levels`, made into a position like `x`; read with `stack_level` and
+written with `set_stack_level!`. Each level's array is contiguous: the levels are the trailing
+dimension here, and the leading one for a Reactant-traced array (see
+`KineticSamplersReactantExt`).
 """
-level_stack(x, T, levels) = similar(x, T, (axes(x, 1), levels))
-stack_level(stack, k) = stack[:, k]
-set_stack_level!(stack, k, x) = (stack[:, k] = x; nothing)
+level_stack(x, ::Type{T}, levels) where {T} = map_arrays(a -> levels_like(a, T, levels), x)
+stack_level(stack, k) = map_arrays(s -> level(s, k), stack)
+set_stack_level!(stack, k, x) = foreach((s, a) -> set_level!(s, k, a), leaves(stack), leaves(x))
+
+levels_like(a, T, levels) = similar_axes(axs -> (axs..., levels), a, T)
+level(s, k) = s[trailing_indices(s, k)...]
+set_level!(s, k, a) = (s[trailing_indices(s, k)...] = a; nothing)
 
 """
 Whether the trajectory from `(θ_old, ρ_old)` to `(θ_new, ρ_new)`, built in direction
@@ -377,28 +384,23 @@ const SEARCHING, REVERSING, SUCCEEDED, FAILED = 0, 1, 2, 3
 
 """
     macro_step(dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps,
-               max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp, opening_logp_drop)
+               max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp)
 
 One macro step of `dynamics` of size `h` from `(θ, ρ)` in direction `forward`, where `v = Σ ρ` is the
 velocity, `w` is `grad_velocity``(dynamics, inv_mass, grad)`, and `logp_pos` and `logp`
 are the log density and the joint log density at the start. Tries
 `min_micro_steps * 2^k` micro steps of size `h / 2^k` for `k = 0, 1, …, max_step_halvings - 1`
 until the joint log density changes by at most `max_error`, then checks from the end state with
-negated momentum that no coarser count would also pass. With a numeric
-`opening_logp_drop` (instead of `nothing`) the macro step is relaxed: a count passes unless
-the joint log density drops by more than `opening_logp_drop`, and reversibility is not
-checked.
+negated momentum that no coarser count would also pass.
 
 Returns `(ok, θ, ρ, v, grad, w, logp_pos, logp, α, num_grads)` where `ok` is false if no count
 passed or the passing count was not reversible (the returned state is then meaningless), and
-`α` is the acceptance statistic of the first attempt (`exp(-|ΔH|)`, or `min(1, exp(-ΔH))` when
-relaxed).
+`α` is the acceptance statistic of the first attempt, `exp(-|ΔH|)`.
 """
 function macro_step(
         dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings, θ,
-        ρ, v, grad, w, logp_pos, logp, opening_logp_drop
+        ρ, v, grad, w, logp_pos, logp
     )
-    relaxed = !isnothing(opening_logp_drop)
     signed_h = ifelse(forward, h, -h)
     max_num_steps = min_micro_steps * 2^(max_step_halvings - 1)
     num_steps = traced(copy(min_micro_steps))
@@ -416,13 +418,12 @@ function macro_step(
         )
         num_grads += num_steps
         energy_error = abs(logp_start - logp_try)
-        within = relaxed ? logp_start - logp_try <= opening_logp_drop :
-            energy_error <= max_error
+        within = energy_error <= max_error
         searching = phase == SEARCHING
         coarser_exists = num_steps > min_micro_steps
 
         first_attempt = searching & (num_steps == min_micro_steps)
-        α_try = relaxed ? min(one(logp_try), exp(logp_try - logp_start)) : exp(-energy_error)
+        α_try = exp(-energy_error)
         α = ifelse(first_attempt, ifelse(isfinite(α_try), α_try, zero(α_try)), α)
 
         found = searching & within
@@ -436,8 +437,7 @@ function macro_step(
 
         # While reversing, a coarser count passing from the end state means the search would
         # not have chosen this count, so the step is not reversible.
-        reversal_needed = coarser_exists & !relaxed
-        succeeded = ifelse(searching, within & !reversal_needed, !within & !coarser_exists)
+        succeeded = ifelse(searching, within, !within) & !coarser_exists
         failed = ifelse(searching, !within & (num_steps == max_num_steps), within)
         phase = ifelse(
             succeeded, SUCCEEDED,
@@ -556,24 +556,20 @@ function macro_step_randomized(
 end
 
 """
-    transition(draws, ℓ, alg::WALNUTS, inv_mass, h, min_micro_steps, state, adapter;
-               opening_logp_drop=nothing)
+    transition(draws, ℓ, alg::WALNUTS, inv_mass, h, min_micro_steps, state)
 
 One WALNUTS transition from `state` with macro step size `h`, inverse mass `inv_mass` (see
-[`WalnutsParameters`](@ref)) and `min_micro_steps` micro steps in the first attempt of each
+[`WalnutsParams`](@ref)) and `min_micro_steps` micro steps in the first attempt of each
 macro step. Random values come from `draws` (an `AbstractRNG` or a `ScriptedDraws`) in the order
-momentum, then per doubling a direction and the point-selection uniforms. The acceptance
-statistic of every macro step is passed to `update(adapter, α)`. A numeric
-`opening_logp_drop` relaxes every macro step (see `macro_step`).
+momentum, then per doubling a direction and the point-selection uniforms.
 
-Returns `(state′, adapter′, info)` with `info` fields `depth` (doublings kept),
+Returns `(state′, info)` with `info` fields `depth` (doublings kept),
 `trajectory_size` (`2^depth`), `num_macro_steps`, `num_grads`, `accept_stat` (mean acceptance
 statistic over macro steps), `leaf_failed` (whether a macro step failed) and `selected_index`
 (the position of the selected point in the orbit, in macro steps from the start).
 """
 function transition(
-        draws, ℓ, alg::WALNUTS, inv_mass, h, min_micro_steps, state::WalnutsState,
-        adapter; opening_logp_drop = nothing
+        draws, ℓ, alg::WALNUTS, inv_mass, h, min_micro_steps, state::WalnutsState
     )
     θ0, grad0, logp_pos0 = state.θ, state.grad, state.logp
     axes(θ0) == axes(grad0) == mass_axes(inv_mass) || throw(
@@ -594,7 +590,7 @@ function transition(
     T = typeof(logp0)
     (; max_error, max_step_halvings, max_depth) = alg
     generalized = alg.uturn isa GeneralizedUTurn
-    randomized = alg.step_selection isa RandomizedSelection && isnothing(opening_logp_drop)
+    randomized = alg.step_selection isa RandomizedSelection
 
     # The trajectory's backward and forward ends. The end being extended moves with each leaf.
     θ_bk, ρ_bk, v_bk, grad_bk = copy(θ0), copy(ρ0), copy(v0), copy(grad0)
@@ -610,7 +606,6 @@ function transition(
     log_ratio_bk, log_ratio_fw = traced(zero(T)), traced(zero(T))
     # The momentum at the end of the trajectory that the subtree being built extends.
     ρ_join, v_join = copy(ρ0), copy(v0)
-    adapter = copy(adapter)
     failure = failure_start(alg, θ0, ρ0, h)
 
     # Per level ℓ, the completed left half (2^(ℓ-1) leaves) of a subtree still being built.
@@ -658,14 +653,13 @@ function transition(
         else
             ok, θ_new, ρ_new, v_new, grad_new, w_new, logp_pos_new, logp_new, α, n = macro_step(
                 dynamics, ℓ, inv_mass, h, forward, max_error, min_micro_steps, max_step_halvings,
-                start..., opening_logp_drop
+                start...
             )
             log_ratio_new = zero(T)
             weight_new = logp_new
         end
         ρ_join = select(leaf == 0, select(forward, ρ_fw, ρ_bk), ρ_join)
         v_join = select(leaf == 0, select(forward, v_fw, v_bk), v_join)
-        adapter = update(adapter, α)
         num_macro_steps += 1
         num_grads += n
         sum_accept += α
@@ -791,7 +785,7 @@ function transition(
         accept_stat = sum_accept / num_macro_steps, leaf_failed,
         selected_index = index_select, failure_info(failure, leaf_failed)...,
     )
-    return WalnutsState(θ_select, logp_pos_select, grad_select), adapter, info
+    return WalnutsState(θ_select, logp_pos_select, grad_select), info
 end
 
 # The orbit ends at its first failed macro step, so the last macro step's start is the failure's.
@@ -809,20 +803,20 @@ failure_info(failure::NamedTuple, failed) = (;
 )
 
 """
-    KineticSamplers.replay_failure(ℓ, alg::WALNUTS, params::WalnutsParameters, θ, ρ, step;
-                           opening_logp_drop=nothing)
+    KineticSamplers.replay_failure(ℓ, alg::WALNUTS, params::WalnutsParams, θ, ρ, step)
 
 The macro step of signed size `step` from `(θ, ρ)` with `alg`'s deterministic step selection
-and `params`' inverse mass and micro steps, as recorded by `record_failures` (see
-[`WALNUTS`](@ref)); `opening_logp_drop` relaxes it as during an adaptation opening.
+and `params`' inverse mass and micro steps. `WALNUTS(; record_failures = true)` records these:
+each transition's `info` also holds `failure_θ`, `failure_ρ` and `failure_step`, the position,
+momentum and signed macro step size at the start of the macro step that failed, or NaN if none
+failed.
 
 Returns `(; ok, num_steps, energy_change)`: whether the macro step succeeds, and for each of the
 `max_step_halvings` attempts its number of micro steps and the change in the joint log density
 across it.
 """
 function replay_failure(
-        ℓ, alg::WALNUTS, params::WalnutsParameters, θ, ρ, step;
-        opening_logp_drop = nothing
+        ℓ, alg::WALNUTS, params::WalnutsParams, θ, ρ, step
     )
     alg.step_selection isa DeterministicSelection || throw(
         ArgumentError("replay_failure needs step_selection = DeterministicSelection()")
@@ -834,7 +828,7 @@ function replay_failure(
     ok = first(
         macro_step(
             dynamics, ℓ, inv_mass, abs(step), step > 0, alg.max_error, m,
-            alg.max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp, opening_logp_drop
+            alg.max_step_halvings, θ, ρ, v, grad, w, logp_pos, logp
         )
     )
     num_steps = [m * 2^k for k in 0:(alg.max_step_halvings - 1)]
@@ -845,24 +839,20 @@ function replay_failure(
     return (; ok, num_steps, energy_change)
 end
 
-function carried_step(rng, ℓ, alg::WALNUTS, params, state, ::Tuple{})
-    state, _, info = transition(
-        rng, ℓ, alg, params.inverse_mass, params.step_size,
-        params.min_micro_steps, state, NoAdaptation()
+function kernel_step(::WholeStep, rng, ℓ, alg::WALNUTS, params, state)
+    return transition(
+        rng, ℓ, alg, params.inverse_mass, params.step_size, params.min_micro_steps, state
     )
-    return state, info, ()
 end
 
-info_vectors(alg::WALNUTS, θ, indices) =
-    (;
-    depth = similar(θ, Int, indices), trajectory_size = similar(θ, Int, indices),
-    num_macro_steps = similar(θ, Int, indices), num_grads = similar(θ, Int, indices),
-    accept_stat = similar(θ, indices), leaf_failed = similar(θ, Bool, indices),
-    selected_index = similar(θ, Int, indices), failure_vectors(alg, θ, indices)...,
+step_single!(rng, state, ℓ, kernel::KineticKernel{<:WALNUTS}) =
+    step_in_place!(rng, state, ℓ, kernel)
+
+info_prototype(alg::WALNUTS, θ) = (;
+    depth = 0, trajectory_size = 0, num_macro_steps = 0, num_grads = 0,
+    accept_stat = zero(eltype(θ)), leaf_failed = false, selected_index = 0,
+    failure_info(alg, θ)...,
 )
 
-failure_vectors(alg, θ, indices) = record_failures(alg) ?
-    (;
-        failure_θ = similar(θ, (axes(θ, 1), indices)),
-        failure_ρ = similar(θ, (axes(θ, 1), indices)), failure_step = similar(θ, indices),
-    ) : (;)
+failure_info(alg, θ) = record_failures(alg) ?
+    (; failure_θ = similar(θ), failure_ρ = similar(θ), failure_step = zero(eltype(θ))) : (;)

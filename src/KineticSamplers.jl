@@ -16,27 +16,35 @@ using ReactantCore: @trace, promote_to_traced, within_compile
 @compat public WalnutsDynamics, EuclideanDynamics, IsokineticDynamics
 @compat public IsokineticIntegrator, Leapfrog, McLachlan, BAOAB
 @compat public MAMSRefresh, FullRefresh, LangevinRefresh
-@compat public WalnutsAdaptation, IsokineticAdaptation, PooledAdaptation
-@compat public TrajectoryRule, FixedTrajectory, AutocorrelationTrajectory
-@compat public DiagonalMassAdaptation, LowRankMassAdaptation, HistoryMassAdaptation,
-    HostMassAdaptation, HostMassStore, StiffDirections
-@compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton
-@compat public WalnutsParameters, IsokineticParameters, LowRankInverseMass
-@compat public WalnutsState, IsokineticState, Chains
-@compat public init, init_chains, run, kernel_step, parameters, chain, warmup, refit!, replay_failure
-@compat public check_energy, energy_statistics, BiasCheck, measure_bias, tune_step_size, RecordMoments,
-    RecordPositions, NoPositions
-@compat public metropolis_adjusted, stepping_style, OnePieceStep, LoopedStep, carried_step,
-    start_step, may_advance, advancing, advance_step, finish_step, initial_carry, info_vectors,
+@compat public TrajectoryRule, AutocorrelationTrajectory, VarianceTrajectory
+@compat public DiagonalMassAdaptation, LowRankMassAdaptation,
+    init_inverse_mass, fit_inverse_mass!!, fitted_mass, fit_trajectory_length, recorders,
+    InverseMassTuner, TrajectoryTuner,
+    StiffDirections
+@compat public DualAveraging, walnutpie_step_size_rule, EnergyNewton, StepSizeTuner, tune!!
+@compat public tuner, recording, fit!!, restart!!, adapted, restarts, online, report, fits, StepSize, MicroSteps,
+    step_size_statistic, VarianceMass, CurvatureCap
+@compat public Segment, refit_stage, trajectory_windows,
+    default_adaptation, Adaptation, refresh_chains!
+@compat public WalnutsParams, IsokineticParams, LowRankInverseMass, KineticKernel
+@compat public AbstractKineticState, WalnutsState, IsokineticState, AbstractKineticAdapter
+@compat public init, run!
+@compat public check_energy, energy_statistics, BiasCheck, measure_bias, tune_step_size
+@compat public init_buffer, init_buffers, record!, start_buffer!, storage, Device, Host, steps_buffer,
+    record_step!, RecordPositions, RecordGradients, RecordStats, RecordMoments, Recording
+@compat public metropolis_adjusted, stepping_style, WholeStep, SplitStep,
+    start_step, may_advance, advancing, advance_step, finish_step, info_prototype,
     draws_per_step, draw_momentum, draw_direction, draw_uniform
-@compat public KineticSampler, KineticState, step, step_warmup, warmup_done, getparams,
-    getstats, setparams!!, setparameters!!, warmup_history, initialize, to_host, to_backend
+@compat public step!, step_single!, init_adaptation, step_warmup!, warmup!, warmup_done,
+    warmup_check, step_size_target, getparams, getstats, setparams!!, warmup_history, recorded,
+    to_host, to_backend
 @compat public saved_generator, restore_generator!, restored_generator, SavedDeviceRNG
-@compat public Target, backend_rngs, batch_chains, has_hessian_vector_product,
+@compat public arrays, array_layout, from_arrays
+@compat public Target, backend_rngs, has_hessian_vector_product,
     logdensity_and_hessian_vector_product
 
+include("positions.jl")
 include("draws.jl")
-include("step_size.jl")
 include("inverse_mass.jl")
 include("samplers.jl")
 include("kernel.jl")
@@ -44,16 +52,18 @@ include("isokinetic.jl")
 include("sampling.jl")
 include("chains.jl")
 include("target.jl")
-include("stiff_directions.jl")
-include("low_rank_adaptation.jl")
-include("history_adaptation.jl")
-include("adaptation.jl")
-include("host_adaptation.jl")
-include("isokinetic_adaptation.jl")
-include("curvature.jl")
 include("batch_means.jl")
-include("pooled_adaptation.jl")
-include("interface.jl")
+include("recorders.jl")
+include("recording.jl")
+include("stiff_directions.jl")
+include("low_rank_fit.jl")
+include("curvature.jl")
+include("step_size.jl")
+include("tuners.jl")
+include("mass.jl")
+include("trajectory.jl")
+include("schedule.jl")
+include("warmup.jl")
 include("bias_check.jl")
 
 end

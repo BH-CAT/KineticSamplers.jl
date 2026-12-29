@@ -3,14 +3,17 @@
 
 A source of pre-drawn random values for a sampler, consumed in order:
 
-- one column of `normals` per momentum draw (standard normal, one entry per dimension),
+- one slice of `normals` along its last dimension per momentum draw (standard normal, one
+  entry per dimension): `normals` is a `d × n` matrix for vector positions, and for a position
+  made of several arrays (see [`KineticSamplers.arrays`](@ref)) a position like it whose arrays
+  have a trailing dimension of `n` draws,
 - one element of `directions` per trajectory doubling (`true` extends forward in time),
 - one element of `uniforms` per point selection (uniform on (0, 1)).
 
 Running out of any of the three streams throws an error. Under Reactant compilation the
 check cannot run inside the compiled program; call `check_draws` on the result instead.
 """
-struct ScriptedDraws{N <: AbstractMatrix, D <: AbstractVector, U <: AbstractVector, C <: AbstractVector}
+struct ScriptedDraws{N, D <: AbstractVector, U <: AbstractVector, C <: AbstractVector}
     normals::N
     directions::D
     uniforms::U
@@ -27,7 +30,7 @@ Throw an error if more values were requested from `source` than it holds.
 """
 function check_draws(source::ScriptedDraws)
     counts = Array(source.used)
-    available = (size(source.normals, 2), length(source.directions), length(source.uniforms))
+    available = (length(trailing_axis(source.normals)), length(source.directions), length(source.uniforms))
     for (name, used, n) in zip(("momentum", "direction", "uniform"), counts, available)
         used <= n || error("ScriptedDraws: $used $name draws requested but only $n available")
     end
@@ -47,18 +50,25 @@ end
 
 Return a vector of independent standard normal draws with the same axes as `θ`.
 """
-draw_momentum(rng::AbstractRNG, θ) = randn!(rng, similar(θ, float(eltype(θ))))
+draw_momentum(rng::AbstractRNG, θ) = map_arrays(a -> randn!(rng, similar(a, float(eltype(a)))), θ)
 
 function draw_momentum(source::ScriptedDraws, θ)
-    size(source.normals, 1) == length(θ) || throw(
+    draw_sizes = map(a -> Base.front(size(a)), leaves(source.normals))
+    draw_sizes == map(size, leaves(θ)) || throw(
         DimensionMismatch(
-            "ScriptedDraws: momentum draws have length $(size(source.normals, 1)) " *
-                "but θ has length $(length(θ))"
+            "ScriptedDraws: momentum draws have sizes $draw_sizes but θ has sizes " *
+                "$(map(size, leaves(θ)))"
         )
     )
-    k = next_index!(source, 1, size(source.normals, 2), "momentum")
-    column = source.normals[:, firstindex(source.normals, 2) + k - 1]
-    return copyto!(similar(θ, eltype(column)), column)
+    k = next_index!(source, 1, length(trailing_axis(source.normals)), "momentum")
+    return drawn_momentum(source, θ, k)
+end
+
+# The `k`-th momentum draw of `source`, with the axes of `θ`; `k` may be traced.
+function drawn_momentum(source, θ, k)
+    j = first(trailing_axis(source.normals)) + k - 1
+    draw(a, x) = copyto!(similar(a, eltype(x)), x[trailing_indices(x, j)...])
+    return rebuild_from(θ, map(draw, leaves(θ), leaves(source.normals)))
 end
 
 """
@@ -95,7 +105,7 @@ meaningless. `take` is a `Bool`, or traced under Reactant, where the draw is mas
 than branched on, so that a batched program has no branch per chain.
 """
 draw_momentum(source, θ, take::Bool) =
-    take ? draw_momentum(source, θ) : fill!(similar(θ, float(eltype(θ))), 0)
+    take ? draw_momentum(source, θ) : map_arrays(a -> fill!(similar(a, float(eltype(a))), 0), θ)
 draw_momentum(source, θ, take) = masked_momentum(source, θ, take)
 
 draw_uniform(source, ::Type{T}, take::Bool) where {T} = take ? draw_uniform(source, T) : zero(T)
@@ -109,9 +119,8 @@ function masked_index!(source::ScriptedDraws, stream, available, take)
 end
 
 function masked_momentum(source::ScriptedDraws, θ, take)
-    k = masked_index!(source, 1, size(source.normals, 2), take)
-    column = source.normals[:, firstindex(source.normals, 2) + k - 1]
-    return copyto!(similar(θ, eltype(column)), column)
+    k = masked_index!(source, 1, length(trailing_axis(source.normals)), take)
+    return drawn_momentum(source, θ, k)
 end
 
 function masked_uniform(source::ScriptedDraws, ::Type{T}, take) where {T}
