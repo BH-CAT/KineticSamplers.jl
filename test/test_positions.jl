@@ -767,11 +767,16 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             products = @jit KineticSamplers.negative_hessian_products(target)(Reactant.to_rarray(θ), Reactant.to_rarray(V))
             @test flat(KineticSamplers.to_host(products)) ≈ negative_hessian(quartic(identity), Θ[:, 1]) * vecs
 
-            estimate = KineticSamplers.measure_bias(
-                rngs, target, kernel, state, KineticSamplers.BiasCheck(; steps = 100, batch = 50)
+            programs = Set(keys(target.programs))
+            checked, rounds = KineticSamplers.tune_step_size(
+                rngs, target, kernel, state, KineticSamplers.BiasCheck(; steps = 100, batch = 50); max_rounds = 1
             )
-            @test isfinite(estimate.ratio)
+            @test isfinite(only(rounds).ratio)
             @test halves(state.θ) == halves(rΘ)
+            @test halves(checked.params.inverse_mass.stds) == halves(m.stds)
+            @test halves(checked.params.inverse_mass.vecs) == halves(m.vecs)
+            hlo = [string(Reactant.XLA.get_hlo_modules(p.exec)) for (key, p) in target.programs if !(key in programs)]
+            @test length(hlo) == 4 && !any(contains("all-gather"), hlo)
         end
     end
 

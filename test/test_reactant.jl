@@ -1555,6 +1555,7 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         @test KineticSamplers.host_leaf(tuned.step_size) == last(rounds).step_size < 0.4 && last(rounds).accepted
         @test tuned.step_size isa ConcreteRNumber
         @test KineticSamplers.getparams(state) isa Reactant.ConcreteRArray
-        @test length(target.programs) == programs + 1
+        # The block, the center of the moments, zeroed sums and their update.
+        @test length(target.programs) == programs + 4
     end
 end
