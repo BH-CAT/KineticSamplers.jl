@@ -649,9 +649,13 @@ to_host(tuner::InverseMassTuner) = deepcopy(
 )
 host_fit(fit) = fitted_mass(fit) === fit ? on_host(fit) : fit
 host_fit(fit::LowRankFit) = on_host(fit)
-function to_backend(target::Target, tuner::InverseMassTuner)
-    host = to_host(tuner)
-    return InverseMassTuner(
-        host.rule, host.longest, host.fit
-    )
-end
+
+# A fit of a rule of the user's stays on the host: only the rule knows where it reads it.
+arrays_on(backend, tuner::InverseMassTuner, like) = tuner
+arrays_on(
+    backend, tuner::InverseMassTuner{<:Union{VarianceMass, DiagonalMassAdaptation, LowRankMassAdaptation}}, like
+) = InverseMassTuner(tuner.rule, tuner.longest, arrays_on(backend, tuner.fit, like))
+
+# The summary of the stiff directions stays on the host: a fit moves the arrays it needs.
+arrays_on(backend, fit::LowRankFit, like) =
+    LowRankFit(arrays_on(backend, fit.inverse_mass, like), fit.hessian)

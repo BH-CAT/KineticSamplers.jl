@@ -334,15 +334,15 @@ end
         @test 0 < adapter.steps < adapter.segments[adapter.segment].segment.steps
         saved = (KineticSamplers.to_host(adapter), copy(state), copy.(rngs))
         expected = warmup!(rngs, adapter, state, ℓ)
-        resumed_adapter = KineticSamplers.to_backend(KineticSamplers.Target(ℓ), saved[1])
         resumed_state, resumed_rngs = saved[2], saved[3]
+        resumed_adapter = KineticSamplers.to_backend(KineticSamplers.Target(ℓ), saved[1], resumed_state)
         resumed = warmup!(resumed_rngs, resumed_adapter, resumed_state, ℓ)
         @test KineticSamplers.leaves(resumed.params) == KineticSamplers.leaves(expected.params)
         @test resumed_state.θ == state.θ
         @test warmup_history(resumed_adapter).tuned == warmup_history(adapter).tuned
     end
 
-    @testset "a tuner moved to the backend shares no mutable state with it" begin
+    @testset "a restored adapter shares no mutable state with its host copy" begin
         function mutables!(ids, x)
             (x isa Union{Symbol, String, Module, Function, Type} || isbits(x)) && return ids
             if ismutable(x)
@@ -360,9 +360,11 @@ end
         state = KineticSamplers.init(rngs, ℓ, kernel, Θ(3))
         adapter = init_adaptation(rngs, ℓ, kernel, Adaptation(600), state)
         foreach(_ -> step_warmup!(rngs, adapter, state, ℓ), 1:7)
-        target = KineticSamplers.Target(ℓ)
-        @testset "$name" for (name, tuner) in pairs(adapter.tuners)
-            @test isdisjoint(mutables(KineticSamplers.to_backend(target, tuner)), mutables(tuner))
+        host = KineticSamplers.to_host(adapter)
+        restored = KineticSamplers.to_backend(KineticSamplers.Target(ℓ), host, state)
+        @test isdisjoint(mutables(host), mutables(adapter))
+        @testset "$name" for name in fieldnames(typeof(host))
+            @test isdisjoint(mutables(getfield(restored, name)), mutables(getfield(host, name)))
         end
     end
 
@@ -730,7 +732,8 @@ end
             host_state, host_adapter, generators = deserialize(IOBuffer(saved[block]))
             r = [Xoshiro(1) for _ in 1:K]
             foreach(KineticSamplers.restore_generator!, r, generators)
-            return r, KineticSamplers.to_backend(target, host_state), KineticSamplers.to_backend(target, host_adapter)
+            state = KineticSamplers.to_backend(target, host_state, host_state.θ)
+            return r, state, KineticSamplers.to_backend(target, host_adapter, state)
         end
         function finished(r, state, adapter)
             warmup!(r, adapter, state, ℓ)

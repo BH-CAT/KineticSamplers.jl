@@ -230,8 +230,8 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
         at_save = KineticSamplers.recorded(saved_adapter)
         for _ in 1:2
             target = KineticSamplers.Target(ℓ)
-            resumed = KineticSamplers.to_backend(target, saved_adapter)
-            resumed_state = KineticSamplers.to_backend(target, saved_state)
+            resumed_state = KineticSamplers.to_backend(target, saved_state, saved_state.θ)
+            resumed = KineticSamplers.to_backend(target, saved_adapter, resumed_state)
             KineticSamplers.warmup!(copy.(saved_rngs), resumed, resumed_state, ℓ)
             @test KineticSamplers.recorded(resumed) == recorded
             @test same_state(resumed_state, state)
@@ -322,8 +322,8 @@ KineticSamplers.fit_trajectory_length(rule::ScriptedFit, alg, recorded, params) 
 
         @test !isnothing(saved)
         saved_rngs, saved_state, saved_adapter = saved
-        resumed = KineticSamplers.to_backend(KineticSamplers.Target(ℓ), saved_adapter)
-        resumed_state = KineticSamplers.to_backend(KineticSamplers.Target(ℓ), saved_state)
+        resumed_state = KineticSamplers.to_backend(KineticSamplers.Target(ℓ), saved_state, saved_state.θ)
+        resumed = KineticSamplers.to_backend(KineticSamplers.Target(ℓ), saved_adapter, resumed_state)
         KineticSamplers.warmup!(copy.(saved_rngs), resumed, resumed_state, ℓ)
         @test same_state(resumed_state, state)
         @test same_adapter(resumed, adapter)

@@ -262,10 +262,10 @@ report(kernel, tuner::MicroStepsTuner, stats) = (; value = getproperty(kernel.pa
 fits(tuner::StepSizeTuner) = tuner.caps
 
 to_host(tuner::StepSizeTuner) = deepcopy(tuner)
-to_backend(target::Target, tuner::StepSizeTuner) = to_host(tuner)
+arrays_on(backend, tuner::StepSizeTuner, like) = tuner
 
 to_host(tuner::MicroStepsTuner) = MicroStepsTuner{tuned_field(tuner)}(tuner.rule, tuner.total, tuner.count)
-to_backend(target::Target, tuner::MicroStepsTuner) = to_host(tuner)
+arrays_on(backend, tuner::MicroStepsTuner, like) = tuner
 
 named_statistic(::Adjusted, statistic) = (; acceptance = statistic)
 named_statistic(::Unadjusted, statistic) = (; energy_variance = statistic)

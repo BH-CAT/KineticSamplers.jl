@@ -606,37 +606,67 @@ serializes. To checkpoint a warmup, save the host copies of the adapter and the 
 with the generators (see [`KineticSamplers.saved_generator`](@ref)); continue with
 [`KineticSamplers.to_backend`](@ref) of the state and the adapter.
 """
-to_host(adapter::AdaptationState) = deepcopy(on_backend(to_host, to_host, adapter))
+to_host(adapter::AdaptationState) = deepcopy(
+    with_arrays(
+        adapter; kernel = to_host, tuner = to_host, trace = to_host,
+        recorders = record -> map_settings(to_host, record), recording = to_host
+    )
+)
 to_host(kernel::KineticKernel) = KineticKernel(kernel.alg, to_host(kernel.params))
 
 """
-    KineticSamplers.to_backend(target::Target, x)
+    KineticSamplers.to_backend(target::Target, state, Θ)
+    KineticSamplers.to_backend(target::Target, adapter, state)
 
-`x`, an adapter or a state from [`KineticSamplers.to_host`](@ref), on the backend of `target`,
-sharing no memory with `x`, so that one checkpoint can be resumed more than once.
+The chains' `state` or the `adapter` of a warmup, from [`KineticSamplers.to_host`](@ref), on the
+backend of `target`, sharing no memory with the copy it is made from, so that one checkpoint can
+be resumed more than once. The state is laid out on the devices like the positions `Θ`, which
+have the sizes of the state's and are placed as for [`KineticSamplers.init`](@ref); their values
+are not used. The adapter is laid out like the restored `state`.
 """
-to_backend(target::Target, x) = to_backend(target.backend, to_host(x))
-to_backend(target::Target, adapter::AdaptationState) =
-    on_backend(x -> to_backend(target.backend, x), t -> to_backend(target, t), to_host(adapter))
-
-# `adapter` with its device values moved by `move` and its tuners by `move_tuner`.
-function on_backend(move, move_tuner, adapter::AdaptationState)
-    moved = map(fieldnames(AdaptationState)) do name
-        x = getfield(adapter, name)
-        name === :kernel ? KineticKernel(x.alg, rebuild_from(x.params, map(l -> l isa AbstractArray ? move(l) : l, leaves(x.params)))) :
-            name === :tuners ? map(move_tuner, x) :
-            name === :segments ? map(r -> SegmentRun{tune_fields(r), fit_fields(r)}(r.segment, map(move_tuner, r.overrides), moved_recordings(move, r.held)), x) :
-            name === :held ? moved_recordings(move, x) :
-            name === :trace ? move(x) :
-            name === :record ? map_settings(move, x) :
-            name === :recordings ? Recording[on_backend(move, r) for r in x] :
-            name === :scratch ? Dict{Symbol, Recording}() : x
+function to_backend(target::Target, state::AbstractKineticState, Θ)
+    sizes(x) = map(size, leaves(x))
+    sizes(state.θ) == sizes(Θ) || throw(
+        DimensionMismatch(
+            "the state's positions have arrays of sizes $(sizes(state.θ)), but those to lay it " *
+                "out like have $(sizes(Θ))"
+        )
+    )
+    # Arrays that are not like the positions are replicated over the devices of `Θ`.
+    replicated(a) = similar_axes(_ -> axes(a), first(leaves(Θ)), eltype(a))
+    moved = map(fields(to_host(state))) do x
+        position_on(target.backend, x, sizes(x) == sizes(Θ) ? Θ : map_arrays(replicated, x))
     end
-    return AdaptationState(moved...)
+    return constructor(typeof(state))(moved...)
 end
 
+function to_backend(target::Target, adapter::AdaptationState, state)
+    (; backend) = target
+    like, info = one_position(state), chains_info(adapter.alg, state)
+    return with_arrays(
+        to_host(adapter);
+        kernel = kernel -> KineticKernel(kernel.alg, arrays_on(backend, kernel.params, like)),
+        tuner = tuner -> arrays_on(backend, tuner, like),
+        trace = x -> position_on(backend, x, init_buffer(BLOCK_STATS, state, info, adapter.block)),
+        recorders = record -> settings_on(backend, record, state),
+        recording = recording -> recording_on(backend, recording, state, info)
+    )
+end
 
-moved_recordings(move, held) = Dict{Symbol, Recording}(name => on_backend(move, r) for (name, r) in held)
+# `adapter` with each part that holds arrays replaced by the function of its name applied to it.
+function with_arrays(adapter::AdaptationState; kernel, tuner, trace, recorders, recording)
+    recordings(held) = Dict{Symbol, Recording}(name => recording(r) for (name, r) in held)
+    parts = (;
+        kernel = kernel(adapter.kernel), tuners = map(tuner, adapter.tuners),
+        segments = map(adapter.segments) do run
+            SegmentRun{tune_fields(run), fit_fields(run)}(run.segment, map(tuner, run.overrides), recordings(run.held))
+        end,
+        trace = trace(adapter.trace), record = recorders(adapter.record),
+        recordings = Recording[recording(r) for r in adapter.recordings],
+        held = recordings(adapter.held), scratch = Dict{Symbol, Recording}(),
+    )
+    return AdaptationState(map(name -> get(() -> getfield(adapter, name), parts, name), fieldnames(AdaptationState))...)
+end
 
 # Compiles, without running them, the block programs of every segment of `adapter` and the
 # restart of chains, and the programs of the fits.

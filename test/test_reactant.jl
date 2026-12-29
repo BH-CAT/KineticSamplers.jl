@@ -1120,8 +1120,8 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
 
         saved_rngs, saved_state, saved_adapter = saved
         @test !holds_device(saved_adapter)
-        resumed = KineticSamplers.to_backend(target, saved_adapter)
-        resumed_state = KineticSamplers.to_backend(target, saved_state)
+        resumed_state = KineticSamplers.to_backend(target, saved_state, saved_state.θ)
+        resumed = KineticSamplers.to_backend(target, saved_adapter, resumed_state)
         KineticSamplers.warmup!(saved_rngs, resumed, resumed_state, target)
         @test Set(keys(target.programs)) == compiled
         @test isequal(KineticSamplers.warmup_history(resumed), history)
@@ -1355,8 +1355,8 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
         saved_rngs, saved_state, saved_adapter = saved
         @test !holds_device(saved_adapter)
         resumed_target = KineticSamplers.Target(ℓ; backend = AutoReactant())
-        resumed = KineticSamplers.to_backend(resumed_target, saved_adapter)
-        resumed_state = KineticSamplers.to_backend(resumed_target, saved_state)
+        resumed_state = KineticSamplers.to_backend(resumed_target, saved_state, saved_state.θ)
+        resumed = KineticSamplers.to_backend(resumed_target, saved_adapter, resumed_state)
         KineticSamplers.warmup!(copy.(saved_rngs), resumed, resumed_state, resumed_target)
         @test isequal(KineticSamplers.warmup_history(resumed), history)
         @test Array(resumed_state.θ) == Array(state.θ)
@@ -1411,8 +1411,8 @@ program_kinds(target) = sort(collect(first.(keys(target.programs))))
             (state, adapter), generators = deserialize(IOBuffer(bytes))
             foreach(KineticSamplers.restore_generator!, rngs, generators)
             fresh = KineticSamplers.Target(ℓ; backend = AutoReactant())
-            state = KineticSamplers.to_backend(fresh, state)
-            adapter = KineticSamplers.to_backend(fresh, adapter)
+            state = KineticSamplers.to_backend(fresh, state, state.θ)
+            adapter = KineticSamplers.to_backend(fresh, adapter, state)
             KineticSamplers.warmup!(rngs, adapter, state, fresh)
             return state, adapter
         end
