@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>Writing a warmup · KineticSamplers.jl</title><meta name="title" content="Writing a warmup · KineticSamplers.jl"/><meta property="og:title" content="Writing a warmup · KineticSamplers.jl"/><meta property="twitter:title" content="Writing a warmup · KineticSamplers.jl"/><meta name="description" content="Documentation for KineticSamplers.jl."/><meta property="og:description" content="Documentation for KineticSamplers.jl."/><meta property="twitter:description" content="Documentation for KineticSamplers.jl."/><meta property="og:url" content="https://bh-cat.github.io/KineticSamplers.jl/warmups/"/><meta property="twitter:url" content="https://bh-cat.github.io/KineticSamplers.jl/warmups/"/><link rel="canonical" href="https://bh-cat.github.io/KineticSamplers.jl/warmups/"/><script data-outdated-warner src="../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL=".."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../assets/documenter.js"></script><script src="../search_index.js"></script><script src="../siteinfo.js"></script><script src="../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../assets/themeswap.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><div class="docs-package-name"><span class="docs-autofit"><a href="../">KineticSamplers.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../">Home</a></li><li><a class="tocitem" href="../api/">API</a></li><li><a class="tocitem" href="../warmup_api/">Warmup API</a></li><li><a class="tocitem" href="../adaptation/">The warmup</a></li><li class="is-active"><a class="tocitem" href>Writing a warmup</a><ul class="internal"><li><a class="tocitem" href="#A-diagonal-inverse-mass-from-growing-windows"><span>A diagonal inverse mass from growing windows</span></a></li><li><a class="tocitem" href="#Frequent-low-rank-fits"><span>Frequent low-rank fits</span></a></li><li><a class="tocitem" href="#Fitting-the-trajectory-length"><span>Fitting the trajectory length</span></a></li><li><a class="tocitem" href="#Running-a-loop"><span>Running a loop</span></a></li><li><a class="tocitem" href="#Warmups-in-the-style-of-other-samplers"><span>Warmups in the style of other samplers</span></a></li></ul></li><li><a class="tocitem" href="../extending/">Adding an algorithm</a></li><li><a class="tocitem" href="../stiff_modes/">Stiff modes in MCLMC</a></li><li><a class="tocitem" href="../halving/">Step halving in MCLMC</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li class="is-active"><a href>Writing a warmup</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>Writing a warmup</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/BH-CAT/KineticSamplers.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/BH-CAT/KineticSamplers.jl/blob/main/docs/src/warmups.md" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="Writing-a-warmup"><a class="docs-heading-anchor" href="#Writing-a-warmup">Writing a warmup</a><a id="Writing-a-warmup-1"></a><a class="docs-heading-anchor-permalink" href="#Writing-a-warmup" title="Permalink"></a></h1><p><a href="../warmup_api/#KineticSamplers.Adaptation"><code>Adaptation</code></a> runs a schedule of segments (see <a href="../adaptation/#The-warmup">The warmup</a>), and the last section below writes the warmups of other samplers as schedules. A warmup outside its scope (see <a href="../extending/#Adaptations">Adaptations</a>) is a loop over <a href="../api/#KineticSamplers.run!"><code>KineticSamplers.run!</code></a> with the tuners. The two loops below run any algorithm with a step size and an inverse mass, and adapt the step size after every <code>block</code> steps.</p><h2 id="A-diagonal-inverse-mass-from-growing-windows"><a class="docs-heading-anchor" href="#A-diagonal-inverse-mass-from-growing-windows">A diagonal inverse mass from growing windows</a><a id="A-diagonal-inverse-mass-from-growing-windows-1"></a><a class="docs-heading-anchor-permalink" href="#A-diagonal-inverse-mass-from-growing-windows" title="Permalink"></a></h2><p>As in Stan, each window but the first and last ends with a fit of the inverse mass, the variances of its draws shrunk toward <code>1e-3</code>. The fit is a mass rule (see <a href="../extending/#Mass-rules">Mass rules</a>): <code>recorders</code> names what it needs, here sums that stay on the chains&#39; backend, and <code>fit_inverse_mass!!</code> gets their results.</p><pre><code class="language-julia hljs">using KineticSamplers: KineticSamplers, RecordMoments
+
+struct ShrunkVariance end
+
+KineticSamplers.recorders(::ShrunkVariance, alg) = (; moments = RecordMoments())
+
+function KineticSamplers.fit_inverse_mass!!(::ShrunkVariance, target, recorded, previous)
+    (; sums, square_sums, steps) = recorded.moments    # d × K, d × K and K
+    n = sum(steps)
+    means = sum(sums; dims = 2) ./ n
+    variances = sum(square_sums; dims = 2) ./ n .- means .^ 2
+    return ((n .* variances .+ 5.0e-3) ./ (n + 5))[:, 1]
+end</code></pre><p><a href="../extending/#KineticSamplers.tuner"><code>KineticSamplers.tuner</code></a> makes a tuner of a rule for a params field. Each window gets a new <a href="../extending/#KineticSamplers.recording"><code>KineticSamplers.recording</code></a> of what the mass rule needs, which <a href="../extending/#KineticSamplers.fit!!"><code>KineticSamplers.fit!!</code></a> fits. The step-size tuner is updated after each block by <a href="../extending/#KineticSamplers.tune!!"><code>KineticSamplers.tune!!</code></a>, and <a href="../extending/#KineticSamplers.adapted"><code>KineticSamplers.adapted</code></a> writes the step size to sample with and restarts the tuner from it; it records nothing, so its recording is <code>nothing</code>. <code>windows</code> counts blocks:</p><pre><code class="language-julia hljs">using KineticSamplers: RecordStats, StepSize, adapted, fit!!, recording, run!, tune!!, tuner
+
+function windowed_warmup!(
+        rngs, target, kernel, state; block, windows = [15, 5, 10, 20, 40, 100, 10],
+        mass = ShrunkVariance(),
+    )
+    record = (; stats = RecordStats())
+    kernel, steps = tuner(StepSize(), :step_size, kernel, state, target)
+    kernel, masses = tuner(mass, :inverse_mass, kernel, state, target)
+    for (i, blocks) in enumerate(windows)
+        window = recording(masses, kernel, state)
+        for _ in 1:blocks
+            (; stats) = run!(rngs, target, kernel, state, block; record, recording = window)
+            kernel = tune!!(kernel, steps, stats)
+        end
+        kernel = adapted(kernel, steps, nothing, target)
+        if 1 &lt; i &lt; length(windows)
+            kernel = fit!!(kernel, masses, window, target)
+        end
+    end
+    return kernel
+end</code></pre><h2 id="Frequent-low-rank-fits"><a class="docs-heading-anchor" href="#Frequent-low-rank-fits">Frequent low-rank fits</a><a id="Frequent-low-rank-fits-1"></a><a class="docs-heading-anchor-permalink" href="#Frequent-low-rank-fits" title="Permalink"></a></h2><p>As in nutpie, this fits a <a href="../api/#KineticSamplers.LowRankInverseMass"><code>LowRankInverseMass</code></a> often, after the blocks in <code>fits</code>, from the draws and gradients at the ends of the newer half of the blocks so far. The rule&#39;s recorders ask for that half, so the tuner frees the older blocks. The kernel starts from a <code>LowRankInverseMass(diagonal; rank)</code>, whose rank the fits keep:</p><pre><code class="language-julia hljs">using KineticSamplers: LowRankMassAdaptation
+
+function low_rank_warmup!(
+        rngs, target, kernel, state; block, blocks = 200, fits = [10:2:60; 70:10:160],
+        mass = LowRankMassAdaptation(; record_every = block),
+    )
+    record = (; stats = RecordStats())
+    kernel, steps = tuner(StepSize(), :step_size, kernel, state, target)
+    kernel, masses = tuner(mass, :inverse_mass, kernel, state, target)
+    held = recording(masses, kernel, state)
+    for b in 1:blocks
+        (; stats) = run!(rngs, target, kernel, state, block; record, recording = held)
+        kernel = tune!!(kernel, steps, stats)
+        if b in fits
+            kernel = fit!!(kernel, masses, held, target)
+        end
+    end
+    return adapted(kernel, steps, nothing, target)
+end</code></pre><p>Either loop takes any mass rule. While a rule has too few draws, the inverse mass stays as it is.</p><h2 id="Fitting-the-trajectory-length"><a class="docs-heading-anchor" href="#Fitting-the-trajectory-length">Fitting the trajectory length</a><a id="Fitting-the-trajectory-length-1"></a><a class="docs-heading-anchor-permalink" href="#Fitting-the-trajectory-length" title="Permalink"></a></h2><p>An <a href="../api/#KineticSamplers.MCLMC"><code>MCLMC</code></a> kernel also has a trajectory length. After the low-rank loop, the tuner of a trajectory rule (see <a href="../warmup_api/#KineticSamplers.AutocorrelationTrajectory"><code>AutocorrelationTrajectory</code></a>) records a window of blocks at the adapted step size and inverse mass into its recording, and <code>fit!!</code> fits the trajectory length from it:</p><pre><code class="language-julia hljs">using KineticSamplers: AutocorrelationTrajectory
+
+function mclmc_warmup!(
+        rngs, target, kernel, state; block, window_blocks = 30,
+        trajectory = AutocorrelationTrajectory(),
+    )
+    kernel = low_rank_warmup!(rngs, target, kernel, state; block)
+    kernel, lengths = tuner(trajectory, :trajectory_length, kernel, state, target)
+    window = recording(lengths, kernel, state)
+    for _ in 1:window_blocks
+        run!(rngs, target, kernel, state, block; record = (;), recording = window)
+    end
+    return fit!!(kernel, lengths, window, target)
+end</code></pre><p>The step size of MCLMC does not depend on the trajectory length. That of <a href="../api/#KineticSamplers.MAMS"><code>MAMS</code></a> does, so a MAMS loop adapts the step size again after the fit.</p><p><code>run!</code> also takes a tuple of recordings, such as <code>recording = (recording(masses, kernel, state), recording(lengths, kernel, state))</code>, to feed two rules from the same blocks.</p><h2 id="Running-a-loop"><a class="docs-heading-anchor" href="#Running-a-loop">Running a loop</a><a id="Running-a-loop-1"></a><a class="docs-heading-anchor-permalink" href="#Running-a-loop" title="Permalink"></a></h2><p><code>Θ</code> is <code>d × K</code>, one starting position per column, and <code>ℓ</code> a LogDensityProblems log density with gradients:</p><pre><code class="language-julia hljs">using KineticSamplers: KineticKernel, WALNUTS, WalnutsParams, init
+using Random: Xoshiro
+
+d, K = size(Θ)
+kernel = KineticKernel(WALNUTS(), WalnutsParams(0.5, ones(d)))
+rngs = Xoshiro.(1:K)
+state = init(rngs, ℓ, kernel, Θ)
+kernel = windowed_warmup!(rngs, ℓ, kernel, state; block = 5)
+trace = run!(rngs, ℓ, kernel, state, 1000)</code></pre><p>A step of <a href="../api/#KineticSamplers.MCLMC"><code>MCLMC</code></a> is one integrator step rather than a trajectory, so it needs longer blocks:</p><pre><code class="language-julia hljs">using KineticSamplers: IsokineticParams, LowRankInverseMass, MCLMC
+
+inverse_mass = LowRankInverseMass(ones(d); rank = d)
+kernel = KineticKernel(MCLMC(), IsokineticParams(sqrt(d) / 4, sqrt(d), inverse_mass))
+state = init(rngs, ℓ, kernel, Θ)
+kernel = mclmc_warmup!(rngs, ℓ, kernel, state; block = 50)</code></pre><p>With Reactant, pass a <a href="../api/#KineticSamplers.Target"><code>Target</code></a> with the <code>AutoReactant</code> backend in place of <code>ℓ</code>.</p><p>Unlike an <a href="../warmup_api/#KineticSamplers.Adaptation"><code>Adaptation</code></a>, these loops do not limit the MCLMC step size by the curvature of the target. The low-rank loop keeps one step of every block, and holds the newer half of them in host memory, which grows with the warmup; in an <code>Adaptation</code>, the rule&#39;s spacing keeps about <code>⌈2 max_fit_draws / K⌉</code> steps per chain in each segment.</p><h2 id="Warmups-in-the-style-of-other-samplers"><a class="docs-heading-anchor" href="#Warmups-in-the-style-of-other-samplers">Warmups in the style of other samplers</a><a id="Warmups-in-the-style-of-other-samplers-1"></a><a class="docs-heading-anchor-permalink" href="#Warmups-in-the-style-of-other-samplers" title="Permalink"></a></h2><p>An <a href="../warmup_api/#KineticSamplers.Adaptation"><code>Adaptation</code></a> runs a schedule of segments, so the warmups of other samplers are schedules with rules. <code>whole</code> rounds a length to whole blocks:</p><pre><code class="language-julia hljs">using KineticSamplers: Adaptation, Segment, DualAveraging,
+    EnergyNewton, MAMS, MicroSteps, VarianceTrajectory, walnutpie_step_size_rule, init_adaptation, warmup!
+
+whole(steps, block) = block * max(1, round(Int, steps / block))</code></pre><p><strong>Stan.</strong> An initial buffer of 75 steps, windows that start at 25 steps and double, the last stretched to meet a terminal buffer of 50 steps, and below 150 steps a split of 15%, 75% and 10%, as Stan does. Each window ends with a fit of the regularized variances of its draws. Stan runs one chain at <code>block = 1</code>; with several chains, a block of 5 gives Stan&#39;s schedule in whole blocks.</p><pre><code class="language-julia hljs">function stan(N; block = 1)
+    init, term, base = 75, 50, 25
+    if init + term + base &gt; N
+        init, term = round(Int, 0.15N), round(Int, 0.1N)
+        base = N - init - term
+    end
+    windows, start, size, stop = Int[], init, base, N - term
+    while start &lt; stop
+        window = start + 3size &gt; stop ? stop - start : size
+        push!(windows, window)
+        start += window
+        size *= 2
+    end
+    return [
+        Segment(whole(init, block), :step_size);
+        [Segment(whole(w, block), :step_size, :inverse_mass) for w in windows];
+        Segment(whole(term, block), :step_size)
+    ]
+end
+
+stan_rules = (; inverse_mass = KineticSamplers.VarianceMass(), step_size = StepSize(DualAveraging()))</code></pre><p><code>stan(1000)</code> has segments of 75, 25, 50, 100, 200, 500 and 50 steps, the five windows adapting the inverse mass with the step size. For <a href="../api/#KineticSamplers.MCLMC"><code>MCLMC</code></a>, whose step is one integrator step, a longer warmup and a trajectory window follow: <code>[stan(10_000; block = 10); trajectory_windows(1500)]</code> with <code>trajectory_length = AutocorrelationTrajectory()</code>.</p><p><strong>BlackJAX MCLMC</strong> (<code>mclmc_find_L_and_step_size</code> with diagonal preconditioning and its ESS stage; <code>N</code> is the number of sampling steps). The second segment fits the inverse mass and then the trajectory length from the variances in the new preconditioned coordinates; the last fits it again from autocorrelation times:</p><pre><code class="language-julia hljs">blackjax_mclmc(N; block = 10) = [
+    Segment(whole(0.1N, block), :step_size),
+    Segment(whole(0.1N, block), :step_size, :inverse_mass, :trajectory_length),
+    Segment(whole(0.033N, block), :step_size),
+    Segment(
+        whole(0.1N, block), :trajectory_length;
+        trajectory_length = AutocorrelationTrajectory(; factor = 0.4, quantile = :mean),
+    ),
+]
+
+blackjax_mclmc_rules = (;
+    inverse_mass = KineticSamplers.VarianceMass(), trajectory_length = VarianceTrajectory(),
+    step_size = StepSize(EnergyNewton(); target = 5.0e-4),
+)</code></pre><p><strong>BlackJAX MAMS</strong> (<code>adjusted_mclmc_find_L_and_step_size</code> defaults): the trajectory length is two steps while the step size is tuned, and no trajectory rule runs:</p><pre><code class="language-julia hljs">blackjax_mams(N; block = 1) = [
+    Segment(whole(0.1N, block), :step_size),
+    Segment(whole(0.1N, block), :inverse_mass),
+    Segment(whole(0.1N, block), :step_size),
+]
+
+blackjax_mams_rules = (;
+    inverse_mass = KineticSamplers.VarianceMass(),
+    step_size = StepSize(DualAveraging(); target = 0.9, trajectory_steps = 2),
+)</code></pre><p><strong>nutpie-like.</strong> Frequent fits that only update the inverse mass, then a last stretch of step-size tuning:</p><pre><code class="language-julia hljs">nutpie(N) = [Segment(N - 150, :step_size, :inverse_mass; every = 10, restart = false), Segment(150, :step_size)]
+nutpie_rules = (; inverse_mass = KineticSamplers.DiagonalMassAdaptation())</code></pre><p><strong>walnutpie.</strong> One chain, a fit after every step, and the micro steps tuned as well; the last 100 steps tune the step size and micro steps for the final inverse mass:</p><pre><code class="language-julia hljs">walnutpie(N) = [
+    Segment(N - 100, :step_size, :min_micro_steps, :inverse_mass; every = 1, restart = false),
+    Segment(100, :step_size, :min_micro_steps),
+]
+walnutpie_rules = (;
+    step_size = StepSize(walnutpie_step_size_rule()),
+    inverse_mass = KineticSamplers.DiagonalMassAdaptation(), min_micro_steps = MicroSteps(),
+)</code></pre><p>Each runs as any other adaptation:</p><pre><code class="language-julia hljs">function adapted_kernel(alg, params, adaptation, Θ)
+    rngs = Xoshiro.(axes(Θ, 2))
+    kernel = KineticKernel(alg, params)
+    state = init(rngs, ℓ, kernel, Θ)
+    adapter = init_adaptation(rngs, ℓ, kernel, adaptation, state)
+    return warmup!(rngs, adapter, state, ℓ)
+end
+
+d = size(Θ, 1)
+walnuts, mclmc = WalnutsParams(0.5, ones(d)), IsokineticParams(sqrt(d) / 4, sqrt(d), ones(d))
+adapted_kernel(WALNUTS(), walnuts, Adaptation(stan(1000); stan_rules...), Θ[:, 1:1])
+adapted_kernel(MCLMC(), mclmc, Adaptation(blackjax_mclmc(2000); blackjax_mclmc_rules...), Θ[:, 1:1])
+adapted_kernel(
+    MAMS(), IsokineticParams(sqrt(d) / 5, sqrt(d), ones(d)),
+    Adaptation(blackjax_mams(1000); block = 1, blackjax_mams_rules...), Θ[:, 1:1]
+)
+adapted_kernel(WALNUTS(), walnuts, Adaptation(nutpie(1000); block = 10, nutpie_rules...), Θ)
+adapted_kernel(WALNUTS(), walnuts, Adaptation(walnutpie(500); block = 1, walnutpie_rules...), Θ[:, 1:1])</code></pre></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../adaptation/">« The warmup</a><a class="docs-footer-nextpage" href="../extending/">Adding an algorithm »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Tuesday 29 December 2026 14:15">Tuesday 29 December 2026</span>. Using Julia version 1.13.6.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
