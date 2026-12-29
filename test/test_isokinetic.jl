@@ -163,9 +163,11 @@ end
     end
 
     @testset "a velocity against the gradient survives rounding" begin
-        g = randn(Xoshiro(1), 5)
-        e = (1 / norm(g)) .* g
-        @test dot(-e, e) < -1
+        direction(g) = (1 / norm(g)) .* g
+        draws = [randn(Xoshiro(seed), 5) for seed in 1:100]
+        # Which directions have a computed length above 1 depends on the CPU.
+        g = draws[findfirst(g -> dot(direction(g), direction(g)) > 1, draws)]
+        e = direction(g)
         # δ = 20 makes ζ² far below the rounding error of u ⋅ e.
         new_u, k = KineticSamplers.isokinetic_velocity(-e, g, 20 * 4 / norm(g))
         @test isfinite(k)
