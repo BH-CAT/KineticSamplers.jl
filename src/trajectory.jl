@@ -464,4 +464,4 @@ report(kernel, tuner::TrajectoryTuner, stats) = (; value = kernel.params.traject
 fits(tuner::TrajectoryTuner) = tuner.reported
 
 to_host(tuner::TrajectoryTuner) = deepcopy(tuner)
-to_backend(target::Target, tuner::TrajectoryTuner) = to_host(tuner)
+arrays_on(backend, tuner::TrajectoryTuner, like) = tuner

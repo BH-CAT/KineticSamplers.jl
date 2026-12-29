@@ -646,6 +646,42 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         @test count(key -> first(key) === :fit, keys(target.programs)) == 1
     end
 
+    layouts(x) = map(a -> a.sharding.device_to_array_slices, filter(a -> !(a isa Number), KineticSamplers.leaves(x)))
+
+    # Runs the warmup to its end, returning the kernel and checkpoints from inside its third segment
+    # and from before its last block.
+    function saving_warmup!(rngs, adapter, state, target)
+        ends = cumsum([run.segment.steps for run in adapter.segments])
+        stops = (ends[2] + adapter.block, last(ends) - adapter.block)
+        saved = []
+        while !KineticSamplers.warmup_done(adapter)
+            kernel = KineticSamplers.step_warmup!(rngs, adapter, state, target)
+            adapter.total_steps in stops && push!(
+                saved, (map(KineticSamplers.saved_generator, rngs), map(KineticSamplers.to_host, (state, adapter))...)
+            )
+            KineticSamplers.warmup_done(adapter) && return kernel, saved
+        end
+    end
+
+    # Warmups resumed from `saved` on the split positions `rΘ` end as the one that reached `state`
+    # and `adapter`, in the same layouts, and compile nothing.
+    function test_resumes(saved, target, rΘ, state, adapter)
+        programs = Set(keys(target.programs))
+        @test length(saved) == 2
+        for (generators, host_state, host_adapter) in saved
+            rngs = map(KineticSamplers.restored_generator, generators)
+            resumed_state = KineticSamplers.to_backend(target, host_state, rΘ)
+            @test layouts(resumed_state) == layouts(state)
+            resumed = KineticSamplers.to_backend(target, host_adapter, resumed_state)
+            @test layouts(resumed.kernel.params.inverse_mass) == layouts(adapter.kernel.params.inverse_mass)
+            KineticSamplers.warmup!(rngs, resumed, resumed_state, target)
+            @test Set(keys(target.programs)) == programs
+            @test layouts(resumed.kernel.params.inverse_mass) == layouts(adapter.kernel.params.inverse_mass)
+            @test same_state(resumed_state, state) && same_adapter(resumed, adapter)
+        end
+        return nothing
+    end
+
     @testset "a compiled warmup keeps the layout of a split position: $name" for (name, (_, alg, params), mass, rules) in
         [warmups[2:3]; ("MAMS, Langevin", langevin, last(warmups)[3:4]...)]
         devices = Reactant.addressable_devices()
@@ -665,14 +701,16 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             kernel = KineticKernel(alg, params(partitioned(ones(d))))
             state = KineticSamplers.init(rngs, target, kernel, rΘ)
             adapter = KineticSamplers.init_adaptation(
-                rngs, target, kernel, diagonal_warmup(1000, 50, mass, rules), state; check = false
+                rngs, target, kernel, diagonal_warmup(1000, 50, mass, rules), state;
+                check = false, record = (; user = KineticSamplers.RecordMoments())
             )
             halves(x) = x.b.sharding.device_to_array_slices
             split_mass = [(1:2, 1:2), (1:2, 3:4)]
             @test halves(adapter.kernel.params.inverse_mass) == split_mass
             programs = Set(keys(target.programs))
-            kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
+            kernel, saved = saving_warmup!(rngs, adapter, state, target)
             @test Set(keys(target.programs)) == programs
+            test_resumes(saved, target, rΘ, state, adapter)
             @test halves(kernel.params.inverse_mass) == split_mass
             @test halves(state.θ) == halves(state.grad) == halves(rΘ)
             moments = KineticSamplers.recording(adapter.tuners.inverse_mass, kernel, state)
@@ -714,8 +752,9 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             halves(x) = x.b.sharding.device_to_array_slices
             split_stds, split_vecs = [(1:2, 1:2), (1:2, 3:4)], [(1:2, 1:2, 1:4), (1:2, 3:4, 1:4)]
             programs = Set(keys(target.programs))
-            kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
+            kernel, saved = saving_warmup!(rngs, adapter, state, target)
             @test Set(keys(target.programs)) == programs
+            test_resumes(saved, target, rΘ, state, adapter)
             m = kernel.params.inverse_mass
             @test halves(m.stds) == split_stds && halves(m.vecs) == split_vecs
             @test halves(state.θ) == halves(state.grad) == halves(rΘ)
@@ -745,8 +784,9 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             adapter = KineticSamplers.init_adaptation(rngs, target, kernel, adaptation, state; check = false)
             programs = Set(keys(target.programs))
             @test issubset((:curvature, :fit), first.(programs))
-            kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
+            kernel, saved = saving_warmup!(rngs, adapter, state, target)
             @test Set(keys(target.programs)) == programs
+            test_resumes(saved, target, rΘ, state, adapter)
             m = kernel.params.inverse_mass
             halves(x) = x.b.sharding.device_to_array_slices
             @test halves(m.stds) == [(1:2, 1:2), (1:2, 3:4)] && halves(m.vecs) == [(1:2, 1:2, 1:5), (1:2, 3:4, 1:5)]
@@ -814,6 +854,10 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             kept = adapter.held[:inverse_mass].blocks.draws
             @test all(x -> KineticSamplers.on_devices(x) == (storage isa KineticSamplers.Device), kept)
             storage isa KineticSamplers.Device && @test all(x -> map(s -> s[1:2], halves(x)) == [(1:2, 1:2), (1:2, 3:4)], kept)
+            host_state, host_adapter = map(KineticSamplers.to_host, (state, adapter))
+            restored = KineticSamplers.to_backend(target, host_adapter, KineticSamplers.to_backend(target, host_state, rΘ))
+            storage isa KineticSamplers.Device && @test map(layouts, restored.held[:inverse_mass].blocks.draws) == map(layouts, kept)
+            @test_throws "to lay it out like" KineticSamplers.to_backend(target, host_state, KineticSamplers.one_position(state))
             kernel = KineticSamplers.warmup!(rngs, adapter, state, target)
             @test Set(keys(target.programs)) == programs
             m = kernel.params.inverse_mass
@@ -841,6 +885,7 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
             kernel = KineticKernel(alg, params(LowRankInverseMass(partitioned(ones(d)); rank = 4)))
             rng = Xoshiro(1)
             state = KineticSamplers.init(rng, target, kernel, rθ)
+            @test layouts(KineticSamplers.to_backend(target, KineticSamplers.to_host(state), rθ)) == layouts(state)
             mass = KineticSamplers.LowRankMassAdaptation(; record_every = 50, discard = 0)
             record = KineticSamplers.recorders(mass, alg, kernel.params, θ)
             out = KineticSamplers.run!(rng, target, kernel, state, 20_000; record, block = 50)

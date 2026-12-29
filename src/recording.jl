@@ -177,19 +177,30 @@ blocks_array(x, ::Nothing, blocks) = Array{eltype(x)}(undef, size(x))
 blocks_array(x, k, blocks) =
     Array{eltype(x)}(undef, ntuple(j -> j == k ? blocks * size(x, j) : size(x, j), ndims(x)))
 
-# A recording that holds the host values of `recording` and its device values moved by `move`.
-on_backend(move, ::Nothing) = nothing
-function on_backend(move, recording::Recording)
-    (; recorders, block, steps, spacing, kept, dims) = recording
-    buffers = move(recording.buffers)
-    blocks = block == 0 ? recording.blocks : map(
-        (r, x, buffer) -> moved_blocks(move, storage(r), x, buffer), recorders, recording.blocks, buffers
-    )
-    return Recording(map_settings(move, recorders), block, steps, spacing, kept, dims, buffers, blocks)
+to_host(recording::Recording) = with_buffers(
+    (x, buffer) -> to_host(x), recording, map_settings(to_host, recording.recorders),
+    map(to_host, recording.buffers)
+)
+
+# The host copy `recording` on `backend`, laid out on the devices as a recording started from the
+# chains of `state`, whose steps give infos like `info`.
+function recording_on(backend, recording::Recording, state, info)
+    recorders = settings_on(backend, recording.recorders, state)
+    buffers = map(recorders[keys(recording.buffers)], recording.buffers) do recorder, buffer
+        position_on(backend, buffer, init_buffer(recorder, state, info, recording.block))
+    end
+    return with_buffers((x, buffer) -> position_on(backend, x, buffer), recording, recorders, buffers)
 end
 
-moved_blocks(move, storage, kept, buffer) = kept
-moved_blocks(move, ::DeviceBlocks, kept, buffer) = typeof(buffer)[move(x) for x in kept]
+# `recording` with the recorders `recorders`, the buffers `buffers`, none if it has not started,
+# and each block `x` that it keeps on the chains' backend replaced by `move(x, buffer)`.
+function with_buffers(move, recording::Recording, recorders, buffers)
+    (; block, steps, spacing, kept, dims) = recording
+    blocks = map(recorders[keys(buffers)], buffers, recording.blocks) do recorder, buffer, held
+        storage(recorder) isa DeviceBlocks ? typeof(buffer)[move(x, buffer) for x in held] : held
+    end
+    return Recording(recorders, block, steps, spacing, kept, dims, buffers, blocks)
+end
 
 # A host matrix of the size and element type of the device or host matrix `x`.
 host_matrix(x) = Array{eltype(x)}(undef, size(x))

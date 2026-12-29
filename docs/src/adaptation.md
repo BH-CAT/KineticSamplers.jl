@@ -165,9 +165,13 @@ end
 # In a new process, with generators of the same types:
 host_state, host_adapter, generators = deserialize("warmup.jls")
 foreach(restore_generator!, rngs, generators)
-state = to_backend(target, host_state)
-adapter = to_backend(target, host_adapter)
+state = to_backend(target, host_state, host_state.θ)
+adapter = to_backend(target, host_adapter, state)
 kernel = warmup!(rngs, adapter, state, target)
 ```
+
+If the positions are split over several devices, pass positions placed as those given to `init`
+in place of `host_state.θ`. The restored state is laid out like them, and the restored adapter
+like the state.
 
 [How the warmup works](@ref) describes the schedule and the rules in detail.

@@ -520,7 +520,7 @@ end
             for _ in 1:30
                 KineticSamplers.step_warmup!(rngs, adapter, state, target)
             end
-            adapter = KineticSamplers.to_backend(KineticSamplers.Target(target), KineticSamplers.to_host(adapter))
+            adapter = KineticSamplers.to_backend(KineticSamplers.Target(target), KineticSamplers.to_host(adapter), state)
             KineticSamplers.warmup!(rngs, adapter, state, target).params.inverse_mass
         end
         @test any(!=(1), first(fitted).vals)
