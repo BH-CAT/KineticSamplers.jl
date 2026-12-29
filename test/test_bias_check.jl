@@ -120,6 +120,55 @@ using KineticSamplers: MCLMC, IsokineticParams, LowRankInverseMass
         @test rest.accepted && rest.worst_variance.tolerance == KineticSamplers.BiasCheck().max_variance_bias
     end
 
+    @testset "the estimates follow the block means of the coupled runs, far from the origin too: $T, $mass" for T in
+            (Float64, Float32), mass in ("diagonal", "low rank")
+        μ, d, batch, blocks = T(100), 6, 25, 8
+        scales = T.(range(0.5, 2; length = d))
+        ℓ = CorrelatedGaussian(fill(μ, d), Diagonal(scales .^ 2))
+        Θ = μ .+ scales .* randn(Xoshiro(4), T, d, K)
+        vecs = Matrix(qr(randn(Xoshiro(6), T, d, 2)).Q)
+        inverse_mass = mass == "diagonal" ? scales .^ 2 : LowRankInverseMass(scales, vecs, T[1.5, 0.7])
+        # The scaled coordinates, followed by their projections on the directions of the mass.
+        to_monitored = Diagonal(1 ./ Float64.(scales))
+        mass == "low rank" && (to_monitored = [to_monitored; vecs' * to_monitored])
+        params(n) = IsokineticParams(T(1.5), T(5), inverse_mass, n)
+        state() = KineticSamplers.init(rngs(), ℓ, kernel(params(1)), Θ)
+        y1, y2, δ1, δ2 = let
+            coarse, fine = map((1, 2)) do n
+                _, trace = run_chains(rngs(), ℓ, MCLMC(), params(n), state(), batch * blocks; record = (; positions = KineticSamplers.RecordPositions()))
+                reshape(to_monitored * reshape(Float64.(trace.positions), d, :), :, batch, blocks * K)
+            end
+            center = mean(fine; dims = (2, 3))
+            unit_mean(x) = dropdims(mean(x; dims = 2); dims = 2)
+            first_moments, second_moments = map((identity, abs2)) do f
+                map(x -> unit_mean(f.(x .- center)), (coarse, fine))
+            end
+            (first_moments[2], second_moments[2], first_moments[1] - first_moments[2], second_moments[1] - second_moments[2])
+        end
+        v = vec(mean(y2; dims = 2))
+        se(x) = vec(std(x; dims = 2)) ./ sqrt(size(x, 2))
+        check = KineticSamplers.BiasCheck(; steps = batch * blocks, batch)
+        estimate = KineticSamplers.measure_bias(rngs(), ℓ, kernel(params(1)), state(), check)
+        rtol = T == Float64 ? 1.0e-8 : 1.0e-2
+        for (worst, δ, scale) in ((estimate.worst_mean, δ1, sqrt.(v)), (estimate.worst_variance, δ2, v))
+            bias = 4 / 3 .* vec(mean(δ; dims = 2)) ./ scale
+            j = argmax(abs.(bias))
+            @test worst.monitored == j
+            @test worst.bias ≈ bias[j] rtol = rtol
+            @test worst.se ≈ 4 / 3 * se(δ)[j] / scale[j] rtol = rtol
+        end
+    end
+
+    @testset "a run that reaches non-finite positions throws" begin
+        params = IsokineticParams(0.3, 10.0, ones(dim))
+        r = rngs()
+        state = started(r, params)
+        KineticSamplers.getparams(state)[3, 2] = NaN
+        @test_throws "the coupled runs of the bias check reached non-finite positions" KineticSamplers.measure_bias(
+            r, target, kernel(params), state, KineticSamplers.BiasCheck(; steps = 10, batch = 5)
+        )
+    end
+
     @testset "what follows a round" begin
         check = KineticSamplers.BiasCheck(; steps = 500, max_steps = 2000)
         round(; accepted = false, rejected = false, ratio = 0.5, excess = 0.2) =
