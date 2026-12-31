@@ -9,6 +9,8 @@ array sizes, so that the programs of a Reactant target compile once. A fit is th
 itself, on the host or on the chains' backend, or a value on the host that holds it with whatever
 else the next fit needs (see [`KineticSamplers.fitted_mass`](@ref)). By default it is a copy of
 `inverse_mass`.
+
+Experimental, as part of the interface of new mass rules (see [Mass rules](@ref)).
 """
 init_inverse_mass(rule, target, inverse_mass) = copy(inverse_mass)
 
@@ -24,7 +26,8 @@ the rule's own recorders (see [`KineticSamplers.recorders`](@ref)) under their n
 [`KineticSamplers.Recording`](@ref) returns them, and may hold others; in a
 warmup they are those of the segment's blocks since it started.
 
-A rule defines this method.
+A rule defines this method. It is experimental, as part of the interface of new mass rules (see
+[Mass rules](@ref)).
 """
 function fit_inverse_mass!! end
 
@@ -33,6 +36,8 @@ function fit_inverse_mass!! end
 
 The inverse mass of a fit of a mass rule (see [`KineticSamplers.fit_inverse_mass!!`](@ref)): `fit`
 itself by default. A rule whose fit holds more than the inverse mass adds a method.
+
+Experimental, as part of the interface of new mass rules (see [Mass rules](@ref)).
 """
 fitted_mass(fit) = fit
 
@@ -159,7 +164,8 @@ regularized toward the identity with weight `gamma`. Its eigenvalues between `1 
 and `eigval_cutoff` are set to 1; of the directions with the largest `|log λ|` it keeps as many as
 the rank holds, at most `max_wide` of them with `λ > 1` (`nothing`: no limit), and at most `d`, or
 `2 max_fit_draws` for `d > 2 max_fit_draws`. `hessian = HessianConditioning(...)` also shrinks the
-inverse mass along stiff directions, which take `hessian.directions` of the columns.
+inverse mass along stiff directions, which take `hessian.directions` of the columns; this keyword
+is experimental (see [`HessianConditioning`](@ref)).
 
 It records the positions, minus the chains' mean when a recording starts, and the gradients in
 element type `store_eltype` (by default that of the positions). The fits compute in at least

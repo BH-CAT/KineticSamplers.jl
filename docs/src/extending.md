@@ -188,6 +188,12 @@ fits
 
 ### Mass rules
 
+!!! warning "Experimental"
+    The interface for new mass rules may change in a minor release: the functions a rule defines,
+    what its recorders' results look like, and the requirements on its fits. The rules of the
+    package, such as [`LowRankMassAdaptation`](@ref), are not experimental, except for the
+    keyword `hessian`.
+
 A mass rule is any value with a method of [`fit_inverse_mass!!`](@ref), such as
 [`LowRankMassAdaptation`](@ref), the default, and fits the inverse mass at each fit of a segment
 that adapts `inverse_mass`. The rule names what it needs with its own

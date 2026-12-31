@@ -11,6 +11,10 @@ arrays have a trailing dimension of the directions. With a Reactant target the f
 under the rules of a log density. Without `hvp`, the fit takes the product from its
 [`KineticSamplers.Target`](@ref) (see [`KineticSamplers.has_hessian_vector_product`](@ref)).
 
+!!! warning "Experimental"
+    `HessianConditioning` and the keyword `hessian` of [`LowRankMassAdaptation`](@ref) may change
+    or be removed in a minor release.
+
 In the coordinates whitened by the estimate, a block of `block` orthonormal columns takes
 `iterations` steps of subspace iteration on the Hessians at `draws` of the held draws, evenly
 spaced: each step multiplies the block by each draw's Hessian and orthonormalizes the sum. The
