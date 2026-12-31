@@ -233,7 +233,7 @@ where a direction lies in that span to within about `√eps`.
 function outside_span(target, vecs, directions)
     T, k = eltype(vecs), chain_count(directions)
     # `X C` minus its projection on the span of `vecs`.
-    outside(X, C) = combined(target, T, (X, vecs), (C, -inner_products(target, vecs, X) * C))
+    outside(X, C) = combined(target, eltype(vecs), (X, vecs), (C, -inner_products(target, vecs, X) * C))
     first_pass = outside(directions, Matrix{T}(LinearAlgebra.I, k, k))
     residual = outside(first_pass, Matrix{T}(LinearAlgebra.I, k, k))
     E = symmetric_svd(inner_products(target, residual, residual))

@@ -115,8 +115,9 @@ release!(x) = foreach(release_array!, leaves(x))
 release_array!(a) = nothing
 
 # An uninitialized position like `like` with element type `T`, or with `n` columns.
-position_like(like, T) = map_arrays(a -> similar_axes(identity, a, T), like)
-columns_like(like, T, n) = map_arrays(a -> similar_axes(axs -> (axs..., Base.OneTo(n)), a, T), like)
+position_like(like, ::Type{T}) where {T} = map_arrays(a -> similar_axes(identity, a, T), like)
+columns_like(like, ::Type{T}, n) where {T} =
+    map_arrays(a -> similar_axes(axs -> (axs..., Base.OneTo(n)), a, T), like)
 
 # The target whose programs work on the arrays of `x` where they are.
 target_on(target, x) = on_devices(x) ? target : Target(nothing)
@@ -326,7 +327,7 @@ function estimate_low_rank(la, target, kept, picks, like, rank)
     buffers = map(x -> column_buffer(x, like, FIT_COLUMNS), kept)
     with_part(f, part) = with_columns(f, target, buffers, kept, view(picks, part), like)
 
-    unset(_) = position_like(like, T)
+    unset(_) = position_like(like, promote_type(eltype(like), Float64))
     moments = zeroed(target, (means = map(unset, kept), squares = map(unset, kept)))
     for part in parts
         with_part(part) do columns

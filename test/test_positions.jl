@@ -17,24 +17,24 @@ LogDensityProblems.logdensity_and_gradient(g::PartitionGaussian, θ) =
 
 # A Gaussian on a position like `σ` with precision `D⁻² - c u uᵀ`, `D = Diagonal(σ)`: the
 # direction `u` has a much larger variance than the rest.
-struct CorrelatedGaussian{S, T}
+struct WideDirectionGaussian{S, T}
     σ::S
     u::S
     c::T
 end
-function CorrelatedGaussian(σ)
+function WideDirectionGaussian(σ)
     u = σ ./ sqrt(sum(abs2, σ))
-    return CorrelatedGaussian(σ, u, 0.9 / sum(abs2, u .* σ))
+    return WideDirectionGaussian(σ, u, 0.9 / sum(abs2, u .* σ))
 end
-LogDensityProblems.dimension(g::CorrelatedGaussian) = length(g.σ)
-LogDensityProblems.capabilities(::Type{<:CorrelatedGaussian}) = LogDensityProblems.LogDensityOrder{1}()
-LogDensityProblems.logdensity(g::CorrelatedGaussian, θ) = (g.c * sum(g.u .* θ)^2 - sum(abs2, θ ./ g.σ)) / 2
-LogDensityProblems.logdensity_and_gradient(g::CorrelatedGaussian, θ) =
+LogDensityProblems.dimension(g::WideDirectionGaussian) = length(g.σ)
+LogDensityProblems.capabilities(::Type{<:WideDirectionGaussian}) = LogDensityProblems.LogDensityOrder{1}()
+LogDensityProblems.logdensity(g::WideDirectionGaussian, θ) = (g.c * sum(g.u .* θ)^2 - sum(abs2, θ ./ g.σ)) / 2
+LogDensityProblems.logdensity_and_gradient(g::WideDirectionGaussian, θ) =
     (LogDensityProblems.logdensity(g, θ), (g.c * sum(g.u .* θ)) .* g.u .- θ ./ g.σ .^ 2)
-correlated_covariance(g::CorrelatedGaussian) =
+correlated_covariance(g::WideDirectionGaussian) =
     (u = collect(g.u); inv(Diagonal(1 ./ collect(g.σ) .^ 2) - g.c * u * u'))
 
-# `CorrelatedGaussian` with the quartic term `-sum(θ .^ 4) / 12`, so that the Hessian depends on
+# `WideDirectionGaussian` with the quartic term `-sum(θ .^ 4) / 12`, so that the Hessian depends on
 # the position, and its own Hessian-vector product.
 struct QuarticGaussian{G}
     gaussian::G
@@ -364,10 +364,10 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         start(layout) = LowRankInverseMass(layout(ones(d)); rank = 4)
         scripts() = [scripted_draws(alg, d, 501, 70 + 3k) for k in 1:K]
         flat_state, flat_kernel, flat_adapter = warmed(
-            scripts(), CorrelatedGaussian(σ), KineticKernel(alg, params(start(identity))), adaptation, Θ
+            scripts(), WideDirectionGaussian(σ), KineticKernel(alg, params(start(identity))), adaptation, Θ
         )
         state, kernel, adapter = warmed(
-            map(s -> arranged(layout, s), scripts()), CorrelatedGaussian(layout(σ)),
+            map(s -> arranged(layout, s), scripts()), WideDirectionGaussian(layout(σ)),
             KineticKernel(alg, params(start(layout))), adaptation, layout(Θ)
         )
         m = kernel.params.inverse_mass
@@ -384,7 +384,7 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
         end
     end
 
-    quartic(layout) = QuarticGaussian(CorrelatedGaussian(layout(σ)))
+    quartic(layout) = QuarticGaussian(WideDirectionGaussian(layout(σ)))
     mclmc = KineticSamplers.MCLMC()
     factor(m) = stack(i -> KineticSamplers.unwhitened(m, Float64.(1:d .== i)), 1:d)
     whitened_curvature(m, x) =
@@ -467,8 +467,8 @@ Base.copy(s::ScriptedDraws) = ScriptedDraws(s.normals, s.directions, s.uniforms,
                 ("WALNUTS", samplers[1], (;)),
                 ("MCLMC, AutocorrelationTrajectory", samplers[2], (; trajectory_length = KineticSamplers.AutocorrelationTrajectory())),
             ], (what, layout) in [("vector", identity); layouts]
-        truth = diag(correlated_covariance(CorrelatedGaussian(σ)))
-        ℓl, rng = CorrelatedGaussian(layout(σ)), Xoshiro(3)
+        truth = diag(correlated_covariance(WideDirectionGaussian(σ)))
+        ℓl, rng = WideDirectionGaussian(layout(σ)), Xoshiro(3)
         mass = KineticSamplers.LowRankMassAdaptation()
         adaptation = KineticSamplers.Adaptation(
             2000; block = 10, inverse_mass = mass, step_size = KineticSamplers.StepSize(), rules...
