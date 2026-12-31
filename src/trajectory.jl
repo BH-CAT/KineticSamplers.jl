@@ -91,7 +91,7 @@ end
 
 
 # The columns of the inverse mass whose eigenvalue is not 1, whose projections (see
-# `window_projections`) the window keeps.
+# `monitored_coordinates`) the window keeps.
 projected_columns(inverse_mass::LowRankInverseMass) = findall(!isone, Array(inverse_mass.vals))
 projected_columns(inverse_mass::AbstractVector) = Int[]
 
@@ -100,7 +100,7 @@ projected_columns(inverse_mass::AbstractVector) = Int[]
 
 For each row of the `rows × n × K` array `x`, the integrated autocorrelation time of its `K`
 chains together by Stan's multi-chain estimate without rank normalization or splitting (the
-formula is in docs/src/adaptation.md), or `NaN` if the row does not vary.
+formula is in docs/src/warmup_internals.md), or `NaN` if the row does not vary.
 """
 function multichain_times(x)
     n, K = size(x, 2), size(x, 3)
@@ -298,10 +298,9 @@ function recorders(rule::AutocorrelationTrajectory, alg, params, Θ)
         center = map_arrays(y -> convert(Array{T}, y), chain_mean(Y))
         return (; rows = MonitoredMoments(center, inverse_mass, Batched()), stats)
     end
-    check_one_array(Θ, "AutocorrelationTrajectory with a number of coordinates")
-    d = size(Θ, 1)
+    d = sum(length, leaves(Θ)) ÷ chain_count(Θ)
     coordinates = unique(round.(Int, range(1, d; length = min(m, d))))
-    return (; rows = WindowCoordinates(coordinates, inverse_mass, Host()), stats)
+    return (; rows = WindowCoordinates(rows_by_array(Θ, coordinates), inverse_mass, Host()), stats)
 end
 
 function fit_trajectory_length(rule::AutocorrelationTrajectory, alg, recorded, params)
@@ -465,4 +464,4 @@ report(kernel, tuner::TrajectoryTuner, stats) = (; value = kernel.params.traject
 fits(tuner::TrajectoryTuner) = tuner.reported
 
 to_host(tuner::TrajectoryTuner) = deepcopy(tuner)
-to_backend(target::Target, tuner::TrajectoryTuner) = to_host(tuner)
+arrays_on(backend, tuner::TrajectoryTuner, like) = tuner

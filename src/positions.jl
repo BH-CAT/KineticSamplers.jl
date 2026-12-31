@@ -43,14 +43,15 @@ struct WholeArray end
 # same place in `ys`, which have the structure of `x`. It rebuilds `x` level by level, so that
 # inference holds for any number of leaves in all.
 map_arrays(f::F, x::Number, ys...) where {F} = f(x, ys...)
-map_arrays(f::F, x::AbstractArray, ys...) where {F} = map_layout(f, array_layout(x), x, ys...)
+map_arrays(f::F, x::AbstractArray, ys::Vararg{Any, N}) where {F, N} =
+    map_layout(f, array_layout(x), x, ys...)
 map_arrays(f::F, x::Union{Tuple, NamedTuple}, ys...) where {F} =
     map((vs...) -> map_arrays(f, vs...), x, ys...)
 map_arrays(f::F, x, ys...) where {F} = isempty(leaves(x)) ? x :
     constructor(typeof(x))(map((vs...) -> map_arrays(f, vs...), fields(x), map(fields, ys)...)...)
 
-map_layout(f::F, ::WholeArray, xs...) where {F} = f(xs...)
-map_layout(f::F, layout, xs...) where {F} =
+map_layout(f::F, ::WholeArray, xs::Vararg{Any, N}) where {F, N} = f(xs...)
+map_layout(f::F, layout, xs::Vararg{Any, N}) where {F, N} =
     from_arrays(layout, map((as...) -> map_arrays(f, as...), map(arrays, xs)...))
 
 # An uninitialized array of element type `T` on the backend of the array `a`, with the axes
@@ -67,6 +68,11 @@ trailing_axis(x) = (a = first(leaves(x)); axes(a, ndims(a)))
 trailing_slice(x, k) = map_arrays(a -> a[trailing_indices(a, k)...], x)
 
 chain_count(Θ) = length(trailing_axis(Θ))
+
+# `dot` and `norm` of positions, array by array: LinearAlgebra's methods index a position made of
+# several arrays one element at a time.
+position_dot(x, y) = sum(map(dot, leaves(x), leaves(y)))
+position_norm(x) = reduce(hypot, map(norm, leaves(x)))
 
 # The sums and means of the stacked values `x` over the chains, their trailing dimension.
 chain_sum(x) = map_arrays(a -> dropdims(sum(a; dims = ndims(a)); dims = ndims(a)), x)
@@ -88,10 +94,6 @@ one_position(Θ, ::AbstractVector) = map_arrays(a -> similar_axes(Base.front, a,
 host_positions(state) = map_arrays(a -> with_chains(Array(a), state.logp), state.θ)
 with_chains(a, ::AbstractArray{<:Any, 0}) = reshape(a, size(a)..., 1)
 with_chains(a, ::AbstractVector) = a
-
-check_one_array(θ, what) = array_layout(θ) isa WholeArray || throw(
-    ArgumentError("$what needs positions that are one array, got a $(nameof(typeof(θ)))")
-)
 
 # `x` with its arrays on `backend` and its numbers on the host. An array or position moved
 # there with the sizes of the position `like` is laid out on the devices as `like` is.

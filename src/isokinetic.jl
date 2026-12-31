@@ -326,7 +326,7 @@ function init(rng, ℓ, alg::AbstractIsokinetic, θ)
     return IsokineticState(state.θ, unit_vector(draw_momentum(rng, θ)), state.logp, state.grad)
 end
 
-unit_vector(z) = z ./ norm(z)
+unit_vector(z) = z ./ position_norm(z)
 
 select_state(condition, a::IsokineticState, b::IsokineticState) = IsokineticState(
     select(condition, a.θ, b.θ), select(condition, a.u, b.u),
@@ -350,11 +350,11 @@ end
 `Diagonal(sqrt.(inv_mass))` for a diagonal one), which takes a gradient to the whitened
 coordinates.
 """
-whitened(inv_mass::AbstractVector, x) = sqrt.(inv_mass) .* x
+whitened(inv_mass::AbstractVector, x) = map_arrays((a, m) -> sqrt.(m) .* a, x, inv_mass)
 
 function whitened(inv_mass::LowRankInverseMass, x)
     (; stds, vecs, vals) = inv_mass
-    y = stds .* x
+    y = map_arrays((a, s) -> s .* a, x, stds)
     return y .+ span_product(vecs, sqrt.(vals) .- 1, y)
 end
 
@@ -364,11 +364,11 @@ end
 `L u` (see `whitened`), which takes a velocity in the whitened coordinates to the
 original ones.
 """
-unwhitened(inv_mass::AbstractVector, u) = sqrt.(inv_mass) .* u
+unwhitened(inv_mass::AbstractVector, u) = whitened(inv_mass, u)
 
 function unwhitened(inv_mass::LowRankInverseMass, u)
     (; stds, vecs, vals) = inv_mass
-    return stds .* (u .+ span_product(vecs, sqrt.(vals) .- 1, u))
+    return map_arrays((x, y, s) -> s .* (x .+ y), u, span_product(vecs, sqrt.(vals) .- 1, u), stds)
 end
 
 """
@@ -386,10 +386,10 @@ isokinetic_velocity(inv_mass, u, grad, step) =
     isokinetic_velocity(u, whitened(inv_mass, grad), step)
 
 function isokinetic_velocity(u, g, step)
-    g_norm = norm(g)
+    g_norm = position_norm(g)
     e = ifelse(g_norm > 0, one(g_norm) / g_norm, zero(g_norm)) .* g
     # Rounding can put |u ⋅ e| above 1, which would make `stretch` negative.
-    ue = clamp(dot(u, e), -one(g_norm), one(g_norm))
+    ue = clamp(position_dot(u, e), -one(g_norm), one(g_norm))
     d1 = length(u) - 1
     δ = step * g_norm / d1
     ζ = exp(-δ)

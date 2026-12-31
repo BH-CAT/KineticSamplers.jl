@@ -8,9 +8,9 @@ mass or trajectory rule.
 
 The first call sets the length of the blocks, which every later call must have, and the chains'
 number, dimension and backend. A recorder with [`KineticSamplers.Host`](@ref)`()` storage has its
-blocks appended on the host, less the oldest that its `discard` leaves out; one with [`KineticSamplers.Device`](@ref)`()` storage accumulates over
-all the calls on the chains' backend, so its buffer must not have a steps dimension (a sum or a
-maximum).
+blocks appended on the host, less the oldest that its `discard` leaves out; one with
+[`KineticSamplers.Device`](@ref)`()` storage accumulates over all the calls on the chains'
+backend, so its buffer must not have a steps dimension (a sum or a maximum).
 """
 mutable struct Recording
     # With their settings on the chains' backend once started.
@@ -18,12 +18,12 @@ mutable struct Recording
     # The steps of a block (0 until started) and the steps per chain recorded.
     block::Int
     steps::Int
-    # The host keeps a block when the steps recorded pass a multiple of `spacing`; `kept`
-    # counts the blocks kept.
+    # A block is kept when the steps recorded pass a multiple of `spacing`; `kept` counts the
+    # blocks kept.
     spacing::Int
     kept::Int
     # The steps dimensions of the recorders' buffers (see `recording_dimensions`), their buffers
-    # for a block and the host copies of their blocks (see `host_blocks`).
+    # for a block and the copies kept of their blocks (see `kept_blocks`).
     dims::Any
     buffers::Any
     blocks::Any
@@ -31,7 +31,7 @@ end
 
 Recording(recorders::NamedTuple) = spaced_recording(recorders, 1)
 
-# A recording whose host copies keep one block per `spacing` steps.
+# A recording that keeps one block per `spacing` steps.
 function spaced_recording(recorders::NamedTuple, spacing)
     spacing >= 1 || throw(ArgumentError("the spacing must be at least 1, got $spacing"))
     return Recording(recorders, 0, 0, spacing, 0, (;), (;), (;))
@@ -62,7 +62,7 @@ function start_recording!(recording::Recording, backend, alg, state, n)
         info = chains_info(alg, state)
         recording.dims = recording_dimensions(record, state, info, n)
         recording.buffers = map(r -> init_buffer(r, state, info, n), record)
-        recording.blocks = map((r, b) -> host_blocks(storage(r), b, n), record, recording.buffers)
+        recording.blocks = map((r, b) -> kept_blocks(storage(r), b, n), record, recording.buffers)
         recording.recorders, recording.block = record, n
     end
     recording.block == n || throw(
@@ -85,7 +85,7 @@ function recording_dimensions(record, state, info, n)
     return NamedTuple{keys(record)}(dims)
 end
 
-storage_dimensions(::Host, name, one, two) = steps_dimensions(one, two, 2)
+storage_dimensions(::Union{Host, DeviceBlocks}, name, one, two) = steps_dimensions(one, two, 2)
 storage_dimensions(::Batched, name, one, two) = nothing
 function storage_dimensions(::Device, name, one, two)
     map(size, leaves(one)) == map(size, leaves(two)) || throw(
@@ -98,23 +98,28 @@ function storage_dimensions(::Device, name, one, two)
     return nothing
 end
 
-# What a recording keeps on the host of the blocks of `buffer` (of `n` steps), by the recorder's
-# storage: nothing for `Device()`, copies for `Host()`, and batch means for `Batched()`.
-host_blocks(::Device, buffer, n) = nothing
-host_blocks(::Host, buffer, n) = typeof(to_host(buffer))[]
-host_blocks(::Batched, buffer, n) = BatchMeans(n, float_copy(buffer.sums))
+# What a recording keeps of the blocks of `buffer` (of `n` steps), by the recorder's storage:
+# nothing for `Device()`, copies on the host for `Host()` and on the chains' backend for
+# `DeviceBlocks`, and batch means for `Batched()`.
+kept_blocks(::Device, buffer, n) = nothing
+kept_blocks(::Host, buffer, n) = typeof(to_host(buffer))[]
+kept_blocks(::DeviceBlocks, buffer, n) = typeof(buffer)[]
+kept_blocks(::Batched, buffer, n) = BatchMeans(n, float_copy(buffer.sums))
+
+keep!(storage, kept, buffer) = keep_host!(kept, buffer)
+keep!(::DeviceBlocks, kept, buffer) = push!(kept, map_arrays(copy, buffer))
 
 keep_host!(::Nothing, buffer) = nothing
 keep_host!(kept::AbstractVector, buffer) = push!(kept, to_host(buffer))
 
-# Counts the block that the buffers hold, and keeps it on the host if the spacing selects it.
+# Counts the block that the buffers hold, and keeps it if the spacing selects it.
 function keep_block!(recording::Recording)
     (; block, spacing) = recording
     recording.steps += block
     keeps_block(recording.steps, block, spacing) || return recording
     recording.kept += 1
     foreach(recording.recorders, recording.buffers, recording.blocks) do recorder, buffer, kept
-        keep_host!(kept, buffer)
+        keep!(storage(recorder), kept, buffer)
         drop_blocks!(kept, storage(recorder), recording.kept)
     end
     return recording
@@ -125,12 +130,24 @@ keeps_block(steps, block, spacing) = steps ÷ spacing > (steps - block) ÷ spaci
 
 # Drops from `kept` those of the first `blocks` blocks that the result leaves out.
 drop_blocks!(kept, storage, blocks) = nothing
-function drop_blocks!(kept, storage::Host, blocks)
+function drop_blocks!(kept, storage::Union{Host, DeviceBlocks}, blocks)
     while length(kept) > blocks - discarded_blocks(storage, blocks)
-        popfirst!(kept)
+        release!(popfirst!(kept))
     end
     return nothing
 end
+
+# Releases the device memory of the blocks of `recording`, which nothing may read afterward.
+release_blocks!(::Nothing) = nothing
+function release_blocks!(recording::Recording)
+    foreach(recording.recorders, recording.blocks) do recorder, kept
+        release_kept!(storage(recorder), kept)
+    end
+    return nothing
+end
+
+release_kept!(storage, kept) = nothing
+release_kept!(::DeviceBlocks, kept) = foreach(release!, kept)
 
 """
     KineticSamplers.recorded(recording::Recording)
@@ -160,12 +177,30 @@ blocks_array(x, ::Nothing, blocks) = Array{eltype(x)}(undef, size(x))
 blocks_array(x, k, blocks) =
     Array{eltype(x)}(undef, ntuple(j -> j == k ? blocks * size(x, j) : size(x, j), ndims(x)))
 
-# A recording that holds the host values of `recording` and its device values moved by `move`.
-on_backend(move, ::Nothing) = nothing
-on_backend(move, recording::Recording) = Recording(
-    map_settings(move, recording.recorders), recording.block, recording.steps,
-    recording.spacing, recording.kept, recording.dims, move(recording.buffers), recording.blocks
+to_host(recording::Recording) = with_buffers(
+    (x, buffer) -> to_host(x), recording, map_settings(to_host, recording.recorders),
+    map(to_host, recording.buffers)
 )
+
+# The host copy `recording` on `backend`, laid out on the devices as a recording started from the
+# chains of `state`, whose steps give infos like `info`.
+function recording_on(backend, recording::Recording, state, info)
+    recorders = settings_on(backend, recording.recorders, state)
+    buffers = map(recorders[keys(recording.buffers)], recording.buffers) do recorder, buffer
+        position_on(backend, buffer, init_buffer(recorder, state, info, recording.block))
+    end
+    return with_buffers((x, buffer) -> position_on(backend, x, buffer), recording, recorders, buffers)
+end
+
+# `recording` with the recorders `recorders`, the buffers `buffers`, none if it has not started,
+# and each block `x` that it keeps on the chains' backend replaced by `move(x, buffer)`.
+function with_buffers(move, recording::Recording, recorders, buffers)
+    (; block, steps, spacing, kept, dims) = recording
+    blocks = map(recorders[keys(buffers)], buffers, recording.blocks) do recorder, buffer, held
+        storage(recorder) isa DeviceBlocks ? typeof(buffer)[move(x, buffer) for x in held] : held
+    end
+    return Recording(recorders, block, steps, spacing, kept, dims, buffers, blocks)
+end
 
 # A host matrix of the size and element type of the device or host matrix `x`.
 host_matrix(x) = Array{eltype(x)}(undef, size(x))

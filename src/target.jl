@@ -144,13 +144,13 @@ end
 """
     KineticSamplers.negative_hessian_products(target::KineticSamplers.Target)
 
-The function `(θ, V) ->` the Hessian of the negative log density of `target` at `θ` times each
-column of the matrix `V`, with `θ`, `V` and the result on the host. On the host it takes
-[`KineticSamplers.logdensity_and_hessian_vector_product`](@ref) one column at a time. With
-Reactant it runs one compiled program per type and shape of `θ` and `V`, kept in the target, on
-the products of the log density if it has them (see
-[`KineticSamplers.has_hessian_vector_product`](@ref)), and otherwise on forward-mode
-differentiation with Enzyme of its gradient, in the mode of
+The function `(θ, V) ->` the Hessian of the negative log density of `target` at the position `θ`
+times each direction of `V`, a position whose arrays have a trailing dimension of the directions
+(for a vector `θ`, the columns of a matrix). On the host it takes
+[`KineticSamplers.logdensity_and_hessian_vector_product`](@ref) one direction at a time. With
+Reactant it is called inside a compiled program and batches the directions, with the products of
+the log density if it has them (see [`KineticSamplers.has_hessian_vector_product`](@ref)), and
+otherwise forward-mode differentiation with Enzyme of its gradient, in the mode of
 `KineticSamplers.forward_mode`.
 """
 function negative_hessian_products(target::Target{<:Any, Nothing})
@@ -159,11 +159,11 @@ function negative_hessian_products(target::Target{<:Any, Nothing})
         ArgumentError(
             "the log density has no Hessian-vector product: it defines no method of " *
                 "KineticSamplers.logdensity_and_hessian_vector_product and its capabilities " *
-                "are $(capabilities(ℓ)); pass `hvp` to StiffDirections"
+                "are $(capabilities(ℓ)); pass `hvp` to HessianConditioning"
         )
     )
-    product(θ, v) = last(logdensity_and_hessian_vector_product(ℓ, θ, v))
-    return (θ, V) -> -stack(v -> product(θ, v), eachcol(V))
+    product(θ, v) = -last(logdensity_and_hessian_vector_product(ℓ, θ, v))
+    return (θ, V) -> stack_chains(map(k -> product(θ, trailing_slice(V, k)), trailing_axis(V)))
 end
 
 init_state(rng, target::Target{<:Any, Nothing}, alg, Θ) = start_state(rng, target.ℓ, alg, Θ)

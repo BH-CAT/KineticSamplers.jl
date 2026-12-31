@@ -11,9 +11,10 @@ deviations, and of its variance, relative to it. The default tolerances are the 
 errors of a mean and of a variance (of a Gaussian) from `ess` independent draws, so a bias
 within them is no larger than the noise of an estimate from that effective sample size.
 
-The coordinates `focus` and the directions of a low-rank inverse mass form a second group, with
-the tolerances `focus_mean_bias` and `focus_variance_bias`, by default the Monte Carlo errors at
-`focus_ess`. A tighter tolerance there suits the few quantities, such as hyperparameters and the
+The coordinates `focus`, indices into one chain's position (for a position made of several
+arrays, in the order of its arrays), and the directions of a low-rank inverse mass form a second
+group, with the tolerances `focus_mean_bias` and `focus_variance_bias`, by default the Monte
+Carlo errors at `focus_ess`. A tighter tolerance there suits the few quantities, such as hyperparameters and the
 slowest directions, whose bias matters at the effective sample size of the whole run, while the
 many other coordinates keep the looser one. `tune_step_size` doubles the length of a round's
 coupled runs, up to `max_steps`, while the round can neither accept nor reject its step size.
@@ -115,7 +116,7 @@ function tune_step_size(
     isnothing(max_total_steps) || max_total_steps > 0 || throw(
         ArgumentError("max_total_steps must be positive or nothing, got $max_total_steps")
     )
-    params = with_substeps(to_host(kernel.params), 1)
+    params = placed_params(target, kernel.params, chains)
     tuned(chains, params) = KineticKernel(alg, to_backend(target.backend, params))
     rounds = NamedTuple[]
     steps = check.steps
@@ -194,7 +195,8 @@ estimate is resolved and within its tolerance, and otherwise does neither.
 - `accepted`, `rejected`;
 - `ratio`: the largest `|estimate| / tolerance`;
 - `excess`: the largest `(|estimate| - margin) / tolerance`;
-- `worst_mean`, `worst_variance`: the coordinate, estimate, standard error and tolerance of
+- `worst_mean`, `worst_variance`: the coordinate (`monitored`, an index as in `focus`, or past
+  the dimension that of a direction), estimate, standard error and tolerance of
   the mean and variance estimates nearest their tolerances;
 - `unresolved_means`, `unresolved_variances`: the counts of unresolved estimates.
 
@@ -205,7 +207,9 @@ function measure_bias(
         rngs, ℓ, kernel::KineticKernel{<:MCLMC}, state, check::BiasCheck;
         substeps = 1, steps = check.steps
     )
-    _, estimate = coupled_bias(rngs, ℓ, kernel.alg, to_host(kernel.params), state, check; substeps, steps)
+    target = as_target(ℓ)
+    params = placed_params(target, kernel.params, state)
+    _, estimate = coupled_bias(rngs, target, kernel.alg, params, state, check; substeps, steps)
     return estimate
 end
 
@@ -218,62 +222,97 @@ function coupled_bias(
             "steps must be a multiple of the batch $(check.batch) of at least 2 batches, got $steps"
         )
     )
-    target = as_target(target)
     rngs = backend_rngs(target.backend, rngs)
     chains, moments = coupled_moments(rngs, target, alg, params, chains, substeps, check, steps)
-    d = size(chains.θ, 1)
-    return chains, (; substeps, bias_estimates(moments..., check, d)...)
+    return chains, (; substeps, bias_estimates(moments, check, state_dimension(chains))...)
 end
 
-with_substeps(params::IsokineticParams, n) =
-    IsokineticParams(params.step_size, params.trajectory_length, params.inverse_mass, n)
+# `params` with one substep, its other numbers on the host, and its inverse mass on the backend of
+# `target`, laid out as `chains`.
+placed_params(target, params::IsokineticParams, chains) = IsokineticParams(
+    host_leaf(params.step_size), host_leaf(params.trajectory_length),
+    arrays_on(target.backend, params.inverse_mass, one_position(chains))
+)
 
-# The monitored moments of each chain and block (`J × K × blocks`) of `steps` steps of
-# `chains` with `n` substeps and of the same steps with `2n` substeps, from copies of the same
-# generators, and the chains after the second.
+# The moments that `bias_estimates` takes, of `steps` steps of `chains` with `n` substeps and of the
+# same steps with `2n` substeps, from copies of the same generators, and the chains after the second.
 function coupled_moments(rngs, target, alg, params, chains, n, check, steps)
     coarse_rngs = map(copy, rngs)
     coarse = copy(chains)
-    (; backend) = target
     coarse_kernel, fine_kernel =
-        map(m -> KineticKernel(alg, to_backend(backend, with_substeps(params, m))), (n, 2n))
-    record = settings_on(backend, (; moments = MonitoredMoments(nothing, params.inverse_mass, Host())), chains)
+        map(m -> KineticKernel(alg, to_backend(target.backend, IsokineticParams(params; substeps = m))), (n, 2n))
+    inverse_mass = with_own_vals(params.inverse_mass)
+    center = one_position(monitored_like(inverse_mass, chains.θ, chains.logp), chains.logp)
+    run_fit!(monitored_mean!, target, center, inverse_mass, chains.θ)
+    record = (; moments = MonitoredMoments(center, inverse_mass, Host()))
     coarse_trace = init_buffers(record, coarse, alg, check.batch)
     fine_trace = init_buffers(record, chains, alg, check.batch)
+    sums = zeroed(target, coupled_sums(center))
     blocks = steps ÷ check.batch
-    sums = map(_ -> Array{Float64, 3}[], 1:4)
     for _ in 1:blocks
         run_block!(coarse_rngs, coarse, target, coarse_kernel, record, coarse_trace, 0, check.batch)
         run_block!(rngs, chains, target, fine_kernel, record, fine_trace, 0, check.batch)
-        for (s, x) in zip(
-                sums, (
-                    coarse_trace.moments.sums, coarse_trace.moments.square_sums,
-                    fine_trace.moments.sums, fine_trace.moments.square_sums,
-                )
-            )
-            push!(s, reshape(Array{Float64}(x) ./ check.batch, size(x)..., 1))
-        end
+        run_fit!(add_coupled!, target, sums, coarse_trace.moments, fine_trace.moments, check.batch)
     end
-    return chains, map(s -> reduce((a, b) -> cat(a, b; dims = 3), s), sums)
+    units = blocks * state_chains(chains)
+    moments = map(x -> host_rows(x) ./ units, sums)
+    foreach(release!, (coarse, center, coarse_trace, fine_trace, sums))
+    return chains, (; moments..., units)
 end
 
-# The bias estimates of the coarse run from the moments of the coarse and fine runs, with the
-# chains and blocks as units. The rows are the `d` coordinates followed by the directions of a
+# Reactant cannot compile an array on one device given twice beside split arrays, as the `vals` of
+# the kernel and of the recorder would be.
+with_own_vals(inverse_mass::AbstractVector) = inverse_mass
+with_own_vals(m::LowRankInverseMass) = LowRankInverseMass(m.stds, m.vecs, copy(m.vals))
+
+function monitored_mean!(center, inverse_mass, Θ)
+    convert_position!(center, chain_mean(monitored_coordinates(inverse_mass, Θ)))
+    return nothing
+end
+
+# Uninitialized sums over the chains and blocks (the units), each like the monitored coordinates
+# `center` of one chain. For a unit's means `y₁`, `y₂` of a coordinate and of its square in the fine
+# run, and their differences `δ₁`, `δ₂` of the coarse run from the fine: the sums of `y₁`, `y₂`,
+# `δ₁`, `δ₂`, `δ₁²`, `δ₂²` and `δ₁δ₂`.
+function coupled_sums(center)
+    uninitialized() = position_like(center, Float64)
+    return (;
+        y1 = uninitialized(), y2 = uninitialized(), δ1 = uninitialized(), δ2 = uninitialized(),
+        δ11 = uninitialized(), δ22 = uninitialized(), δ12 = uninitialized(),
+    )
+end
+
+# Adds to `sums` a block of `batch` steps of each chain, from the block's `MonitoredMoments` of the
+# coarse and fine runs.
+function add_coupled!(sums, coarse, fine, batch)
+    T = eltype(first(leaves(sums)))
+    unit_means(x) = map_arrays(a -> as_eltype(T, a) ./ batch, x)
+    products(x, y) = map_arrays((a, b) -> a .* b, x, y)
+    y1, y2 = unit_means(fine.sums), unit_means(fine.square_sums)
+    δ1 = map_arrays((a, b) -> a .- b, unit_means(coarse.sums), y1)
+    δ2 = map_arrays((a, b) -> a .- b, unit_means(coarse.square_sums), y2)
+    units = (; y1, y2, δ1, δ2, δ11 = products(δ1, δ1), δ22 = products(δ2, δ2), δ12 = products(δ1, δ2))
+    foreach((s, x) -> add_leaves!(s, chain_sum(x)), sums, units)
+    return nothing
+end
+
+# The entries of `x`, array after array, in one host vector.
+host_rows(x) = reduce(vcat, map(vec, leaves(float_copy(x))))
+
+# The bias estimates of the coarse run from the means over the `units` chains and blocks of the
+# quantities of `coupled_sums`. The rows are the `d` coordinates followed by the directions of a
 # low-rank inverse mass; the directions and `check.focus` form the focus group.
 const BIAS_MARGIN_LEVEL = 0.01
 
-function bias_estimates(coarse1, coarse2, fine1, fine2, check, d)
-    units = size(fine1, 2) * size(fine1, 3)
-    unit_rows(x) = reshape(x, size(x, 1), units)
-    a1, a2, b1, b2 = map(unit_rows, (coarse1, coarse2, fine1, fine2))
-    all(x -> all(isfinite, x), (a1, a2, b1, b2)) ||
+function bias_estimates(moments, check, d)
+    (; y1, y2, δ1, δ2, δ11, δ22, δ12, units) = moments
+    all(x -> all(isfinite, x), (y1, y2, δ1, δ2, δ11, δ22, δ12)) ||
         error("the coupled runs of the bias check reached non-finite positions")
-    row_mean(x) = vec(sum(x; dims = 2)) ./ size(x, 2)
-    row_se(x) = sqrt.(vec(sum(abs2, x .- row_mean(x); dims = 2)) ./ (size(x, 2) - 1) ./ size(x, 2))
-    μ = row_mean(b1)
-    v = row_mean(b2) .- μ .^ 2
-    mean_difference = a1 .- b1
-    second_difference = (a2 .- 2 .* μ .* a1) .- (b2 .- 2 .* μ .* b1)
+    standard_error(mean, square) = sqrt.(max.(square .- mean .^ 2, 0) ./ (units - 1))
+    v = y2 .- y1 .^ 2
+    # The difference of the second moments about the fine run's mean `y1`.
+    second_difference = δ2 .- 2 .* y1 .* δ1
+    second_square = δ22 .- 4 .* y1 .* δ12 .+ 4 .* y1 .^ 2 .* δ11
     # Directions of a low-rank inverse mass beyond its rank are zero and do not move.
     live = v .> 0
     scale(x, by) = ifelse.(live, (4 / 3) .* x ./ by, zero(eltype(x)))
@@ -292,10 +331,10 @@ function bias_estimates(coarse1, coarse2, fine1, fine2, check, d)
         excess = (abs.(bias) .- margin_z .* se) ./ tolerance,
         unresolved = live .& (margin_z .* se .> tolerance),
     )
-    mean_bias = scale(row_mean(mean_difference), sqrt.(v))
-    mean_se = scale(row_se(mean_difference), sqrt.(v))
-    variance_bias = scale(row_mean(second_difference), v)
-    variance_se = scale(row_se(second_difference), v)
+    mean_bias = scale(δ1, sqrt.(v))
+    mean_se = scale(standard_error(δ1, δ11), sqrt.(v))
+    variance_bias = scale(second_difference, v)
+    variance_se = scale(standard_error(second_difference, second_square), v)
     mean_tolerance = ifelse.(focus, check.focus_mean_bias, check.max_mean_bias)
     variance_tolerance = ifelse.(focus, check.focus_variance_bias, check.max_variance_bias)
     m = judge(mean_bias, mean_se, mean_tolerance)

@@ -20,12 +20,15 @@ using KineticSamplers: MCLMC, IsokineticParams, LowRankInverseMass
         _, plain = run_chains(rngs(), target, MCLMC(), params, chains, 50)
         recorder = KineticSamplers.MonitoredMoments(nothing, inverse_mass, KineticSamplers.Device())
         _, moments = run_chains(rngs(), target, MCLMC(), params, chains, 50; record = (; recorder))
-        Y = stack(
-            k -> KineticSamplers.monitored_coordinates(inverse_mass, plain.positions[:, :, k]), 1:K
-        )
-        @test size(moments.sums) == (KineticSamplers.monitored_count(inverse_mass), K)
-        @test moments.sums ≈ dropdims(sum(Y; dims = 2); dims = 2)
-        @test moments.square_sums ≈ dropdims(sum(abs2, Y; dims = 2); dims = 2)
+        for k in 1:K
+            Y = KineticSamplers.leaves(KineticSamplers.monitored_coordinates(inverse_mass, plain.positions[:, :, k]))
+            sums, square_sums = map(KineticSamplers.leaves, (moments.sums, moments.square_sums))
+            @test length(sums) == length(Y)
+            for (s, q, y) in zip(sums, square_sums, Y)
+                @test Array(s)[:, k] ≈ vec(sum(y; dims = 2))
+                @test Array(q)[:, k] ≈ vec(sum(abs2, y; dims = 2))
+            end
+        end
     end
 
     kernel(params) = KineticSamplers.KineticKernel(MCLMC(), params)
@@ -115,6 +118,55 @@ using KineticSamplers: MCLMC, IsokineticParams, LowRankInverseMass
         # The other coordinates keep the loose tolerance.
         rest = measure(KineticSamplers.BiasCheck(; steps = 4000, focus = 3:4, focus_ess = 2000))
         @test rest.accepted && rest.worst_variance.tolerance == KineticSamplers.BiasCheck().max_variance_bias
+    end
+
+    @testset "the estimates follow the block means of the coupled runs, far from the origin too: $T, $mass" for T in
+            (Float64, Float32), mass in ("diagonal", "low rank")
+        μ, d, batch, blocks = T(100), 6, 25, 8
+        scales = T.(range(0.5, 2; length = d))
+        ℓ = CorrelatedGaussian(fill(μ, d), Diagonal(scales .^ 2))
+        Θ = μ .+ scales .* randn(Xoshiro(4), T, d, K)
+        vecs = Matrix(qr(randn(Xoshiro(6), T, d, 2)).Q)
+        inverse_mass = mass == "diagonal" ? scales .^ 2 : LowRankInverseMass(scales, vecs, T[1.5, 0.7])
+        # The scaled coordinates, followed by their projections on the directions of the mass.
+        to_monitored = Diagonal(1 ./ Float64.(scales))
+        mass == "low rank" && (to_monitored = [to_monitored; vecs' * to_monitored])
+        params(n) = IsokineticParams(T(1.5), T(5), inverse_mass, n)
+        state() = KineticSamplers.init(rngs(), ℓ, kernel(params(1)), Θ)
+        y1, y2, δ1, δ2 = let
+            coarse, fine = map((1, 2)) do n
+                _, trace = run_chains(rngs(), ℓ, MCLMC(), params(n), state(), batch * blocks; record = (; positions = KineticSamplers.RecordPositions()))
+                reshape(to_monitored * reshape(Float64.(trace.positions), d, :), :, batch, blocks * K)
+            end
+            center = mean(fine; dims = (2, 3))
+            unit_mean(x) = dropdims(mean(x; dims = 2); dims = 2)
+            first_moments, second_moments = map((identity, abs2)) do f
+                map(x -> unit_mean(f.(x .- center)), (coarse, fine))
+            end
+            (first_moments[2], second_moments[2], first_moments[1] - first_moments[2], second_moments[1] - second_moments[2])
+        end
+        v = vec(mean(y2; dims = 2))
+        se(x) = vec(std(x; dims = 2)) ./ sqrt(size(x, 2))
+        check = KineticSamplers.BiasCheck(; steps = batch * blocks, batch)
+        estimate = KineticSamplers.measure_bias(rngs(), ℓ, kernel(params(1)), state(), check)
+        rtol = T == Float64 ? 1.0e-8 : 1.0e-2
+        for (worst, δ, scale) in ((estimate.worst_mean, δ1, sqrt.(v)), (estimate.worst_variance, δ2, v))
+            bias = 4 / 3 .* vec(mean(δ; dims = 2)) ./ scale
+            j = argmax(abs.(bias))
+            @test worst.monitored == j
+            @test worst.bias ≈ bias[j] rtol = rtol
+            @test worst.se ≈ 4 / 3 * se(δ)[j] / scale[j] rtol = rtol
+        end
+    end
+
+    @testset "a run that reaches non-finite positions throws" begin
+        params = IsokineticParams(0.3, 10.0, ones(dim))
+        r = rngs()
+        state = started(r, params)
+        KineticSamplers.getparams(state)[3, 2] = NaN
+        @test_throws "the coupled runs of the bias check reached non-finite positions" KineticSamplers.measure_bias(
+            r, target, kernel(params), state, KineticSamplers.BiasCheck(; steps = 10, batch = 5)
+        )
     end
 
     @testset "what follows a round" begin

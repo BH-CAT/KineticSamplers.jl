@@ -383,18 +383,24 @@ KineticSamplers.similar_axes(f, a::ConcreteArray, T) =
 
 similar_sharded(f, a, T, sharding) = similar(a, T, f(axes(a)))
 
-# The dimensions taken from `a` keep their sharding, and added dimensions are replicated.
 function similar_sharded(f, a, T, s::Sharding.NamedSharding)
-    from = f(ntuple(identity, ndims(a)))
+    dims = map(length, f(axes(a)))
+    sharding = mapped_sharding(f, s)
+    return KineticSamplers.constructor(typeof(a)){T}(undef, dims; client = Reactant.XLA.client(a), sharding)
+end
+
+# The sharding of the array with the dimensions `f(dims)` of an array with the sharding `s`:
+# the dimensions taken from it keep their sharding, and added dimensions are replicated.
+function mapped_sharding(f, s::Sharding.NamedSharding)
+    from = f(ntuple(identity, length(s.partition_spec)))
     kept(field, added) = map(d -> d isa Int ? field[d] : added, from)
-    sharding = Sharding.NamedSharding(
+    return Sharding.NamedSharding(
         s.mesh, kept(s.partition_spec, nothing);
         subaxes = collect(kept(s.subaxes, Union{Nothing, Dims{2}}[nothing])),
         is_closed = kept(s.is_closed, true), priority = kept(s.priority, -1)
     )
-    dims = map(length, f(axes(a)))
-    return KineticSamplers.constructor(typeof(a)){T}(undef, dims; client = Reactant.XLA.client(a), sharding)
 end
+mapped_sharding(f, s) = s
 
 KineticSamplers.step_density(::ReactantTarget) = throw(
     ArgumentError(
@@ -486,15 +492,26 @@ end
 
 KineticSamplers.to_backend(::AutoReactant, x) = device(x)
 
+# An array with the size of `like`, or with one more trailing dimension, as the directions of a
+# low-rank inverse mass have, is laid out like `like`, the trailing dimension replicated.
 function KineticSamplers.position_on(::AutoReactant, x, like)
     xs, likes = KineticSamplers.leaves(x), KineticSamplers.leaves(like)
     all(on_device, xs) && return x
-    map(size, xs) == map(size, likes) && all(on_device, likes) || return device(x)
+    length(xs) == length(likes) && all(map(sizes_like, xs, likes)) && all(on_device, likes) ||
+        return device(x)
     return KineticSamplers.rebuild_from(x, map(laid_out, xs, likes))
 end
 
+sizes_like(x, like) = size(x) == size(like) ||
+    ndims(x) == ndims(like) + 1 && Base.front(size(x)) == size(like)
+
 laid_out(x, like) = on_device(x) ? x :
-    Reactant.to_rarray(convert(Array, x); sharding = Sharding.unwrap_shardinfo(like.sharding))
+    Reactant.to_rarray(convert(Array, x); sharding = sharding_like(x, like))
+
+function sharding_like(x, like)
+    s = Sharding.unwrap_shardinfo(like.sharding)
+    return ndims(x) == ndims(like) ? s : mapped_sharding(dims -> (dims..., nothing), s)
+end
 
 function KineticSamplers.repeat_chains!(a::ConcreteArray, x)
     # The barrier is the one of `placed_like`.
@@ -504,32 +521,58 @@ function KineticSamplers.repeat_chains!(a::ConcreteArray, x)
 end
 
 function KineticSamplers.run_fit!(fit!, target::ReactantTarget, args...)
-    program = compiled!(target, (:fit, fit!, map(signature, args)...)) do
-        @compile fit!(args...)
-    end
-    program(args...)
+    args = map(device, args)
+    fit_program(fit!, target, args)(args...)
     return nothing
 end
 
+function KineticSamplers.run_fit!(fit!, compiling::KineticSamplers.Compiling{<:ReactantTarget}, args...)
+    fit_program(fit!, compiling.target, map(device, args))
+    return nothing
+end
+
+# Compiled for arguments that share no arrays, the program also serves arguments that share arrays
+# it only reads.
+fit_program(fit!, target, args) = compiled!(target, (:fit, fit!, map(signature, args)...)) do
+    args = unshared(args)
+    @compile fit!(args...)
+end
+
+function unshared(x)
+    arrays, firsts = KineticSamplers.leaves(x), shared_arrays(x)
+    return KineticSamplers.rebuild_from(x, ntuple(i -> firsts[i] == i ? arrays[i] : copy(arrays[i]), length(arrays)))
+end
+
+KineticSamplers.slice(a::TracedRArray, indices...) = a[indices...]
+
+KineticSamplers.device_array(::ConcreteArray) = true
+KineticSamplers.release_array!(a::Reactant.ConcretePJRTArray) = foreach(x -> finalize(x.buffer), a.data)
+KineticSamplers.release_array!(a::Reactant.ConcreteIFRTArray) = finalize(a.data.buffer)
+
 function KineticSamplers.curvature_coefficients(
-        target::ReactantTarget, inverse_mass, X, rng, iterations
+        target::ReactantTarget, inverse_mass, positions, slot, rng, iterations
     )
-    args = (device(X), rng, device(inverse_mass))
+    args = (positions, Reactant.ConcreteRNumber(slot), rng, inverse_mass)
     return map(host_array, curvature_program(target, iterations, args)(args...))
 end
 
-KineticSamplers.compile_curvature(target::ReactantTarget, inverse_mass, X, iterations) =
-    curvature_program(target, iterations, (device(X), device_rng(Xoshiro(1)), device(inverse_mass)))
+function KineticSamplers.compile_curvature(target::ReactantTarget, inverse_mass, positions, iterations)
+    args = (positions, Reactant.ConcreteRNumber(1), device_rng(Xoshiro(1)), device(inverse_mass))
+    return curvature_program(target, iterations, args)
+end
 
 function curvature_program(target, iterations, args)
     key = (:curvature, iterations, map(signature, args)...)
     return compiled!(target, key) do
         ℓ = target.ℓ
         mode = KineticSamplers.forward_mode(target.backend)
-        function coefficients(X, rng, inverse_mass)
-            start = randn(rng, float(Reactant.unwrapped_eltype(X)), size(X)...)
+        function coefficients(positions, slot, rng, inverse_mass)
+            X = KineticSamplers.slot_positions(
+                positions, slot, KineticSamplers.scale_position(inverse_mass)
+            )
             return KineticSamplers.lanczos_coefficients(
-                whitened_hessian(ℓ, mode, inverse_mass, X), start, iterations
+                whitened_hessian(ℓ, mode, inverse_mass, X), KineticSamplers.normal_like(rng, X),
+                iterations
             )
         end
         @compile coefficients(args...)
@@ -541,33 +584,21 @@ end
 host_array(x::Base.ReshapedArray) = reshape(Array(parent(x)), size(x))
 host_array(x) = Array(x)
 
-# The function `V ->` the matrix whose column `p` is `Lᵀ H(x_p) L V[:, p]` (see
-# `KineticSamplers.whitened_hessian_products`), with the products of all columns batched.
+# The function `KineticSamplers.whitened_hessian_products` gives, with the products of all chains
+# batched.
 function whitened_hessian(ℓ, mode, inverse_mass, X)
-    products(U) = -batch_chains((_, x, u) -> hessian_product(ℓ, mode, x, u), size(X, 2), (;), X, U)
+    products(U) = batch_chains(
+        (_, x, u) -> -hessian_product(ℓ, mode, x, u), KineticSamplers.chain_count(X), (;), X, U
+    )
     return V -> KineticSamplers.whitened_products(products, inverse_mass, V)
 end
 
 function KineticSamplers.negative_hessian_products(target::ReactantTarget)
-    return function (θ, V)
-        args = (device(θ), device(V))
-        return Array(hessian_products_program(target, args)(args...))
-    end
-end
-
-KineticSamplers.compile_hessian_products(target::ReactantTarget, θ, V) =
-    hessian_products_program(target, (device(θ), device(V)))
-
-function hessian_products_program(target, args)
-    key = (:hvp, map(signature, args)...)
-    return compiled!(target, key) do
-        ℓ = target.ℓ
-        mode = KineticSamplers.forward_mode(target.backend)
-        negative_products(θ, V) = -batch_chains(
-            (shared, v) -> hessian_product(ℓ, mode, shared.θ, v), size(V, 2), (; θ), V
-        )
-        @compile negative_products(args...)
-    end
+    ℓ = target.ℓ
+    mode = KineticSamplers.forward_mode(target.backend)
+    return (θ, V) -> batch_chains(
+        (shared, v) -> -hessian_product(ℓ, mode, shared.θ, v), KineticSamplers.chain_count(V), (; θ), V
+    )
 end
 
 function KineticSamplers.forward_mode(backend::AutoReactant)

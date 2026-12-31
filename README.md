@@ -136,13 +136,6 @@ compile `KineticSamplers.step!` or `KineticSamplers.run!` with `@compile`. The t
 `logdensity_and_gradient` must be traceable, for example with the gradient from
 `Enzyme.gradient(Reverse, Const(logp), θ)`; `test/test_reactant.jl` has complete examples.
 
-## Releasing
-
-Bump `version` in `Project.toml` and merge it. Then comment `/register` on any issue or pull
-request to release the head of `main`. The Register workflow checks that the commenter has
-write access, registers the version in BHCATRegistry, creates the `vX.Y.Z` release and
-replies with the result.
-
 ## Tests
 
 - `Pkg.test()` runs the plain-Julia tests (the iterative kernel against a recursive

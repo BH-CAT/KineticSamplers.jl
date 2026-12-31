@@ -31,9 +31,19 @@ end
 
 Host(; discard = 0) = Host(discard)
 
+"""
+    DeviceBlocks(discard)
+
+The storage of a recorder like [`KineticSamplers.Host`](@ref)`(; discard)` in a
+[`KineticSamplers.Recording`](@ref), whose blocks are kept on the chains' backend.
+"""
+struct DeviceBlocks
+    discard::Float64
+end
+
 # How many of the oldest of `blocks` blocks a recorder's result leaves out, by its storage.
 discarded_blocks(storage, blocks) = 0
-discarded_blocks(storage::Host, blocks) = floor(Int, storage.discard * blocks)
+discarded_blocks(storage::Union{Host, DeviceBlocks}, blocks) = floor(Int, storage.discard * blocks)
 
 """
     KineticSamplers.storage(recorder)
@@ -222,7 +232,7 @@ function record!(recorder::RecordStats, buffer, i, state, info)
                 "KineticSamplers.info_prototype, $(map(value_eltype, buffer))"
         )
     )
-    foreach((b, x) -> record_step!(b, j, x, state), buffer, values)
+    map((b, x) -> record_step!(b, j, x, state), buffer, values)
     return nothing
 end
 
@@ -286,8 +296,11 @@ init_buffer(recorder::MonitoredMoments, state, info, capacity) =
     moments_buffer(monitored_like(recorder.inverse_mass, state.θ, state.logp))
 
 # An uninitialized array or position for the monitored coordinates of the chains at `Θ`.
-monitored_like(inverse_mass::LowRankInverseMass, Θ, logp) =
-    similar(Θ, (Base.OneTo(monitored_count(inverse_mass)), axes(Θ, 2)))
+function monitored_like(inverse_mass::LowRankInverseMass, Θ, logp)
+    a = first(leaves(Θ))
+    projections = similar_axes(_ -> (axes(inverse_mass.vals, 1), axes(logp, 1)), a, eltype(a))
+    return (; coordinates = monitored_like(inverse_mass.stds, Θ, logp), projections)
+end
 monitored_like(::AbstractVector, Θ, ::AbstractVector) = map_arrays(similar, Θ)
 monitored_like(::AbstractVector, θ, logp::AbstractArray{<:Any, 0}) =
     map_arrays(x -> chains_field(x, logp), θ)
@@ -315,9 +328,11 @@ float_copy(x) = map_arrays(a -> convert(Array{Float64}, Array(a)), x)
 """
     WindowCoordinates(rows, inverse_mass, storage)
 
-Records the coordinates `rows` of the positions as `coordinates`, `length(rows) × n × K`,
-and their projections on the directions of `inverse_mass` as `projections`, `r × n × K` (see
-`window_projections`; `r = 0` for a diagonal `inverse_mass`). Its result, from
+Records the coordinates `rows` of the positions as `coordinates`, rows × steps × chains,
+and their projections on the directions of `inverse_mass` as `projections`, directions × steps ×
+chains (none for a diagonal `inverse_mass`). `rows` holds the linear indices into one chain's
+position, or for a position made of several arrays a tuple of those into each array (see
+`rows_by_array`), whose coordinates follow one another. Its result, from
 [`KineticSamplers.run!`](@ref) or a [`KineticSamplers.Recording`](@ref), also holds
 `inverse_mass`, on the host.
 """
@@ -327,20 +342,42 @@ struct WindowCoordinates{R, M, S}
     storage::S
 end
 
+# The coordinates `rows` of one chain, counted through the arrays of the chains `Θ` in order,
+# as a tuple of the rows of each array.
+function rows_by_array(Θ, rows)
+    lengths = map(a -> length(a) ÷ chain_count(Θ), leaves(Θ))
+    return map((n, stop) -> filter(in(1:n), rows .- (stop - n)), lengths, cumsum(lengths))
+end
+
 function init_buffer(recorder::WindowCoordinates, state, info, capacity)
-    steps, chains = Base.OneTo(capacity), axes(state.θ, 2)
+    a = first(leaves(state.θ))
+    window(n) = similar_axes(_ -> map(Base.OneTo, (n, capacity, state_chains(state))), a, eltype(a))
     return (;
-        coordinates = similar(state.θ, (axes(recorder.rows, 1), steps, chains)),
-        projections = similar(state.θ, (projection_axis(recorder.inverse_mass), steps, chains)),
+        coordinates = window(sum(length, leaves(recorder.rows))),
+        projections = window(direction_count(recorder.inverse_mass)),
     )
 end
 
 function record!(recorder::WindowCoordinates, buffer, i, state, info)
-    Θ = state.θ
-    record_step!(buffer.coordinates, i, Θ[recorder.rows, :], state)
-    record_step!(buffer.projections, i, window_projections(recorder.inverse_mass, Θ), state)
+    K = state_chains(state)
+    stop = 0
+    for (a, rows) in zip(leaves(state.θ), leaves(recorder.rows))
+        # Reactant cannot index with an empty vector.
+        isempty(rows) && continue
+        written = (stop + 1):(stop + length(rows))
+        buffer.coordinates[written, i, :] = reshape(a, :, K)[rows, :]
+        stop = last(written)
+    end
+    record_projections!(buffer.projections, i, recorder.inverse_mass, state.θ, K)
     return nothing
 end
+
+record_projections!(buffer, i, inverse_mass::AbstractVector, Θ, K) = nothing
+record_projections!(buffer, i, inverse_mass::LowRankInverseMass, Θ, K) =
+    buffer[:, i, :] = reshape(monitored_coordinates(inverse_mass, Θ).projections, :, K)
+
+direction_count(inverse_mass::AbstractVector) = 0
+direction_count(inverse_mass::LowRankInverseMass) = length(inverse_mass.vals)
 
 storage(
     recorder::Union{
@@ -352,34 +389,16 @@ storage(
 """
     monitored_coordinates(inverse_mass, Θ)
 
-The positions `Θ` scaled by the standard deviations of `inverse_mass`, followed for a
-[`LowRankInverseMass`](@ref) by their coordinates along its directions (see
-`window_projections`).
+The positions `Θ` scaled by the standard deviations of `inverse_mass`, and for a
+[`LowRankInverseMass`](@ref) the named tuple of these, `coordinates`, and of their coordinates
+along its directions, `projections` (directions × chains).
 """
 monitored_coordinates(inverse_mass::AbstractVector, Θ) =
     map_arrays((a, m) -> a ./ sqrt.(m), Θ, inverse_mass)
 function monitored_coordinates(inverse_mass::LowRankInverseMass, Θ)
-    Z = Θ ./ inverse_mass.stds
-    return vcat(Z, inverse_mass.vecs' * Z)
+    Z = map_arrays((a, s) -> a ./ s, Θ, inverse_mass.stds)
+    return (; coordinates = Z, projections = direction_coordinates(inverse_mass.vecs, Z))
 end
-
-monitored_count(inverse_mass::AbstractVector) = length(inverse_mass)
-monitored_count(inverse_mass::LowRankInverseMass) =
-    length(inverse_mass.stds) + size(inverse_mass.vecs, 2)
-
-"""
-    window_projections(inverse_mass, Θ)
-
-The coordinates of the columns of `Θ`, scaled by `inverse_mass.stds`, along the orthonormal
-columns of `inverse_mass.vecs` for a [`LowRankInverseMass`](@ref), and none for a diagonal
-`inverse_mass` (a vector).
-"""
-window_projections(inverse_mass::LowRankInverseMass, Θ) =
-    inverse_mass.vecs' * (Θ ./ inverse_mass.stds)
-window_projections(inverse_mass::AbstractVector, Θ) = similar(Θ, (Base.OneTo(0), axes(Θ, 2)))
-
-projection_axis(inverse_mass::LowRankInverseMass) = axes(inverse_mass.vecs, 2)
-projection_axis(inverse_mass::AbstractVector) = Base.OneTo(0)
 
 # A recorder's settings split into its arrays, which compiled blocks take as arguments, and
 # a skeleton of the rest, which they hold as constants.
@@ -436,7 +455,7 @@ function run!(
     target = as_target(ℓ)
     (; backend) = target
     rngs = chain_generators(backend, rngs)
-    record = settings_on(backend, record, state)
+    record = map(for_run, settings_on(backend, record, state))
     kernel = KineticKernel(
         kernel.alg, to_backend(backend, arrays_on(backend, kernel.params, one_position(state)))
     )
@@ -468,6 +487,9 @@ end
 run_result(buffer, ::Nothing) = buffer
 run_result(buffer, host) = host
 
+# `recorder` as `run!` runs it outside a recording.
+for_run(recorder) = recorder
+
 recorder_result(recorder, result) = result
 # The projections of these recorders mean something only with the inverse mass they used.
 recorder_result(recorder::Union{WindowCoordinates, MonitoredMoments}, result) =
@@ -498,7 +520,7 @@ host_buffer(storage, recorder, buffer, state, info, n, block) = nothing
 host_buffer(::Host, recorder, buffer, state, info, n, block) =
     init_buffer(map_settings(to_host, recorder), to_host(state), to_host(info), n)
 host_buffer(::Batched, recorder, buffer, state, info, n, block) =
-    host_blocks(Batched(), buffer, block)
+    kept_blocks(Batched(), buffer, block)
 
 steps_dimensions(buffer, ::Union{Nothing, BatchMeans}, blocks) = nothing
 steps_dimensions(buffer, host, blocks) =
