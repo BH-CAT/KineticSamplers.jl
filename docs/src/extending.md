@@ -34,7 +34,9 @@ is one array. The RecursiveArrayTools extension defines these functions for `Arr
 and `NamedArrayPartition`, so the chains of a `NamedArrayPartition` position are a
 `NamedArrayPartition` whose arrays have a trailing chain dimension, each keeping its own
 shape and, under Reactant, its sharding. Compiling steps for these two types needs a version of
-Reactant that has a RecursiveArrayTools extension. The inverse mass of a [`WalnutsParams`](@ref) or
+Reactant that has a RecursiveArrayTools extension. Positions sharded over several devices need
+Reactant's IFRT runtime: set `xla_runtime = "IFRT"` under `[Reactant]` in
+`LocalPreferences.toml` and restart Julia. The inverse mass of a [`WalnutsParams`](@ref) or
 [`IsokineticParams`](@ref) is then a position like the chains' positions, or a
 [`LowRankInverseMass`](@ref) whose directions are such positions,
 `LowRankInverseMass(diagonal; rank)` for a position `diagonal`. An
